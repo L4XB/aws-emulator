@@ -259,10 +259,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is settled by calls into another service, made below with nothing of this store
         // held.
         //
-        // Nothing is asked for a request that would admit NO run: a workflow or version
-        // this endpoint does not hold is the lookup miss the admission below reports, a
-        // workflow tearing down is its conflict, and a repeated `ClientToken` reports the
-        // run it already started rather than being judged a second time.
+        // Nothing is asked for, MINTED or PERFORMED for a request that would admit NO run: a
+        // workflow or version this endpoint does not hold is the lookup miss the admission
+        // below reports, a workflow tearing down is its conflict, a workflow already holding
+        // every run this store keeps for it is its quota refusal, and a repeated `ClientToken`
+        // reports the run it already started rather than being judged a second time. Each of
+        // those refusals records NO run, so the work the definition's tasks declare — which
+        // building the plan really performs — must not be performed for one either.
         let to_resolve = {
             let mut store = state.lock();
             store.advance_clock();
@@ -281,6 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 store
                     .workflow_in(&region, &input.workflow_arn)
                     .filter(|workflow| !workflow.is_deleting())
+                    .filter(|workflow| workflow.runs.len() < crate::state::MAX_RUNS_PER_WORKFLOW)
                     .and_then(|workflow| workflow.version(requested))
                     .map(|version| {
                         (
@@ -321,6 +325,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .await
             }
             None => crate::state::airflow_variables::RunEnvironment::default(),
+        };
+
+        // The identifier this run is recorded under, and its place in the store's creation
+        // order. Minted BEFORE the plan below, because a task's declared work is performed as
+        // the run it belongs to: the run's own identifier is what its fields are rendered with
+        // and what the session of its execution role is opened under. Nothing is minted for a
+        // request that admits no run.
+        let minted = to_resolve.as_ref().map(|_| {
+            let mut store = state.lock();
+            let nonce = store.next_nonce(::std::time::SystemTime::now());
+            (
+                store.mint_seq,
+                crate::state::mint_run_id(&input.workflow_arn, &nonce),
+            )
+        });
+
+        // What this run EXECUTES: the task graph of the definition the version froze. Building
+        // it PERFORMS the work each task declares (`crate::state::workflow_execution`) — a
+        // session performing a program, statements run on the SQL engine, and the object calls
+        // either of them makes — so it is built here: with NO guard of this store held, where it
+        // would otherwise hold every other caller of this service out for as long as a
+        // definition's work takes, and OFF the async executor, because that work blocks the
+        // thread it runs on. What every plan this request builds may spend together is the
+        // request's own budget (`crate::state::workflow_execution::WorkBudget`).
+        let planned = match (to_resolve.as_ref(), minted.as_ref()) {
+            (Some((role_arn, _, definition)), Some((_, run_id))) => {
+                let definition = definition.clone();
+                let environment = run_environment.clone().for_run(run_id);
+                let access = state.lock().task_object_access(Some(role_arn), run_id);
+                let performed = ::tokio::task::spawn_blocking(move || {
+                    crate::state::workflow_execution::ExecutionPlan::of(
+                        definition.as_deref(),
+                        &environment,
+                        access.as_ref(),
+                        &crate::state::workflow_execution::WorkBudget::for_one_request(),
+                    )
+                })
+                .await;
+                // A thread this emulator could not finish the plan on states nothing about the
+                // run, so the request is answered with the modelled server error rather than
+                // with a run whose definition was never executed.
+                Some(performed.map_err(|_joined| unavailable())?)
+            }
+            _ => None,
         };
 
         // The identity context THIS caller's request carries, which is what the run it
@@ -434,13 +482,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .workflow_in(&region, &input.workflow_arn)
             .and_then(|workflow| workflow.version(requested))
             .ok_or_else(unresolved_version)?;
-        // What this run executes: the task graph of the definition THIS version froze. A
-        // version is immutable, so the plan is built once, here, and the run answers from
-        // it however the workflow is updated afterwards.
-        let execution = crate::state::workflow_execution::ExecutionPlan::of(
-            version.snapshot.workflow_definition.as_deref(),
-            &run_environment,
-        );
         // Where this run's output is exported: the log group that same version's
         // `LoggingConfiguration` names, frozen with the plan, so a run keeps the
         // destination configured for the version it executes however the workflow is
@@ -466,12 +507,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let nonce = store.next_nonce(now);
-        // The creation sequence this run keeps: the mint counter the nonce above just
-        // advanced. It is what separates two runs the clock reports at the same
-        // instant, so a run listing has a TOTAL creation order to walk.
-        let sequence = store.mint_seq;
-        let run_id = crate::state::mint_run_id(&input.workflow_arn, &nonce);
+        // The identifier and the creation sequence minted for this run above, and the plan
+        // built for it with nothing of this store held. The sequence is what separates two
+        // runs the clock reports at the same instant, so a run listing has a TOTAL creation
+        // order to walk.
+        let (sequence, run_id) = minted.ok_or_else(unavailable)?;
+        let execution = planned.unwrap_or_default();
         let mut run = crate::state::WorkflowRun {
             run_id: run_id.clone(),
             workflow_arn: input.workflow_arn.clone(),

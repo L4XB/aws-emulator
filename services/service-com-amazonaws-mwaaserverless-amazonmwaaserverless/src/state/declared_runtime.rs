@@ -60,6 +60,13 @@
 //! time of each of them; a construct that SPANS lines is not one line and so is not read
 //! as one, which is the session's closed failure and therefore states no time either.
 //!
+//! The session is also given the PROGRAMS the execution environment provides beyond the
+//! shell's own utilities ([`crate::state::run_object_cli`]): the AWS CLI a task's command line
+//! reaches another service with. Those programs really perform what the line asks for, so the
+//! OUTCOME below is the outcome of work that was really carried out — which is why a task whose
+//! command line carries a file into a bucket has that file carried, and why one whose transfer
+//! the object store or the permissions in force refused answers failure.
+//!
 //! The same performance states the OUTCOME. A shell program answers a status, and a
 //! program that answers failure is work that did not succeed — so a declaration whose
 //! program the session performed to a non-zero status is one no execution of that task can
@@ -117,6 +124,10 @@ pub struct DeclaredProgram {
     /// cannot succeed. `false` for a program that succeeded and for one this session did
     /// not perform, which states nothing about the outcome.
     pub failed: bool,
+    /// What the program REPORTED it could not do: the last line it wrote on its standard error,
+    /// in its own words. `None` for a program that reported nothing there — every program that
+    /// succeeded, and one whose failing command wrote no diagnostic.
+    pub diagnostic: Option<String>,
     /// The lines the program WROTE to standard output, in the order it wrote them: the
     /// output an execution of this task produces. Empty for a program that wrote nothing,
     /// and for one this session did not perform, which wrote nothing here either.
@@ -130,7 +141,16 @@ pub struct DeclaredProgram {
 /// froze (`crate::state::airflow_variables`), which is what `Environment$Variables`
 /// describes — "your workflow tasks use these variables while they run" — so a command
 /// expanding `$NAME` expands the value the workflow was configured with.
-pub fn declared_program(command: &str, environment: &BTreeMap<String, String>) -> DeclaredProgram {
+///
+/// `programs` are the programs the execution environment provides beside the session's own
+/// catalog ([`crate::state::run_object_cli::object_programs`]): a command naming one of them is
+/// really performed, against the services this emulator holds. `None` is a session with the
+/// catalog alone, where such a command is one nothing ran — which states no outcome at all.
+pub fn declared_program(
+    command: &str,
+    environment: &BTreeMap<String, String>,
+    programs: Option<Box<dyn ::service_common::posix_shell_session::EnvironmentPrograms>>,
+) -> DeclaredProgram {
     use ::service_common::posix_shell_session::Statuses;
 
     let mut session = ::service_common::posix_shell_session::ShellSession::new(
@@ -161,6 +181,12 @@ pub fn declared_program(command: &str, environment: &BTreeMap<String, String>) -
     // utilities — and `sleep` itself, and a nested `sh -c` program — are commands this
     // session performs over its own session-local tree.
     .with_file_utilities();
+    // The programs the EXECUTION ENVIRONMENT provides beyond that catalog: a command naming one
+    // of them is performed by it, and a session given none reports such a command as one it
+    // could not run.
+    if let Some(programs) = programs {
+        session = session.with_environment_programs(programs);
+    }
     // A declared command is a PROGRAM, so each of its lines is performed in the one
     // session, in order; the session's own command budget bounds the whole of it. The
     // status of the program is the status of its last command, or the one an `exit` ended
@@ -178,9 +204,19 @@ pub fn declared_program(command: &str, environment: &BTreeMap<String, String>) -
         }
     }
     let stated = session.slept();
+    // WHAT the program reported it could not do, for a program that answered failure: the last
+    // line it wrote on its standard error, which is the account the failing command itself gave
+    // ([`crate::state::run_object_cli`] writes the one a refused call gives). It is the
+    // program's own words; nothing here states a reason of its own for a program's failure.
+    let diagnostic = session
+        .take_errors()
+        .into_iter()
+        .rev()
+        .find(|line| !line.trim().is_empty());
     DeclaredProgram {
         runs_for: (stated > Duration::ZERO).then_some(stated),
         failed: performed && status != Statuses::default().success,
+        diagnostic,
         // The lines the program wrote, taken from the session that performed it: the output
         // an execution of this task produces.
         output: session.into_output(),

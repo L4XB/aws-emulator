@@ -1021,12 +1021,27 @@ const OUTCOME_ROWS: &[OutcomeRow] = &[
         }],
     },
     OutcomeRow {
-        // What the operator DOES to the resources it names is the worker's work, which
-        // this emulator does not perform: such a declaration states no outcome, so the
-        // task is not failed on that ground.
-        case: "a command this session has no program for, which states no outcome",
+        // The AWS CLI IS a program the run's session provides, and its transfers are really
+        // performed against the account's own object store, so a transfer whose source the
+        // store holds nothing at is a transfer that FAILED — which is work the task did not
+        // complete.
+        case: "a transfer of an object the store holds nothing at",
         definition: "tasks:\n  - id: operates\n    operator: BashOperator\n    \
                      bash_command: \"aws s3 cp s3://bucket/key ./local\"\n",
+        expected_state: RUN_STATUS_FAILED,
+        names_in_error: Some("operates"),
+        expected: &[ExpectedOutcome {
+            task_id: "operates",
+            status: TASK_FAILED,
+        }],
+    },
+    OutcomeRow {
+        // What an operator DOES beyond the commands this session provides is the worker's
+        // work, which this emulator does not perform: such a declaration states no outcome,
+        // so the task is not failed on that ground.
+        case: "a command this session has no program for, which states no outcome",
+        definition: "tasks:\n  - id: operates\n    operator: BashOperator\n    \
+                     bash_command: \"spark-submit --class Ingest job.jar\"\n",
         expected_state: RUN_STATUS_SUCCESS,
         names_in_error: None,
         expected: &[ExpectedOutcome {

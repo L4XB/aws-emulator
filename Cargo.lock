@@ -21469,8 +21469,10 @@ dependencies = [
  "service-com-amazonaws-sso-swbportalservice",
  "service-common",
  "sha2 0.10.9",
+ "sqlparser",
  "tokio",
  "tracing",
+ "uuid",
  "yaml-rust2",
 ]
 

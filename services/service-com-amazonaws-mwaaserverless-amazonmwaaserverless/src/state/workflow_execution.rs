@@ -33,13 +33,20 @@
 //!   its tasks declares work that cannot succeed, see below.
 //! * WHETHER each task succeeds: a task's declaration states the work it performs, and a
 //!   declared program the session performs to a non-zero status is work that did not
-//!   succeed ([`super::declared_runtime`]). Such a task's instance ends `FAILED`, the
+//!   succeed ([`super::declared_runtime`]) — including one whose call to another service that
+//!   session really MADE and that service refused ([`super::run_object_cli`]). Such a task's
+//!   instance ends `FAILED`, the
 //!   tasks waiting on it never run (`UPSTREAM_FAILED`), and the run reaches the modelled
 //!   `FAILED` status with an `ErrorMessage` naming the task it failed on
 //!   ([`PlannedTask::failure`]). A declaration whose program this session does not perform
 //!   states no outcome, so the task it declares is not failed on that ground: the
 //!   operator's own work against the resources it names is the worker's, not this
 //!   emulator's.
+//! * WHETHER each task can RUN AT ALL: an operator named by an import path the execution
+//!   environment cannot import ([`super::declared_operators`]) is one no worker can load, and a
+//!   connection the definition overrode with one carrying no credential
+//!   ([`super::declared_connections`]) is one no operator can authenticate with, so a task
+//!   declaring either never runs and fails its run the same way.
 //! * WHAT each task's execution writes: a task's declared command line is a program, and
 //!   the lines that program wrote are the output the instance executing it delivers to its
 //!   own log stream ([`PlannedTask::output`], [`super::run_logs`]) — the task-level output
@@ -63,20 +70,27 @@
 //!   status with an `ErrorMessage` naming the condition and the task it was found on, and
 //!   holds no task instance: nothing of it ran.
 //!
-//! What a task's operator DOES to the resources it names is the operator's own work
-//! against another service, performed by the worker the real service runs it on; this
-//! emulator serves the orchestration — admitting the run, building the graph, ordering it
-//! and recording an instance per task through the modelled statuses — and carries out no
-//! operator's side effect. Nothing here invents an outcome for a task either: an instance
-//! reports the outcome of the orchestration it took part in and the outcome the task's own
+//! What a task's declared command line asks of ANOTHER SERVICE is really performed: the object
+//! commands of the AWS CLI reach the account's own object store as the workflow's execution
+//! role ([`super::run_object_cli`]), so the object a task writes is the object a later read of
+//! that bucket answers with, and a call that service refuses is a task that failed. What an
+//! operator does BEYOND those commands is the operator's own work against another service,
+//! performed by the worker the real service runs it on; this emulator serves the orchestration
+//! — admitting the run, building the graph, ordering it and recording an instance per task
+//! through the modelled statuses — and carries out nothing else of it. Nothing here invents an
+//! outcome for a task either: an instance reports the outcome of the orchestration it took part
+//! in, the outcome of the calls its program really made, and the outcome the task's own
 //! declaration states.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use super::workflow_definition::{self, TaskDeclaration, MAX_DECLARED_TASKS};
 use super::airflow_variables::RunEnvironment;
-use super::{declared_runtime, ConstrainedValue, M_OPERATOR_NAME, M_TASK_INSTANCE_ID};
+use super::declared_connections::RunConnections;
+use super::run_object_cli::RunObjectAccess;
+use super::workflow_definition::{self, TaskDeclaration, MAX_DECLARED_TASKS};
+use super::{declared_operators, declared_runtime, ConstrainedValue, M_OPERATOR_NAME, M_TASK_INSTANCE_ID};
 
 /// The most characters a run's `ErrorMessage` carries: the modelled length of the
 /// `GenericString` it targets (`smithy_query(query="shape", shape="WorkflowRunDetail")`
@@ -120,6 +134,94 @@ pub struct PlannedTask {
     pub output: Vec<String>,
 }
 
+/// What every plan ONE REQUEST builds may spend together, performing the work the tasks of
+/// those plans declare.
+///
+/// THE NUMBERS ARE THE EMULATOR'S, not a published service limit. Performing a task's declared
+/// work is work a caller's own definition asks for — a session performing a program, statements
+/// run on the SQL engine, the object calls either of them makes — and ONE request can ask for
+/// several plans at once: a caller's `StartWorkflowRun` plans one run, while the firings a
+/// workflow's trigger owes plan one run each ([`super::MAX_CATCHUP_FIRINGS_PER_CALL`]), each
+/// plan holding up to [`workflow_definition::MAX_DECLARED_TASKS`] tasks. So the bound is on the
+/// PRODUCT rather than on one task: this budget is created once per request, shared by every
+/// plan that request builds, and spent as each statement runs and as each task is taken up.
+/// Once it is spent, the work of the remaining tasks is NOT performed, which states no outcome
+/// for them — the same answer this service gives for work it does not perform — rather than
+/// failing them on a ground that is this process's and not the definition's.
+#[derive(Debug)]
+pub struct WorkBudget {
+    /// The instant past which no further declared work is performed.
+    until: Instant,
+    /// How many declared statements are left to run.
+    statements: AtomicUsize,
+}
+
+/// How long the declared work of ONE REQUEST's plans may take in all.
+///
+/// Set well past the work a definition's tasks realistically declare, and short enough that a
+/// request cannot be held on another caller's definition.
+pub const WORK_BUDGET: Duration = Duration::from_secs(2);
+
+/// How many declared statements ONE REQUEST's plans may run in all.
+pub const MAX_PERFORMED_STATEMENTS: usize = 256;
+
+impl Default for WorkBudget {
+    fn default() -> Self {
+        Self::for_one_request()
+    }
+}
+
+impl WorkBudget {
+    /// The budget ONE request's plan builds share ([`WORK_BUDGET`],
+    /// [`MAX_PERFORMED_STATEMENTS`]).
+    #[must_use]
+    pub fn for_one_request() -> Self {
+        Self {
+            until: Instant::now() + WORK_BUDGET,
+            statements: AtomicUsize::new(MAX_PERFORMED_STATEMENTS),
+        }
+    }
+
+    /// The budget a plan built for the ORCHESTRATION ALONE carries: no declared statement is
+    /// run at all.
+    ///
+    /// What it is for: a run a workflow's own TRIGGER fires is recorded from inside this
+    /// service's store, under its guard and on the thread of whichever request materialised
+    /// the firing ([`super::ComAmazonawsMwaaserverlessAmazonmwaaserverlessState::fire_due_scheduled_runs`]).
+    /// Running a caller's statements there would hold every other caller of this service out
+    /// and block the thread serving an unrelated request, so such a plan is built with this
+    /// budget and with no object store to reach: the run is admitted, its graph is ordered, its
+    /// instances are recorded and its output is exported exactly as before, and the work its
+    /// tasks declare against another service is performed by the path that has a thread of its
+    /// own for it ([`crate::ops::start_workflow_run`]).
+    #[must_use]
+    pub fn orchestration_only() -> Self {
+        Self {
+            until: Instant::now() + WORK_BUDGET,
+            statements: AtomicUsize::new(0),
+        }
+    }
+
+    /// Whether this request may still perform declared work at all.
+    #[must_use]
+    pub fn has_time(&self) -> bool {
+        Instant::now() < self.until
+    }
+
+    /// Charge ONE statement to the budget, and answer whether it may be run: `false` once the
+    /// request has spent either half of the budget.
+    pub fn spend_statement(&self) -> bool {
+        if !self.has_time() {
+            return false;
+        }
+        self.statements
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+    }
+}
+
 /// What a run executes: the plan built from its version's definition.
 #[derive(Debug, Clone, Default)]
 pub struct ExecutionPlan {
@@ -144,7 +246,19 @@ impl ExecutionPlan {
     /// the program its execution performs, so the variables its template looks up are
     /// rendered into it before the program is read and the frozen variables are the
     /// environment that program is given.
-    pub fn of(definition: Option<&str>, environment: &RunEnvironment) -> Self {
+    ///
+    /// `access` is what the tasks' own programs REACH when they call another service, and who
+    /// those calls are made by ([`super::run_object_cli`]): the account's own object store and
+    /// the execution role the version froze. A plan built with `None` is one whose tasks reach
+    /// nothing, so a command line that addresses another service is a command nothing ran.
+    ///
+    /// `budget` is what every plan THIS REQUEST builds may spend together ([`WorkBudget`]).
+    pub fn of(
+        definition: Option<&str>,
+        environment: &RunEnvironment,
+        access: Option<&RunObjectAccess>,
+        budget: &WorkBudget,
+    ) -> Self {
         let Some(definition) = definition else {
             return Self::default();
         };
@@ -155,7 +269,12 @@ impl ExecutionPlan {
                  this emulator runs in one workflow run."
             ));
         }
-        match plan_tasks(&declared.tasks, environment) {
+        // The connections THIS run executes with: the ones the execution environment provides,
+        // over the overrides its definition and its environment declare
+        // ([`super::declared_connections`]) — what decides whether a task's own calls carry a
+        // credential at all.
+        let connections = RunConnections::of(Some(definition), environment.variables());
+        match plan_tasks(&declared.tasks, environment, &connections, access, budget) {
             Ok(tasks) => Self {
                 tasks,
                 build_error: None,
@@ -212,6 +331,9 @@ impl ExecutionPlan {
 fn plan_tasks(
     declared: &[TaskDeclaration],
     environment: &RunEnvironment,
+    connections: &RunConnections,
+    access: Option<&RunObjectAccess>,
+    budget: &WorkBudget,
 ) -> Result<Vec<PlannedTask>, String> {
     let named: Vec<(&str, &TaskDeclaration)> = declared
         .iter()
@@ -288,51 +410,194 @@ fn plan_tasks(
         ));
     }
 
+    // WHETHER THE DEFINITION CAN BE IMPORTED AT ALL: a worker loads the whole definition before
+    // it runs any task of it, so an operator class no installed package provides
+    // ([`super::declared_operators`]) is not one task's problem but the definition's — NO task
+    // of it runs, and every one of them fails. The first such task in the plan's order is the
+    // one the reason names, so two reads answer alike.
+    let unimportable: Option<(&str, &str)> = named.iter().find_map(|(task_id, task)| {
+        let operator = task.operator_name.as_deref()?;
+        (!declared_operators::can_import(operator)).then_some((*task_id, operator))
+    });
+
     Ok(named
         .iter()
         .zip(levels)
         .map(|((task_id, task), level)| {
-            // What the task's own declaration states about the work it performs: the time
-            // it takes, and whether it answers failure ([`super::declared_runtime`]). One
-            // reading, because one performance of the program states both. The command is
-            // read as this RUN executes it: the variables its template looks up carry the
-            // values they have for this run
-            // ([`super::airflow_variables::rendered_command`]), and the program is given
-            // the environment the run's version froze.
-            let declared = task
-                .command
+            // Whether the connection this task NAMES carries a credential at all
+            // ([`super::declared_connections`]): one the definition overrode with a connection
+            // of another type carries none, so the work this task declares cannot be carried
+            // out.
+            let connected = task
+                .connection_id
                 .as_deref()
-                .map(|command| {
-                    declared_runtime::declared_program(
-                        &super::airflow_variables::rendered_command(command, environment),
-                        environment.variables(),
-                    )
-                })
-                .unwrap_or_default();
+                .is_none_or(|connection_id| connections.carries_aws_credentials(connection_id));
+            // What the work this task declares came to, once it was performed as this run
+            // ([`performed_work`]) — nothing at all in a definition that cannot be imported,
+            // none of whose tasks runs, and nothing once this request has spent the budget its
+            // plans share ([`WorkBudget`]), which leaves the task's outcome unstated.
+            let performed = if unimportable.is_none() && budget.has_time() {
+                performed_work(task, task_id, environment, connections, access, budget)
+            } else {
+                TaskWork::default()
+            };
             PlannedTask {
                 task_id: (*task_id).to_string(),
                 operator_name: task
                     .operator_name
                     .as_deref()
                     .and_then(reported_operator_name),
-                level: level.unwrap_or_default(),
-                runs_for: declared.runs_for.unwrap_or(super::TASK_LEVEL_RUNS_FOR),
-                failure: declared.failed.then(|| task_failure_reason(task_id)),
-                output: declared.output,
+                level: if unimportable.is_some() {
+                    // A definition nothing imported ran no task at all, so every instance of it
+                    // fails at once rather than waiting for a task that never ran.
+                    0
+                } else {
+                    level.unwrap_or_default()
+                },
+                runs_for: performed.runs_for.unwrap_or(super::TASK_LEVEL_RUNS_FOR),
+                // WHY an execution of this task cannot succeed, in the order the conditions
+                // arise: a definition the environment cannot import runs none of its tasks, a
+                // task whose connection carries nothing never runs, and a task that ran reports
+                // what its own work answered.
+                failure: if let Some((declared_by, operator)) = unimportable {
+                    Some(unimportable_operator_reason(declared_by, operator))
+                } else if !connected {
+                    Some(uncredentialled_connection_reason(
+                        task_id,
+                        task.connection_id.as_deref().unwrap_or_default(),
+                    ))
+                } else if performed.failed {
+                    Some(task_failure_reason(task_id, performed.diagnostic.as_deref()))
+                } else {
+                    None
+                },
+                output: performed.output,
             }
         })
         .collect())
 }
 
+/// What performing ONE task's declared work came to: how long it states it took, whether it
+/// completed, what refused it, and what it wrote.
+#[derive(Debug, Clone, Default)]
+struct TaskWork {
+    /// How long the work states it took, and `None` for work that states no time at all.
+    runs_for: Option<Duration>,
+    /// Whether the work was performed and did not complete.
+    failed: bool,
+    /// What the work REPORTED it could not do, in the words of whatever refused it.
+    diagnostic: Option<String>,
+    /// The lines it wrote, which the instance executing the task delivers to its own log
+    /// stream ([`super::run_logs`]).
+    output: Vec<String>,
+}
+
+/// Perform the work `task` declares, as THIS run executes it.
+///
+/// A task declares its work in either of the two forms an Apache Airflow operator takes it in,
+/// and a task declaring both performs both in that order:
+///
+/// * a COMMAND LINE, which is a program the session performs ([`super::declared_runtime`]) with
+///   the programs the execution environment provides in it ([`super::run_object_cli`]);
+/// * SQL, which is statements the analytics engine runs ([`super::declared_sql`]), one of which
+///   may copy its result into Amazon S3.
+///
+/// Both are read as THIS run executes them: the values their templates look up carry the values
+/// they have for this run, and the run it executes in is one of them
+/// ([`super::airflow_variables::rendered_command`]).
+///
+/// WHO the calls either form makes are made by is the run's execution role, and WHETHER they
+/// carry a credential at all is what the connection the task uses decides
+/// ([`super::declared_connections::RunConnections::connection_of_task`]): a task whose
+/// connection the definition overrode with one of another type makes its calls with none, and
+/// the calls that need one then fail.
+fn performed_work(
+    task: &TaskDeclaration,
+    task_id: &str,
+    environment: &RunEnvironment,
+    connections: &RunConnections,
+    access: Option<&RunObjectAccess>,
+    budget: &WorkBudget,
+) -> TaskWork {
+    let connection = RunConnections::connection_of_task(
+        task.connection_id.as_deref(),
+        task.operator_name.as_deref(),
+    );
+    let carries_credential = connections.carries_aws_credentials(&connection);
+    let access = access.map(|access| {
+        if carries_credential {
+            access.clone()
+        } else {
+            access.without_credential()
+        }
+    });
+    let mut performed = TaskWork::default();
+    if let Some(command) = task.command.as_deref() {
+        let declared = declared_runtime::declared_program(
+            &super::airflow_variables::rendered_command(command, environment, task_id),
+            &environment.task_variables(task_id),
+            access
+                .as_ref()
+                .map(super::run_object_cli::object_programs),
+        );
+        performed.runs_for = declared.runs_for;
+        performed.failed = declared.failed;
+        performed.diagnostic = declared.diagnostic;
+        performed.output = declared.output;
+    }
+    // A task that declares statements runs them too — unless its command line already failed,
+    // after which nothing more of the task is performed.
+    if let Some(sql) = task.sql.as_deref() {
+        if !performed.failed {
+            let ran = super::declared_sql::performed_statements(
+                &super::airflow_variables::rendered_command(sql, environment, task_id),
+                access.as_ref(),
+                budget,
+            );
+            performed.failed = ran.failed;
+            performed.diagnostic = ran.diagnostic;
+            performed.output.extend(ran.output);
+        }
+    }
+    performed
+}
+
 /// The `ErrorMessage` a run reports for failing on the task `task_id`: the task it failed
-/// on, named, and nothing of the work itself, because the reason a program answered
-/// failure is the program's and not this service's to state.
+/// on, named, and what the task's own program REPORTED it could not do (`diagnostic`, the line
+/// that program wrote on its standard error), because the reason a program answered failure is
+/// the program's and not this service's to state. `None` for a program that reported nothing
+/// there, which leaves the task named and nothing else.
 ///
 /// Cut to what the modelled member can carry ([`clipped`]), so a long declared identifier
 /// cannot push the reported reason past its declared length.
-fn task_failure_reason(task_id: &str) -> String {
+fn task_failure_reason(task_id: &str, diagnostic: Option<&str>) -> String {
+    match diagnostic {
+        Some(reported) => clipped(format!(
+            "Task {task_id:?} of this workflow definition did not complete successfully: \
+             {reported}"
+        )),
+        None => clipped(format!(
+            "Task {task_id:?} of this workflow definition did not complete successfully."
+        )),
+    }
+}
+
+/// The `ErrorMessage` a run reports for failing on a task whose declared operator the execution
+/// environment cannot import ([`declared_operators`]): the task, and the operator it declares.
+fn unimportable_operator_reason(task_id: &str, operator: &str) -> String {
     clipped(format!(
-        "Task {task_id:?} of this workflow definition did not complete successfully."
+        "Task {task_id:?} of this workflow definition declares the operator {operator:?}, which \
+         this execution environment cannot import."
+    ))
+}
+
+/// The `ErrorMessage` a run reports for failing on a task whose declared connection carries no
+/// Amazon Web Services credentials ([`super::declared_connections`]): the task, and the
+/// connection it uses.
+fn uncredentialled_connection_reason(task_id: &str, connection_id: &str) -> String {
+    clipped(format!(
+        "Task {task_id:?} of this workflow definition uses the connection {connection_id:?}, \
+         which carries no Amazon Web Services credentials."
     ))
 }
 

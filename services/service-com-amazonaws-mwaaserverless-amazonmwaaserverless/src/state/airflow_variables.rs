@@ -212,6 +212,10 @@ pub struct RunEnvironment {
     /// look up. Empty for a run whose version configures no backend this service resolves,
     /// and for one whose lookups the store answered nothing for.
     resolved: BTreeMap<String, String>,
+    /// WHICH RUN this is, once the run it belongs to has been recorded ([`RunContext`]) —
+    /// `None` while the environment describes no particular run, whose tasks then read no run
+    /// of their own.
+    run_context: Option<RunContext>,
 }
 
 impl RunEnvironment {
@@ -221,7 +225,37 @@ impl RunEnvironment {
         Self {
             variables: environment_variables(environment),
             resolved: BTreeMap::new(),
+            run_context: None,
         }
+    }
+
+    /// The same environment, executing THE RUN `run_id` names: what its tasks read as the run
+    /// they belong to ([`RunContext`]).
+    #[must_use]
+    pub fn for_run(mut self, run_id: &str) -> Self {
+        self.run_context = Some(RunContext {
+            run_id: run_id.to_string(),
+        });
+        self
+    }
+
+    /// The environment ONE task's program is given: the variables the version froze, and the
+    /// values an Apache Airflow worker puts in a task's own environment before it runs the
+    /// command ([`RunContext::task_environment`]).
+    #[must_use]
+    pub fn task_variables(&self, task_id: &str) -> BTreeMap<String, String> {
+        let mut variables = self.variables.clone();
+        if let Some(context) = self.run_context.as_ref() {
+            variables.extend(context.task_environment(task_id));
+        }
+        variables
+    }
+
+    /// WHICH RUN this environment executes, and `None` for one that describes no particular
+    /// run.
+    #[must_use]
+    pub fn run_context(&self) -> Option<&RunContext> {
+        self.run_context.as_ref()
     }
 
     /// The environment each task's program is given.
@@ -261,6 +295,53 @@ impl RunEnvironment {
         }
         self.resolved
             .insert(name.to_string(), clipped(value).to_string());
+    }
+}
+
+/// WHICH RUN a task executes in, as its command's template and its own environment read it.
+///
+/// An Apache Airflow task's fields are rendered with the context of the run executing them, and
+/// `run_id` is "the run_id of the current DAG run" in Apache Airflow's templates reference —
+/// which is how a definition writes a command whose output is the run's own
+/// (`s3://bucket/out/{{ run_id }}.csv`). The same worker puts that context in the task's
+/// environment before it runs the command, under the `AIRFLOW_CTX_` names Apache Airflow's own
+/// `BashOperator` exports ([`Self::task_environment`]), which is how a command reads it as a
+/// shell variable instead.
+///
+/// It holds the run's own identity alone: every other value of that context belongs to a
+/// schedule, a try or a map index this service does not report, and a template naming one is
+/// left as the definition wrote it rather than given a value nothing here resolved.
+#[derive(Debug, Clone)]
+pub struct RunContext {
+    /// `RunId`: the run this task executes in, as this service minted it.
+    run_id: String,
+}
+
+/// The name Apache Airflow's `BashOperator` exports the run's identifier under in the task's
+/// own environment.
+const RUN_ID_ENVIRONMENT_NAME: &str = "AIRFLOW_CTX_DAG_RUN_ID";
+
+/// The same for the identifier of the task being executed.
+const TASK_ID_ENVIRONMENT_NAME: &str = "AIRFLOW_CTX_TASK_ID";
+
+impl RunContext {
+    /// The run this context is of.
+    #[must_use]
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    /// What an Apache Airflow worker puts in the environment of the task `task_id` before it
+    /// runs that task's command: the run and the task it is executing.
+    #[must_use]
+    fn task_environment(&self, task_id: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            (
+                RUN_ID_ENVIRONMENT_NAME.to_string(),
+                self.run_id.clone(),
+            ),
+            (TASK_ID_ENVIRONMENT_NAME.to_string(), task_id.to_string()),
+        ])
     }
 }
 
@@ -472,7 +553,8 @@ const RENDER_RECURSION_LIMIT: usize = 16;
 const MAX_RENDERED_COMMAND_BYTES: usize = 64 * 1024;
 
 /// `command` as THIS run renders it: the Apache Airflow template a task's declared command is,
-/// rendered over the variables this run resolved ([`RunEnvironment`]).
+/// rendered over the variables this run resolved ([`RunEnvironment`]) and the run it executes in
+/// ([`RunContext`]).
 ///
 /// An Apache Airflow task's fields are Jinja templates, so the rendering is a Jinja engine's
 /// ([`::minijinja`]) rather than something scanned out of the text: every form a template reads
@@ -484,7 +566,10 @@ const MAX_RENDERED_COMMAND_BYTES: usize = 64 * 1024;
 /// own braces), or one naming anything this service does not resolve — leaves the command
 /// EXACTLY as the definition wrote it: a command is never given a value this service did not
 /// read.
-pub fn rendered_command(command: &str, environment: &RunEnvironment) -> String {
+///
+/// `task_id` is the task whose command this is, which is what the run context reports as the
+/// task being executed.
+pub fn rendered_command(command: &str, environment: &RunEnvironment, task_id: &str) -> String {
     // The engine with its own builtin filters and tests, which an Apache Airflow template
     // renders through (`default`, the one a template states its own value for an unheld name
     // with, is one of them), and nothing of this service's own registered beside them.
@@ -502,10 +587,41 @@ pub fn rendered_command(command: &str, environment: &RunEnvironment) -> String {
     // `var.value` is how an Apache Airflow template reads a variable, so the resolved
     // variables are handed over under that name and nothing else is.
     let variables = ::minijinja::Value::from_object(AirflowVariables(environment.variable_values()));
-    let context = ::minijinja::context! {
-        var => ::minijinja::context! { value => variables },
-    };
-    match template.render(context) {
+    let mut context: BTreeMap<String, ::minijinja::Value> = BTreeMap::new();
+    context.insert(
+        "var".to_string(),
+        ::minijinja::context! { value => variables },
+    );
+    context.insert(
+        "task".to_string(),
+        ::minijinja::context! { task_id => task_id },
+    );
+    // The MACROS an Apache Airflow template computes with: `macros.uuid` is "the standard lib's
+    // uuid package" in Apache Airflow's templates reference, whose `uuid4()` is a random
+    // identifier — which is how a definition writes a command whose output is its own
+    // ([`AirflowMacros`]). Only the ones this service can answer are handed over; a template
+    // naming any other is left exactly as the definition wrote it.
+    context.insert(
+        "macros".to_string(),
+        ::minijinja::Value::from_object(AirflowMacros),
+    );
+    // The RUN this task executes in, under the names Apache Airflow's templates reference gives
+    // them: `run_id` ("the run_id of the current DAG run"), the `dag_run` whose run it is, and
+    // the task instance executing it. An environment that describes no particular run hands
+    // over NONE of them, so such a template is left exactly as the definition wrote it rather
+    // than rendered with a run nothing here knows.
+    if let Some(run) = environment.run_context() {
+        let run_id = ::minijinja::Value::from(run.run_id());
+        let instance = ::minijinja::context! { run_id => run_id, task_id => task_id };
+        context.insert(
+            "dag_run".to_string(),
+            ::minijinja::context! { run_id => run_id },
+        );
+        context.insert("run_id".to_string(), run_id);
+        context.insert("ti".to_string(), instance.clone());
+        context.insert("task_instance".to_string(), instance);
+    }
+    match template.render(&context) {
         Ok(rendered) if rendered.len() <= MAX_RENDERED_COMMAND_BYTES => rendered,
         _ => command.to_string(),
     }
@@ -554,6 +670,52 @@ impl ::minijinja::value::Object for AirflowVariables {
 /// The one method the variables answer: the accessor an Apache Airflow template reads a
 /// variable through when it states its own value for a name nothing holds.
 const ACCESSOR_METHOD: &str = "get";
+
+/// The MACROS an Apache Airflow template computes with, as a template reaches them:
+/// `macros.uuid` is "the standard lib's `uuid` package" in Apache Airflow's templates reference.
+///
+/// Only that one is reachable through it, because it is the one this service can answer without
+/// inventing anything: `uuid4()` is a random identifier, which is what the standard library's
+/// own function answers. Every other name is UNDEFINED, which keeps a command this service
+/// cannot render whole exactly as the definition wrote it.
+#[derive(Debug)]
+struct AirflowMacros;
+
+impl ::minijinja::value::Object for AirflowMacros {
+    fn get_value(
+        self: &::std::sync::Arc<Self>,
+        key: &::minijinja::Value,
+    ) -> Option<::minijinja::Value> {
+        (key.as_str()? == UUID_MACRO).then(|| ::minijinja::Value::from_object(UuidMacros))
+    }
+}
+
+/// The name the `uuid` package is reached under, and the function of it a template calls.
+const UUID_MACRO: &str = "uuid";
+const UUID4_FUNCTION: &str = "uuid4";
+
+/// The `uuid` package, as a template reaches it: `macros.uuid.uuid4()` answers one random
+/// identifier, minted per render the way the function itself does.
+#[derive(Debug)]
+struct UuidMacros;
+
+impl ::minijinja::value::Object for UuidMacros {
+    fn call_method(
+        self: &::std::sync::Arc<Self>,
+        _state: &::minijinja::State<'_, '_>,
+        method: &str,
+        args: &[::minijinja::Value],
+    ) -> Result<::minijinja::Value, ::minijinja::Error> {
+        if method != UUID4_FUNCTION || !args.is_empty() {
+            return Err(::minijinja::Error::from(
+                ::minijinja::ErrorKind::UnknownMethod,
+            ));
+        }
+        Ok(::minijinja::Value::from(
+            ::uuid::Uuid::new_v4().to_string(),
+        ))
+    }
+}
 
 /// The environment ONE run of the version described by `environment` and `definition`
 /// executes with: the variables that version froze, plus what the secrets backend it

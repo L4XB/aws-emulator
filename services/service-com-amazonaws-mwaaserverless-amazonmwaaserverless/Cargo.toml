@@ -16,7 +16,7 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -52,6 +52,10 @@ service-common = { path = "../common" }
 # (`state::origin_identity`), so the subject that request speaks for and how long that
 # sign-in lasts are read out of the portal's own store.
 service-com-amazonaws-sso-swbportalservice = { workspace = true }
+# This account's IAM records, which say what the workflow's execution role may do: a task's own
+# command line really calls another service as that role (`state::run_object_cli`), so the call
+# is weighed against the identity-based policies the service that HOLDS them records.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # The Secrets Manager client a run's Apache Airflow variable lookups are served by, over the
 # in-process callback into this same emulator: a workflow whose workers are configured with
 # the Secrets Manager secrets backend resolves each variable its tasks read through that
@@ -66,6 +70,14 @@ regex = "1.13"
 # depth and size bounds (`state::airflow_variables`). The same version the other service crate
 # that renders templates pins, so one engine is linked.
 minijinja = { version = "=2.13.0", default-features = false, features = ["builtins", "fuel", "serde", "std_collections", "unstable_machinery"] }
+# `uuid`: `macros.uuid.uuid4()` is one of the macros an Apache Airflow template computes with,
+# and a random identifier is what that function answers (`state::airflow_variables`).
+uuid = { version = "1", features = ["v4"] }
+# `sqlparser`: the statements a task's analytics operator declares are PARSED with it rather
+# than matched on as text, which is how a `COPY … TO 's3://…'` is read as the object it writes
+# (`state::declared_sql`). The same version every other service crate of this workspace reads
+# SQL with, so one parser is linked.
+sqlparser = "0.59"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -80,8 +92,9 @@ automod = { workspace = true }
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 # IAM is mounted beside them too, because UpdateWorkflow resolves the execution role its
 # configuration names against this account's IAM records: a role exists in those tests
-# only because IAM's own CreateRole answered for it.
-service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# only because IAM's own CreateRole answered for it. (The crate itself is a dependency of
+# this service, which weighs that role's policies when a task's own command line calls
+# another service.)
 # RFC 3986 percent-encoding, for the `application/x-www-form-urlencoded` body of the
 # awsQuery calls those tests create a role with (a trust policy document carries the
 # characters that have to be escaped).

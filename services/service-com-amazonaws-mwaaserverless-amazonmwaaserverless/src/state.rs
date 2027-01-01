@@ -77,6 +77,20 @@ pub mod configuration_dependencies;
 /// The task graph a run executes, built from the definition its version froze.
 pub mod workflow_execution;
 
+/// Whether the operator a task declares is one the execution environment can import.
+pub mod declared_operators;
+
+/// The connections a run executes with, and which of them carry a credential at all.
+pub mod declared_connections;
+
+/// The SQL a task's analytics operator runs, and the object a statement that copies its result
+/// out writes.
+pub mod declared_sql;
+
+/// The object commands of the AWS CLI a run's tasks perform against the account's own object
+/// store, as the workflow's execution role.
+pub mod run_object_cli;
+
 /// How long the work ONE task of a definition declares takes, read out of that
 /// declaration.
 pub mod declared_runtime;
@@ -1700,9 +1714,50 @@ pub struct ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
     pub airflow_ui_sessions: BTreeMap<String, airflow_ui_session::AirflowUiSession>,
     /// Monotonic counter mixed into every minted identifier.
     pub mint_seq: u64,
+    /// What the TASKS of a run reach when their declared programs call another service, as the
+    /// shared engine holds it ([`run_object_cli::RunObjectEnvironment`]).
+    ///
+    /// Held here rather than resolved where a plan is built, because a run is also started by a
+    /// workflow's own trigger: such a run is recorded under this store's own guard, by a pass
+    /// that holds no engine of its own ([`Self::fire_due_scheduled_runs`]). Attached by every
+    /// door that reaches this store ([`Self::attach_task_object_store`]), and `None` until one
+    /// does — a run planned then reaches nothing, rather than reporting a write with nowhere to
+    /// land.
+    pub task_object_environment: Option<run_object_cli::RunObjectEnvironment>,
 }
 
 impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
+    /// Attach what a run's TASKS reach when their programs call another service
+    /// ([`run_object_cli::RunObjectEnvironment`]), unless this store already holds it.
+    ///
+    /// Called by every door that reaches this store ([`service_state`]), for the reason the
+    /// field's own documentation gives: a run a workflow's trigger fires is recorded by a pass
+    /// that holds no engine, so what its tasks can reach has to be here before it is planned.
+    pub fn attach_task_object_store<Eng: Send + Sync + 'static>(&mut self, engine: &Eng) {
+        if self.task_object_environment.is_some() {
+            return;
+        }
+        self.task_object_environment = run_object_cli::RunObjectEnvironment::of(engine);
+    }
+
+    /// What the tasks of a run executing as `role_arn` reach, and who their calls are made by
+    /// — `None` until this store holds that environment at all.
+    ///
+    /// `session_name` is the name the session of that role is opened under, which is the run the
+    /// calls are made for.
+    #[must_use]
+    pub fn task_object_access(
+        &self,
+        role_arn: Option<&str>,
+        session_name: &str,
+    ) -> Option<run_object_cli::RunObjectAccess> {
+        Some(run_object_cli::RunObjectAccess::of(
+            self.task_object_environment.clone()?,
+            role_arn,
+            session_name,
+        ))
+    }
+
     /// A fresh nonce for an identifier mint: a monotonic counter plus the wall
     /// clock, so two mints never collide even within one nanosecond.
     pub fn next_nonce(&mut self, now: SystemTime) -> String {
@@ -1785,6 +1840,11 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
     /// and is the first the next call serves. No trigger can therefore be starved by
     /// one that keeps falling due.
     pub fn fire_due_scheduled_runs(&mut self, now: SystemTime) -> usize {
+        // The plans of the runs this pass records are built for the ORCHESTRATION ALONE
+        // ([`workflow_execution::WorkBudget::orchestration_only`]): a firing is materialised
+        // under this store's guard, on the thread of whichever request reached this store, so
+        // the work a definition's tasks declare against another service is not performed here.
+        let budget = workflow_execution::WorkBudget::orchestration_only();
         let mut due: Vec<(SystemTime, String)> = self
             .workflows
             .values()
@@ -1813,7 +1873,8 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
             };
             let ActiveVersion {
                 version,
-                execution,
+                definition,
+                environment,
                 log_group_name,
                 identity_context,
             } = active;
@@ -1878,7 +1939,17 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
                             origin_identity::EXPIRED_SCHEDULED_RUN_MESSAGE.to_string(),
                         )
                     } else {
-                        execution.clone()
+                        // What THIS firing's run executes: the task graph of the definition the
+                        // version froze, ordered per firing so one firing's run is one firing's.
+                        // It reaches no object store: the work its tasks declare against another
+                        // service belongs to a path with a thread of its own for it
+                        // ([`workflow_execution::WorkBudget::orchestration_only`]).
+                        workflow_execution::ExecutionPlan::of(
+                            definition.as_deref(),
+                            &environment.clone().for_run(&run_id),
+                            None,
+                            &budget,
+                        )
                     },
                     next_status_at: due_at + RUN_ADMITTED_AFTER,
                     log_group_name: log_group_name.clone(),
@@ -1916,9 +1987,9 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
         let version = workflow.version(None)?;
         Some(ActiveVersion {
             version: version.version.clone(),
-            execution: workflow_execution::ExecutionPlan::of(
-                version.snapshot.workflow_definition.as_deref(),
-                &airflow_variables::RunEnvironment::of(version.snapshot.environment.as_ref()),
+            definition: version.snapshot.workflow_definition.clone(),
+            environment: airflow_variables::RunEnvironment::of(
+                version.snapshot.environment.as_ref(),
             ),
             log_group_name: configured_log_group(&version.snapshot),
             identity_context: version.snapshot.identity_context.clone(),
@@ -2025,9 +2096,13 @@ impl ComAmazonawsMwaaserverlessAmazonmwaaserverlessState {
 struct ActiveVersion {
     /// The `WorkflowVersion` the run executes.
     version: String,
-    /// The task graph a run of that version follows, built once from the definition
-    /// content the version froze ([`workflow_execution::ExecutionPlan`]).
-    execution: workflow_execution::ExecutionPlan,
+    /// The definition content that version froze, which each firing's run orders its own task
+    /// graph from ([`workflow_execution::ExecutionPlan`]) — read once for the whole catch-up,
+    /// because every firing of this trigger executes the same frozen definition.
+    definition: Option<String>,
+    /// The environment that version's `Environment` describes, which each firing's run executes
+    /// with ([`airflow_variables::RunEnvironment`]).
+    environment: airflow_variables::RunEnvironment,
     /// The CloudWatch Logs log group that version's `LoggingConfiguration` names — where
     /// a run of it exports its output ([`run_logs`]).
     log_group_name: Option<String>,
@@ -2056,9 +2131,14 @@ fn firing_after(from: SystemTime, now: SystemTime, every: Duration) -> SystemTim
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsMwaaserverlessAmazonmwaaserverlessState>> {
-    (engine as &dyn ::std::any::Any)
-        .downcast_ref::<::engine::InMemoryEngine>()
-        .map(::engine::InMemoryEngine::state::<ComAmazonawsMwaaserverlessAmazonmwaaserverlessState>)
+    let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
+    let state = shared.state::<ComAmazonawsMwaaserverlessAmazonmwaaserverlessState>();
+    // What a run's TASKS reach when their programs call another service, attached here because
+    // a run the clock fires is planned by a pass that holds no engine
+    // ([`ComAmazonawsMwaaserverlessAmazonmwaaserverlessState::attach_task_object_store`]). Taken
+    // at the door of a handler, where no other guard of this service is held.
+    state.lock().attach_task_object_store(shared);
+    Some(state)
 }
 
 /// The region this request is scoped to: the SigV4 credential scope's region when it

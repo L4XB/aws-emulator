@@ -321,7 +321,7 @@ fn a_command_template_renders_the_value_the_variable_has_for_the_run() {
         ),
     ];
     for (case, command, expected) in rows {
-        let actual = rendered_command(command, &run);
+        let actual = rendered_command(command, &run, "only");
         assert_eq!(
             actual, *expected,
             "case {case:?}: expected {expected:?}, got {actual:?}"

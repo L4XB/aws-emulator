@@ -84,7 +84,15 @@ pub(crate) fn with_stored_workflow<R>(
 /// live in the URI and the body is the object's own bytes, so this is a raw request
 /// rather than an `x-amz-target` call. The credential scope names `s3`, which is what the
 /// router claims on.
-async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+///
+/// `pub(crate)` with the staging helpers below, so a suite whose rule is about what a RUN
+/// writes into a bucket reads it back through the same front door.
+pub(crate) async fn s3(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (u16, Vec<u8>) {
     let request = http::Request::builder()
         .method(method)
         .uri(format!("https://s3.{REGION}.amazonaws.com{path}"))

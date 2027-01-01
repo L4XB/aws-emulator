@@ -88,8 +88,39 @@ const TASKS_KEY: &str = "tasks";
 fn is_dag_level_key(key: &str) -> bool {
     // The wrapper key is deliberately NOT one of them: it declares nothing of its own, it
     // only holds the DAG's declarations one mapping in.
-    key != DAG_KEY && (key == TASKS_KEY || SCHEDULE_KEYS.contains(&key))
+    key != DAG_KEY
+        && (key == TASKS_KEY || key == CONNECTIONS_KEY || SCHEDULE_KEYS.contains(&key))
 }
+
+/// The key a definition declares the CONNECTIONS its tasks use under, at the document root or
+/// inside the mapping that names the DAG.
+///
+/// An Apache Airflow task reaches another service through a CONNECTION, and a definition that
+/// overrides one declares it here — written either as a mapping from connection identifier to
+/// the connection's own fields, or as a sequence of entries each naming its own identifier
+/// ([`CONNECTION_ID_KEYS`]). What an override DECIDES is
+/// [`crate::state::declared_connections`]'s business; this reader only reads what the
+/// definition wrote.
+const CONNECTIONS_KEY: &str = "connections";
+
+/// The keys ONE connection entry declares its own identifier under: Apache Airflow's `conn_id`
+/// and the shorter `id` and `name` spellings. An entry that is the VALUE of a key in a
+/// `connections` MAPPING takes that key as its identifier, which an explicit declaration
+/// overrides.
+const CONNECTION_ID_KEYS: &[&str] = &["conn_id", "id", "name", "connection_id"];
+
+/// The keys ONE connection entry declares its TYPE under: Apache Airflow's `conn_type`, and the
+/// `type` and `connection_type` spellings a declaration carries it under. The type is what
+/// decides which hook — and so which credential provider — the connection carries.
+const CONNECTION_TYPE_KEYS: &[&str] = &["conn_type", "type", "connection_type"];
+
+/// The most connection declarations this reader takes out of ONE definition.
+///
+/// The number is the emulator's own ceiling, not a published service limit: the declarations
+/// are caller-supplied data read per version, so what one definition contributes is bounded for
+/// the reason [`MAX_DECLARED_TASKS`] bounds its tasks. It is set well past the connections a
+/// definition within [`MAX_DEFINITION_BYTES`] declares.
+pub const MAX_DECLARED_CONNECTIONS: usize = 32;
 
 /// The keys ONE task entry declares its own identifier under, in the order they are
 /// looked for: Apache Airflow's `task_id` and the shorter `id` and `name` spellings a
@@ -117,6 +148,23 @@ const TASK_DEPENDENCY_KEYS: &[&str] = &["dependencies", "depends_on", "upstream"
 /// succeeds, because a command line states the wait it asks for and the status it answers
 /// (`crate::state::declared_runtime`).
 const TASK_COMMAND_KEYS: &[&str] = &["bash_command", "command"];
+
+/// The keys a task entry names the CONNECTION its operator uses under: Apache Airflow's
+/// `conn_id`, the `aws_conn_id` parameter its Amazon operators take it in, and the shorter
+/// `connection` spelling.
+///
+/// What a named connection decides here is whether the task's own calls carry a credential at
+/// all (`crate::state::declared_connections`).
+const TASK_CONNECTION_KEYS: &[&str] = &["conn_id", "aws_conn_id", "connection", "connection_id"];
+
+/// The keys a task entry declares the SQL its operator runs under: `sql` is the parameter every
+/// Apache Airflow SQL operator takes its statements in, and `query` and `statement` the shorter
+/// spellings a declaration carries them under. Written either as one text or as a sequence of
+/// statements.
+///
+/// What the statements decide here is what the task's execution RUNS and what it writes
+/// (`crate::state::declared_sql`).
+const TASK_SQL_KEYS: &[&str] = &["sql", "query", "statement"];
 
 /// The most task declarations this reader takes out of ONE definition.
 ///
@@ -688,6 +736,11 @@ pub struct TaskDeclaration {
     /// declares one, with a command written as a sequence of words joined back into the
     /// one line those words make up.
     pub command: Option<String>,
+    /// The connection the task's operator uses ([`TASK_CONNECTION_KEYS`]), when it names one.
+    pub connection_id: Option<String>,
+    /// The SQL the task's operator runs ([`TASK_SQL_KEYS`]), when it declares any, with
+    /// statements written as a sequence joined back into the one text those statements make up.
+    pub sql: Option<String>,
 }
 
 /// What a definition declares about its tasks.
@@ -741,6 +794,10 @@ enum TaskField {
     Dependency,
     /// The command line the task's operator runs, or one word of it.
     Command,
+    /// The connection the task's operator uses.
+    Connection,
+    /// The SQL the task's operator runs, or one statement of it.
+    Sql,
 }
 
 /// The part of a task entry the key `key` declares, and `None` for a key this reader does
@@ -754,6 +811,10 @@ fn task_field(key: &str) -> Option<TaskField> {
         Some(TaskField::Dependency)
     } else if TASK_COMMAND_KEYS.contains(&key) {
         Some(TaskField::Command)
+    } else if TASK_CONNECTION_KEYS.contains(&key) {
+        Some(TaskField::Connection)
+    } else if TASK_SQL_KEYS.contains(&key) {
+        Some(TaskField::Sql)
     } else {
         None
     }
@@ -857,6 +918,17 @@ impl TaskFinder {
                             }
                             None => task.command = Some(value),
                         },
+                        TaskField::Connection => task.connection_id = Some(value),
+                        // Statements written as a sequence are the one text they make up, so
+                        // each statement joins what is there under the separator a statement
+                        // ends with.
+                        TaskField::Sql => match task.sql.as_mut() {
+                            Some(text) => {
+                                text.push_str(";\n");
+                                text.push_str(&value);
+                            }
+                            None => task.sql = Some(value),
+                        },
                     }
                 }
             }
@@ -899,8 +971,213 @@ impl TaskFinder {
             if TASK_COMMAND_KEYS.contains(&key) {
                 return Some(TaskField::Command);
             }
+            if TASK_SQL_KEYS.contains(&key) {
+                return Some(TaskField::Sql);
+            }
         }
         None
     }
+}
+
+/// ONE connection a definition declares, exactly as the definition writes it: nothing here
+/// decides what the declaration MEANS, which is
+/// [`crate::state::declared_connections`]'s business.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionDeclaration {
+    /// The connection's own identifier ([`CONNECTION_ID_KEYS`], else the key the entry sits
+    /// under), and `None` for an entry this reader finds no identifier in — which is therefore
+    /// not a connection it can name.
+    pub connection_id: Option<String>,
+    /// The type the entry declares ([`CONNECTION_TYPE_KEYS`], or the scalar an entry written as
+    /// one carries), and `None` for an entry that declares none.
+    pub connection_type: Option<String>,
+}
+
+/// The connections the FIRST document in `definition` declares at a DAG-level
+/// [`CONNECTIONS_KEY`] collection, written either as a mapping from connection identifier to the
+/// connection's own fields, as a sequence of entries each naming its identifier, or as a mapping
+/// from identifier straight to the connection's TYPE.
+///
+/// Driven event by event off the parser's own scanner under the same bounds the other walks over
+/// a definition carry ([`MAX_DEFINITION_BYTES`] on the content, [`MAX_DEFINITION_EVENTS`] on how
+/// many events are read and [`MAX_DEFINITION_NESTING`] on how deep the walk follows a document),
+/// plus [`MAX_DECLARED_CONNECTIONS`] on how many declarations it keeps.
+#[must_use]
+pub fn declared_connections(definition: &str) -> Vec<ConnectionDeclaration> {
+    use ::yaml_rust2::parser::Event;
+
+    let mut parser = ::yaml_rust2::parser::Parser::new_from_str(definition);
+    let mut finder = ConnectionFinder::default();
+    for _ in 0..MAX_DEFINITION_EVENTS {
+        let Ok((event, _marker)) = parser.next_token() else {
+            break;
+        };
+        if matches!(event, Event::StreamEnd) || !finder.accept(event) {
+            break;
+        }
+    }
+    finder.found
+}
+
+/// The walk that finds a definition's declared connections: it tracks the DAG-level
+/// `connections` collection and reads one declaration per entry in it.
+#[derive(Debug, Default)]
+struct ConnectionFinder {
+    /// The collections open at this point.
+    nodes: OpenNodes,
+    /// How many documents have begun. Only the first document's declarations count.
+    documents: usize,
+    /// The depth of the DAG-level `connections` collection, once the walk is inside one.
+    connections_at: Option<usize>,
+    /// The entry now being read, and the depth of its own collection.
+    building: Option<(usize, ConnectionDeclaration)>,
+    /// The declarations read so far.
+    found: Vec<ConnectionDeclaration>,
+}
+
+impl ConnectionFinder {
+    /// Take ONE parser event, and report whether the walk may go on: `false` once the document
+    /// nests past [`MAX_DEFINITION_NESTING`] or declares more connections than
+    /// [`MAX_DECLARED_CONNECTIONS`].
+    fn accept(&mut self, event: ::yaml_rust2::parser::Event) -> bool {
+        use ::yaml_rust2::parser::Event;
+        match event {
+            Event::DocumentStart => {
+                self.documents += 1;
+                self.nodes.clear();
+                self.connections_at = None;
+                self.building = None;
+            }
+            Event::MappingStart(..) | Event::SequenceStart(..) => {
+                let mapping = matches!(event, Event::MappingStart(..));
+                let container =
+                    self.documents == 1 && self.connections_at.is_none() && self.at_connections_path();
+                // A connection entry is a mapping whose parent IS the connections collection.
+                // In a mapping of connections the key it sits under names it; in a sequence of
+                // them the entry declares its own identifier.
+                let entry = mapping && !container && self.entering_entry();
+                let named_by_key = entry
+                    .then(|| self.connections_at.and_then(|at| self.nodes.key_at(at)))
+                    .flatten()
+                    .map(str::to_string);
+                if !self.nodes.push(mapping) {
+                    return false;
+                }
+                let depth = self.nodes.depth() - 1;
+                if container {
+                    self.connections_at = Some(depth);
+                } else if entry {
+                    if self.found.len() >= MAX_DECLARED_CONNECTIONS {
+                        return false;
+                    }
+                    self.building = Some((
+                        depth,
+                        ConnectionDeclaration {
+                            connection_id: named_by_key,
+                            ..ConnectionDeclaration::default()
+                        },
+                    ));
+                }
+            }
+            Event::MappingEnd | Event::SequenceEnd => {
+                let Some(depth) = self.nodes.pop() else {
+                    return true;
+                };
+                if self.building.as_ref().is_some_and(|(at, _)| *at == depth) {
+                    if let Some((_, connection)) = self.building.take() {
+                        self.found.push(connection);
+                    }
+                }
+                if self.connections_at == Some(depth) {
+                    self.connections_at = None;
+                }
+            }
+            Event::Scalar(value, ..) => {
+                if self.nodes.expects_key() {
+                    self.nodes.set_key(value);
+                    return true;
+                }
+                let declares = self.declared_field();
+                // Whether this scalar stands directly in the connections MAPPING, as the value
+                // of the key that names one connection — read before the entry being built is
+                // borrowed below.
+                let names_a_connection = self.documents == 1 && self.in_connections_mapping();
+                let named = self
+                    .connections_at
+                    .and_then(|at| self.nodes.key_at(at))
+                    .map(str::to_string);
+                self.nodes.consumed_value();
+                match (declares, self.building.as_mut()) {
+                    // A field of the entry now being read.
+                    (Some(field), Some((_, connection))) => match field {
+                        // An explicit identifier overrides the key the entry sits under.
+                        ConnectionField::Id => connection.connection_id = Some(value),
+                        ConnectionField::Type => connection.connection_type = Some(value),
+                    },
+                    // An entry written as the TYPE itself: the key it sits under names the
+                    // connection and the scalar is what it was overridden with.
+                    (None, None) if names_a_connection => {
+                        if self.found.len() >= MAX_DECLARED_CONNECTIONS {
+                            return false;
+                        }
+                        self.found.push(ConnectionDeclaration {
+                            connection_id: named,
+                            connection_type: Some(value),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            Event::Alias(..) => self.nodes.consume_node_slot(),
+            _ => {}
+        }
+        true
+    }
+
+    /// Whether the collection now being opened is a DAG-level [`CONNECTIONS_KEY`] collection.
+    fn at_connections_path(&self) -> bool {
+        self.nodes.at_dag_level_key(&[CONNECTIONS_KEY])
+    }
+
+    /// Whether the scalar now being read stands directly in the connections MAPPING, as the
+    /// value of the key that names one connection.
+    fn in_connections_mapping(&self) -> bool {
+        self.connections_at.is_some_and(|at| {
+            self.nodes.depth() == at + 1 && self.nodes.is_mapping_at(at) == Some(true)
+        })
+    }
+
+    /// Whether the collection now being opened is an ENTRY of the connections collection.
+    fn entering_entry(&self) -> bool {
+        self.building.is_none()
+            && self
+                .connections_at
+                .is_some_and(|at| self.nodes.depth() == at + 1)
+    }
+
+    /// Which part of the entry being read the scalar now being read declares.
+    fn declared_field(&self) -> Option<ConnectionField> {
+        let (at, _) = self.building.as_ref()?;
+        let key = self.nodes.key_at(*at)?;
+        if self.nodes.depth() != at + 1 {
+            return None;
+        }
+        if CONNECTION_ID_KEYS.contains(&key) {
+            return Some(ConnectionField::Id);
+        }
+        if CONNECTION_TYPE_KEYS.contains(&key) {
+            return Some(ConnectionField::Type);
+        }
+        None
+    }
+}
+
+/// Which part of a connection entry the scalar now being read declares.
+#[derive(Debug, Clone, Copy)]
+enum ConnectionField {
+    /// The connection's identifier.
+    Id,
+    /// The type it carries.
+    Type,
 }
 

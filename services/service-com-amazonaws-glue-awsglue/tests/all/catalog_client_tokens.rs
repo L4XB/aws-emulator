@@ -22,15 +22,24 @@
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
+//! The token itself is held to the character set `HashString`'s expression declares
+//! (`^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]*$`): a value outside it is no
+//! token at all and is refused before anything is read or stored, in the reading operation's own
+//! modelled `InvalidInputException` — the only client-input error any write of this catalog
+//! declares — with the clause naming the member and the expression and quoting nothing of the
+//! token.
+//!
 //! The rows differ along what the rule generalises over: the operation, which member of the
 //! request the replay changes (a name, a description, a form, a schema), and the token itself
 //! (a plain one, one at the published length bound, one carrying the tab the expression
-//! admits).
+//! admits, one carrying a character the expression rules out).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok, written_as_reported};
+use crate::wire::{
+    call, constraint_message, emulator, error_code, error_message, ok, written_as_reported,
+};
 
 /// The published maximum of `HashString`, the shape every `ClientToken` of this service
 /// targets: "len 1..255" (`smithy_query(query="shape",shape="HashString")`).
@@ -351,62 +360,239 @@ async fn a_create_under_a_held_name_is_refused_whatever_token_it_carries() {
     }
 }
 
+/// `HashString`'s modelled expression with the anchoring pair stripped, which is how a clause of
+/// this service quotes an expression (`smithy_query(query="shape",shape="HashString")`): the
+/// printable ranges, the planes above the Basic Multilingual Plane as the UTF-16 surrogate pair
+/// that encodes them, and the tab — every other character below `U+0020` is outside it.
+const CLIENT_TOKEN_PATTERN: &str = r"[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]*";
+
+/// The ONE clause the catalog words for a `ClientToken` outside that expression: the violation
+/// count, the member the request spells the token in, and the requirement — and no part of the
+/// rejected token, which this surface's clauses quote nothing of.
+fn token_pattern_clause() -> String {
+    format!(
+        "1 validation error detected: Value at 'clientToken' failed to satisfy constraint: \
+         Member must satisfy regular expression pattern: {CLIENT_TOKEN_PATTERN}"
+    )
+}
+
+/// The catalog's writes that carry an idempotency token, each with the REST of a well-formed
+/// request for it (`smithy_query(query="operation", operation="PutFormType,PutAsset,UpdateAsset,
+/// PutAttachment,CreateGlossary,CreateGlossaryTerm,UpdateGlossary,UpdateGlossaryTerm")`: every
+/// one of them declares a `ClientToken` targeting `HashString`).
+///
+/// Every other member is inside its own modelled constraints, so the token is the only member
+/// under test and the clause a refusal states is the token's alone.
+fn token_carrying_writes(token: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "PutFormType",
+            json!({
+                "Name": "TokenCharacters",
+                "Schema": "structure TokenCharacters { a: String }",
+                "ClientToken": token,
+            }),
+        ),
+        (
+            "PutAsset",
+            json!({
+                "Identifier": "token-characters-asset",
+                "Name": "token characters",
+                "AssetTypeIdentifier": CATALOG_ASSET_TYPE,
+                "Forms": {},
+                "ClientToken": token,
+            }),
+        ),
+        (
+            "UpdateAsset",
+            json!({
+                "Identifier": "token-characters-asset",
+                "Name": "token characters",
+                "ClientToken": token,
+            }),
+        ),
+        (
+            "PutAttachment",
+            json!({
+                "AssetIdentifier": "token-characters-asset",
+                "AttachmentName": "report",
+                "Content": "{}",
+                "ClientToken": token,
+            }),
+        ),
+        (
+            "CreateGlossary",
+            json!({ "Name": "TokenCharacters", "ClientToken": token }),
+        ),
+        (
+            "CreateGlossaryTerm",
+            json!({
+                "GlossaryIdentifier": "abc",
+                "Name": "TokenCharacters",
+                "ClientToken": token,
+            }),
+        ),
+        (
+            "UpdateGlossary",
+            json!({ "Identifier": "abc", "Name": "Renamed", "ClientToken": token }),
+        ),
+        (
+            "UpdateGlossaryTerm",
+            json!({ "Identifier": "abc", "Name": "Renamed", "ClientToken": token }),
+        ),
+    ]
+}
+
 /// RULE: a `ClientToken` outside what `HashString`'s expression admits is refused before
-/// anything is stored — the expression admits the printable ranges and the tab and nothing
-/// else, so a token carrying a line terminator is no token this service takes.
+/// anything is read or stored, in the reading operation's OWN modelled `InvalidInputException`
+/// (HTTP 400) — never in the cross-service `ValidationException`, which no operation of this
+/// catalog models — and the clause names the member and the expression and quotes NO part of the
+/// rejected token.
+///
+/// The rows differ along what the rule generalises over: which character outside the expression
+/// the token carries and where it sits, and which write of the catalog carried the token.
 #[tokio::test]
-async fn a_client_token_outside_the_modelled_expression_is_refused() {
+async fn a_client_token_outside_the_modelled_expression_is_refused_as_invalid_input() {
     let router = emulator();
 
-    // (case, the token, whether the request must be served)
-    let rows: Vec<(&str, String, bool)> = vec![
-        ("a token carrying a line feed", "line\nfeed".to_string(), false),
-        ("a token ending in a line feed", "trailing\n".to_string(), false),
+    // (case, the token). Every row carries a character below U+0020 that is not the tab, or the
+    // non-character just past the last character the expression's ranges admit.
+    let rows: Vec<(&str, String)> = vec![
+        ("a token carrying a line feed", "alpha\nomega".to_string()),
+        ("a token ending in a line feed", "alpha\n".to_string()),
+        ("a token opening with a line feed", "\nomega".to_string()),
+        ("a token carrying a carriage return", "alpha\romega".to_string()),
+        ("a token carrying a vertical tab", "alpha\u{000B}omega".to_string()),
+        ("a token carrying a NUL", "alpha\u{0000}omega".to_string()),
         (
-            "a token carrying a carriage return",
-            "carriage\rreturn".to_string(),
-            false,
+            "a token carrying the non-character past the last admitted one",
+            "alpha\u{FFFE}omega".to_string(),
         ),
-        ("a token carrying a tab", "tab\there".to_string(), true),
-        ("a plain token", "plain-token".to_string(), true),
     ];
 
-    for (index, (case, token, served)) in rows.iter().enumerate() {
+    for (case, token) in &rows {
+        for (operation, request) in token_carrying_writes(token) {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} on {operation}: the token must be refused, got {status} with {body}"
+            );
+            let code = error_code(&body);
+            assert!(
+                code.ends_with("InvalidInputException"),
+                "case {case:?} on {operation}: expected this surface's own error class, got \
+                 {code} in {body}"
+            );
+            let stated = error_message(&body);
+            assert_eq!(
+                stated,
+                token_pattern_clause(),
+                "case {case:?} on {operation}: unexpected refusal wording, got {stated:?}"
+            );
+            assert_eq!(
+                constraint_message(&body),
+                "<no message>",
+                "case {case:?} on {operation}: a refusal stated in the modelled error carries no \
+                 lowercase message, got {body}"
+            );
+        }
+    }
+}
+
+/// RULE: the other side of that expression — a token built only from characters it admits is
+/// SERVED, and the form type the put registered is read back through `GetFormType`.
+///
+/// The rows differ along which admitted character class the token is built from: the plain
+/// printable range, the space the first range opens at, the tab, a character of the planes the
+/// surrogate-pair range encodes, and a token at the published length bound.
+#[tokio::test]
+async fn a_client_token_inside_the_modelled_expression_is_served() {
+    let router = emulator();
+
+    let rows: Vec<(&str, String)> = vec![
+        ("a plain token", "plain-token".to_string()),
+        ("a token carrying a tab", "tab\there".to_string()),
+        (
+            "a token carrying the first character the expression admits",
+            "space here".to_string(),
+        ),
+        (
+            "a token carrying a character above the Basic Multilingual Plane",
+            "astral\u{1F600}token".to_string(),
+        ),
+        (
+            "a token at the published length bound",
+            "t".repeat(MAX_CLIENT_TOKEN_LENGTH),
+        ),
+    ];
+
+    for (index, (case, token)) in rows.iter().enumerate() {
         let name = format!("TokenShape{index}");
+        let schema = format!("structure {name} {{ a: String }}");
         let (status, body) = call(
             &router,
             "PutFormType",
-            &json!({
-                "Name": &name,
-                "Schema": format!("structure {name} {{ a: String }}"),
-                "ClientToken": token,
-            }),
+            &json!({ "Name": &name, "Schema": &schema, "ClientToken": token }),
         )
         .await;
-        if *served {
-            assert_eq!(
-                status, 200,
-                "case {case:?}: the token must be served, got {status} with {body}"
-            );
-            continue;
-        }
         assert_eq!(
-            status, 400,
-            "case {case:?}: the token must be refused, got {status} with {body}"
+            status, 200,
+            "case {case:?}: the token must be served, got {status} with {body}"
         );
-        assert!(
-            error_message(&body).contains("at 'clientToken' failed to satisfy constraint"),
-            "case {case:?}: the clause must name the token member, got {body}"
-        );
-
-        // Nothing was stored for a refused request.
-        let (read_status, read_body) =
-            call(&router, "GetFormType", &json!({ "Identifier": &name })).await;
+        let stored = ok(&router, "GetFormType", &json!({ "Identifier": &name })).await;
         assert_eq!(
-            read_status, 400,
-            "case {case:?}: a refused put must store nothing, got {read_status} with {read_body}"
+            stored["Name"].as_str(),
+            Some(name.as_str()),
+            "case {case:?}: the put must be read back, got {stored}"
+        );
+        assert_eq!(
+            stored["Schema"].as_str(),
+            Some(schema.as_str()),
+            "case {case:?}: the put must report the stored schema, got {stored}"
         );
     }
+}
+
+/// RULE: a refused token stores nothing — the put it carried never reached the store, so the
+/// name it named resolves to nothing afterwards and the same name is still free for a put
+/// carrying a token the expression admits.
+#[tokio::test]
+async fn a_refused_token_leaves_the_form_type_store_untouched() {
+    let router = emulator();
+    let name = "RefusedTokenForm";
+    let schema = format!("structure {name} {{ a: String }}");
+
+    let (status, body) = call(
+        &router,
+        "PutFormType",
+        &json!({ "Name": name, "Schema": &schema, "ClientToken": "alpha\nomega" }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "a token outside the expression must be refused, got {status} with {body}"
+    );
+    let (read_status, read_body) =
+        call(&router, "GetFormType", &json!({ "Identifier": name })).await;
+    assert_eq!(
+        read_status, 400,
+        "a refused put must store nothing, got {read_status} with {read_body}"
+    );
+
+    // The same name under a token the expression admits is registered, so the refusal above was
+    // about the token and not about the put.
+    ok(
+        &router,
+        "PutFormType",
+        &json!({ "Name": name, "Schema": &schema, "ClientToken": "alpha-omega" }),
+    )
+    .await;
+    let stored = ok(&router, "GetFormType", &json!({ "Identifier": name })).await;
+    assert_eq!(
+        stored["Schema"].as_str(),
+        Some(schema.as_str()),
+        "the admitted token must register the form type, got {stored}"
+    );
 }
 
 /// RULE: the answer a replay is owed is the FIRST answer, so a write that lands on the same

@@ -263,6 +263,12 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # query whose results are written under SSE-KMS is stored under a customer managed key that
 # service holds, so without it mounted there is no key for the write to resolve.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# Firehose, mounted beside Athena, Glue, Amazon S3 and IAM on one engine in the
+# delivered-object suite: the objects a Data Catalog table is read through ARE the objects a
+# delivery stream flushed under its destination prefix, so without it mounted there is no
+# delivery to attribute a scan's rows to. It is a dev-dependency because nothing in this
+# crate's own code reaches Firehose.
+service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
 # CloudWatch Logs, mounted beside Athena on one engine in the session-driver-log suite: a
 # Spark session whose monitoring configuration names a log group delivers its driver's output
 # into that group, so the suite reads the delivered streams and events back out of the service

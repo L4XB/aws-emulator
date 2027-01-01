@@ -221,12 +221,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // database this service cannot report on — this operation takes no `accountIds`, so
         // the one account it answers for is the caller's own — and is refused with the crate's
         // cross-account message rather than reported as a resource it holds no analysis for.
+        //
+        // The refusal is the crate's one sentence for the condition
+        // ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`]), the same text the reader of this
+        // database's recommendation answers the same class of value: it names neither the
+        // member the value arrived on nor the value itself, so no caller-supplied input is
+        // reflected back into the error body.
         let Some(parsed) = crate::state::parse_arn(&input.resource_arn) else {
-            return Err(invalid_parameter(format!(
-                "The value supplied for parameter resourceArn is not valid: {} is not an \
-                 Amazon Resource Name (ARN).",
-                input.resource_arn
-            )));
+            return Err(invalid_parameter(
+                crate::state::INVALID_RESOURCE_ARN_MESSAGE.to_string(),
+            ));
         };
         // Whether the ARN names ANOTHER account is the crate's one rule for the condition
         // ([`crate::state::arn_names_other_account`]): this operation takes no `accountIds`,

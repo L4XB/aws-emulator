@@ -235,13 +235,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused. An ARN whose ACCOUNT field names another account asks about a service this
         // service cannot report on, so it is refused with the crate's cross-account message
         // rather than selecting nothing.
+        //
+        // The refusal is the crate's one sentence for the condition
+        // ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`]), the same text the reader of this
+        // service's recommendation answers the same class of value: it names neither the
+        // member the value arrived on nor the value itself, so no caller-supplied input is
+        // reflected back into the error body.
         let Some(reference) = crate::state::parse_ecs_service_arn(&input.service_arn) else {
-            return Err(invalid_parameter(format!(
-                "The value supplied for parameter serviceArn is not valid: {} is not the \
-                 Amazon Resource Name (ARN) of an Amazon ECS service, which has the form \
-                 arn:aws:ecs:region:aws_account_id:service/cluster-name/service-name.",
-                input.service_arn
-            )));
+            return Err(invalid_parameter(
+                crate::state::INVALID_RESOURCE_ARN_MESSAGE.to_string(),
+            ));
         };
         // Whether the ARN names ANOTHER account is the crate's one rule for the condition
         // ([`crate::state::arn_names_other_account`]). The documented form of this member's

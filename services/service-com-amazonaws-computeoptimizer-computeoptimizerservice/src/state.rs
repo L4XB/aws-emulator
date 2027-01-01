@@ -1158,14 +1158,19 @@ pub const CROSS_ACCOUNT_MESSAGE: &str = "Invalid permission to access another ac
      this is an organization account, request the management account to enable service \
      access.";
 
-/// What the recommendation-preference API answers when the ARN a request names is not one it
-/// can resolve a resource from — "Only EC2 instance and Auto Scaling group ARNs are currently
-/// supported" (`GetEffectiveRecommendationPreferences$resourceArn`, `Scope$value`).
+/// What this service answers when the ARN a request names is not one it can resolve a resource
+/// from — "Only EC2 instance and Auto Scaling group ARNs are currently supported"
+/// (`GetEffectiveRecommendationPreferences$resourceArn`, `Scope$value`), and equally a value a
+/// reader's ARN member documents as the ARN of a database, an Amazon ECS service or a resource
+/// of any tracked type that is not one.
 ///
 /// The service's own constant refusal for the condition: it states that the ARN is not valid
 /// and what to do about it, and names neither the member it arrived on nor the rejected value,
-/// so caller-supplied input is never reflected back in the error body. ONE spelling for the
-/// preference surface, so its reader and its writers cannot word the same refusal differently.
+/// so caller-supplied input is never reflected back in the error body. ONE spelling for every
+/// surface whose ARN class has no sentence of its own ([`INVALID_INSTANCE_ARN_MESSAGE`] for an
+/// Amazon EC2 instance, and the volume and function sentences of the readers that take those),
+/// so no two readers of the same class can word the same refusal differently — a reader of a
+/// resource's recommendation and the reader of its projected metrics included.
 pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid Amazon Resource Name (ARN) specified. \
      Please check the resource name and try again.";
 

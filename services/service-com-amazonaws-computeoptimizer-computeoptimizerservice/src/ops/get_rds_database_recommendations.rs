@@ -244,11 +244,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ARN-list reader of this service applies, so the FIRST entry a request cannot be
         // answered about is the one the refusal is about.
         for value in &resource_arns {
+            // The refusal is the crate's one sentence for the condition
+            // ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`]), the same text the reader of
+            // this database's projected metrics answers the same class of value: it names
+            // neither the member the value arrived on nor the value itself, so no
+            // caller-supplied input is reflected back into the error body.
             let Some(parsed) = crate::state::parse_arn(value) else {
-                return Err(invalid_parameter(format!(
-                    "The value supplied for parameter resourceArns is not valid: {value} is not \
-                     an Amazon Resource Name (ARN)."
-                )));
+                return Err(invalid_parameter(
+                    crate::state::INVALID_RESOURCE_ARN_MESSAGE.to_string(),
+                ));
             };
             // Whether the ARN names ANOTHER account is the crate's one rule for the condition
             // ([`crate::state::arn_names_other_account`]): an ARN whose account field is empty

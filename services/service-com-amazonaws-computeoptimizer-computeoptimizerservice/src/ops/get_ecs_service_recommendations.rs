@@ -286,12 +286,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(reason));
         }
         for arn in input.service_arns.iter().flatten() {
+            // The refusal is the crate's one sentence for the condition
+            // ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`]), the same text the reader of
+            // this service's projected metrics answers the same class of value: it names
+            // neither the member the value arrived on nor the value itself, so no
+            // caller-supplied input is reflected back into the error body.
             let Some(reference) = crate::state::parse_ecs_service_arn(arn) else {
-                return Err(invalid(format!(
-                    "The value supplied for parameter serviceArns is not valid: {arn} is not the \
-                     Amazon Resource Name (ARN) of an Amazon ECS service, which has the form \
-                     arn:aws:ecs:region:aws_account_id:service/cluster-name/service-name."
-                )));
+                return Err(invalid(crate::state::INVALID_RESOURCE_ARN_MESSAGE));
             };
             // Whether the ARN names ANOTHER account is the crate's one rule for the
             // condition ([`crate::state::arn_names_other_account`]). The documented form of

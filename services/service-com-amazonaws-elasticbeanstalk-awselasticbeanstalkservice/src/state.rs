@@ -3798,10 +3798,12 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
 
     /// Where every option of that same resolved configuration set got its
     /// effective value — see [`resolved_option_setting_details`]. One entry per
-    /// setting [`Self::resolved_configuration_settings`] reports, in the same
-    /// order, resolved against the catalog of the platform version the set is
+    /// setting [`Self::resolved_configuration_settings`] reports, about the same
+    /// options, resolved against the catalog of the platform version the set is
     /// for, so the reported detail cannot be about a different option set than
-    /// the reported settings.
+    /// the reported settings. The two lists carry those options in their own
+    /// orders: the settings list by the option each entry names, this one by the
+    /// layer each value came from, which is what it reports.
     ///
     /// `held_by` is the LAYER the settings the set itself holds were contributed
     /// by — the saved configuration where the set being read is one, the API

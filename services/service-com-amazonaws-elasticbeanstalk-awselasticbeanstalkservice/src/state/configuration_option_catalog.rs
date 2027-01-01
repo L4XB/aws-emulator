@@ -332,7 +332,7 @@ pub(super) const OPTION_SUBNETS: &str = "Subnets";
 /// get a public IP address when they are LAUNCHED: it configures the launch
 /// itself rather than the network the environment sits in, so it is set on the
 /// resource the instances are launched from (see
-/// [`INSTANCE_LAUNCH_BOUND_OPTIONS`]).
+/// [`INSTANCE_LAUNCH_RESOURCE_PROPERTIES`]).
 pub(super) const OPTION_ASSOCIATE_PUBLIC_IP_ADDRESS: &str = "AssociatePublicIpAddress";
 
 /// The option naming the Availability Zones an environment's Auto Scaling group
@@ -416,6 +416,11 @@ pub(super) const OPTION_SECURITY_GROUPS: &str = "SecurityGroups";
 /// cannot spell it two ways.
 pub(super) const OPTION_LAUNCH_TEMPLATE_TAG_PROPAGATION_ENABLED: &str =
     "LaunchTemplateTagPropagationEnabled";
+/// The option of the instance-launch namespace naming the addresses SSH may
+/// reach the environment's instances from — the ingress rule the service puts on
+/// the security group it creates for them (see [`SERVICE_RESOLVED_OPTIONS`]).
+/// Named here so the catalog entry and the attribution cannot spell it two ways.
+pub(super) const OPTION_SSH_SOURCE_RESTRICTION: &str = "SSHSourceRestriction";
 /// The option of the load balancer's namespace naming the certificate it
 /// presents on its secure listener.
 pub(super) const OPTION_SSL_CERTIFICATE_ID: &str = "SSLCertificateId";
@@ -790,16 +795,21 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     ),
     // Whether the environment's own tags travel to the instances its launch
     // template launches — the option reference's
-    // `LaunchTemplateTagPropagationEnabled`, whose documented default is
-    // `false`. Honoured by the provisioning that creates the environment's Auto
-    // Scaling group ([`super::environment_capacity`]): with it on, the
-    // environment's tags are the group's `PropagateAtLaunch` tags, so the
-    // instance Amazon EC2 launches carries them.
+    // `LaunchTemplateTagPropagationEnabled`. The platform version publishes NO
+    // default value for it: an environment whose configuration does not state it
+    // propagates nothing, which is what a value of `false` would say, so nothing
+    // stands behind the option until a configuration sets it — RECORDED
+    // BEHAVIOUR, the resolved sets a read of a configuration set reports carry
+    // this option in force at no value and owed to no layer. Honoured by the
+    // provisioning that creates the environment's Auto Scaling group
+    // ([`super::environment_capacity`]): with it on, the environment's tags are
+    // the group's `PropagateAtLaunch` tags, so the instance Amazon EC2 launches
+    // carries them.
     ConfigurationOption::new(
         NAMESPACE_LAUNCH_CONFIGURATION,
         OPTION_LAUNCH_TEMPLATE_TAG_PROPAGATION_ENABLED,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
-        BOOLEAN_FALSE,
+        "",
     )
     .boolean(),
     // aws:autoscaling:updatepolicy:rollingupdate — how a configuration change
@@ -1214,7 +1224,7 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     ),
     ConfigurationOption::new(
         NAMESPACE_LAUNCH_CONFIGURATION,
-        "SSHSourceRestriction",
+        OPTION_SSH_SOURCE_RESTRICTION,
         CHANGE_SEVERITY_RESTART_ENVIRONMENT,
         "",
     ),
@@ -2278,10 +2288,10 @@ pub fn resolved_platform_version(
     (solution_stack_name, platform_arn)
 }
 
-/// The option settings a configuration SET holds, RESOLVED: the options
-/// `supplied` by the platform version, then every option the option catalog
-/// `catalog` publishes, with the settings `written` on the configuration itself
-/// applied over them.
+/// The option settings a configuration SET holds, RESOLVED and REPORTED: the
+/// options `supplied` by the platform version and every option the option
+/// catalog `catalog` publishes, with the settings `written` on the configuration
+/// itself applied over them, in ONE order — the option each entry names.
 ///
 /// Elastic Beanstalk resolves a configuration through a layered chain — what the
 /// platform version supplies and defaults, then the saved configuration, then
@@ -2290,7 +2300,9 @@ pub fn resolved_platform_version(
 /// version defines or supplies, whoever wrote it, each at the value in force —
 /// the setting the configuration itself holds, else the `DefaultValue`
 /// `DescribeConfigurationOptions` publishes for the same (`Namespace`,
-/// `OptionName`) on that version, else no value at all.
+/// `OptionName`) on that version, else no value at all. WHICH layer put an entry
+/// in the set decides the value in force, not the place the entry is reported
+/// at: the reported list is ordered by the option alone (see the sort below).
 ///
 /// The `supplied` options are the ones that platform version SUPPLIES to the
 /// environment it provisions rather than publishes for configuration (see
@@ -2325,6 +2337,15 @@ pub fn resolved_option_settings(
             setting.resource_name = setting_stack_resource(setting, set).map(str::to_string);
         }
     }
+    // ONE order for the whole reported set, by the option each entry names:
+    // namespace, then option name, then the resource the configuration scoped
+    // the setting to. Which LAYER put an entry in the set — the platform's own
+    // parameters, the catalog's defaults, the settings the configuration holds
+    // — does not move it, so the position an option is reported at follows from
+    // the option alone: a client diffing two configurations of one platform
+    // version, or one configuration against the platform's defaults, lines the
+    // same option up at the same place in both.
+    resolved.sort_by_key(option_setting_key);
     resolved
 }
 
@@ -2338,9 +2359,11 @@ fn in_force_option_settings(
     supplied: &[(&'static str, &'static str)],
     written: &[ConfigurationOptionSetting],
 ) -> Vec<ConfigurationOptionSetting> {
-    // The options the platform SUPPLIES come first, which is where the recorded
-    // resolved sets carry them: they are the parameters of the environment the
-    // service provisions, not values a caller chose.
+    // The options the platform SUPPLIES come first in the set as the service
+    // resolved it: they are the parameters of the environment the service
+    // provisions, not values a caller chose. The projection that reports the
+    // set a client reads orders it by the option each entry names instead — see
+    // [`resolved_option_settings`].
     let supplied: Vec<ConfigurationOptionSetting> = supplied
         .iter()
         .map(|(namespace, option_name)| ConfigurationOptionSetting {
@@ -2733,16 +2756,41 @@ const RESOURCE_BOUND_OPTIONS: &[(&str, &str, &str)] = &[
     (NAMESPACE_EC2_VPC, OPTION_VPC_ID, STACK_RESOURCE_SECURITY_GROUP),
 ];
 
-/// The options OUTSIDE the instance-launch namespace that configure the LAUNCH
-/// of an environment's instances, and so are set on the same resource every
-/// option of that namespace is: whether a launched instance gets a public IP
-/// address is a property of the launch, not of the VPC the environment sits in.
+/// The options that are PROPERTIES of the resource an environment's instances
+/// are launched from, and so are reported set on it: the machine image they boot
+/// from, the key pair and instance profile they are launched with, their type,
+/// the monitoring they are launched under, their root volume and block devices,
+/// the security groups they join, and whether the launch gives them a public IP
+/// address — the last a property of the launch rather than of the VPC the
+/// environment sits in, which is why it is here beside the instance-launch
+/// namespace's own options.
 ///
-/// Which resource that is follows from the kind of configuration set, exactly as
-/// it does for the namespace itself — see
-/// [`ConfigurationSetStack::instance_launch_resource`].
-const INSTANCE_LAUNCH_BOUND_OPTIONS: &[(&str, &str)] =
-    &[(NAMESPACE_EC2_VPC, OPTION_ASSOCIATE_PUBLIC_IP_ADDRESS)];
+/// `Namespace` identifies "the option's associated Amazon Web Services resource"
+/// and `ResourceName` is "a unique resource name for the configuration option
+/// setting", so an option names a resource of the stack only where it sets that
+/// resource's own property. The REST of the instance-launch namespace is
+/// implemented beside that resource — the metadata service version the instances
+/// answer on, the SSH ingress the environment's security group allows, whether
+/// the default security group is created at all, and whether the environment's
+/// tags propagate to what the launch creates — so each of those configures no
+/// single resource of the stack and names none.
+///
+/// Which resource the properties are set on follows from the kind of
+/// configuration set — see [`ConfigurationSetStack::instance_launch_resource`].
+const INSTANCE_LAUNCH_RESOURCE_PROPERTIES: &[(&str, &str)] = &[
+    (NAMESPACE_LAUNCH_CONFIGURATION, "BlockDeviceMappings"),
+    (NAMESPACE_LAUNCH_CONFIGURATION, OPTION_EC2_KEY_NAME),
+    (NAMESPACE_LAUNCH_CONFIGURATION, OPTION_IAM_INSTANCE_PROFILE),
+    (NAMESPACE_LAUNCH_CONFIGURATION, OPTION_IMAGE_ID),
+    (NAMESPACE_LAUNCH_CONFIGURATION, OPTION_INSTANCE_TYPE),
+    (NAMESPACE_LAUNCH_CONFIGURATION, "MonitoringInterval"),
+    (NAMESPACE_LAUNCH_CONFIGURATION, "RootVolumeIOPS"),
+    (NAMESPACE_LAUNCH_CONFIGURATION, "RootVolumeSize"),
+    (NAMESPACE_LAUNCH_CONFIGURATION, "RootVolumeThroughput"),
+    (NAMESPACE_LAUNCH_CONFIGURATION, "RootVolumeType"),
+    (NAMESPACE_LAUNCH_CONFIGURATION, OPTION_SECURITY_GROUPS),
+    (NAMESPACE_EC2_VPC, OPTION_ASSOCIATE_PUBLIC_IP_ADDRESS),
+];
 
 /// The resource of the environment stack the option `(namespace, option_name)`
 /// configures, or `None` where it configures no single one of them. The ONE place
@@ -2760,15 +2808,15 @@ pub fn bound_stack_resource(
         })
         .map(|(_, _, resource)| *resource)
         .or_else(|| {
-            // Every option of the instance-launch namespace configures the one
-            // resource the environment's instances are launched from, which is
-            // not the same resource in both kinds of configuration set — and so
-            // does every option beside it that configures that launch.
-            let launches_the_instances = namespace == NAMESPACE_LAUNCH_CONFIGURATION
-                || INSTANCE_LAUNCH_BOUND_OPTIONS.iter().any(|(bound_namespace, bound_name)| {
+            // An option that sets a property of the resource the environment's
+            // instances are launched from is reported on that resource, which is
+            // not the same resource in both kinds of configuration set.
+            let launch_property = INSTANCE_LAUNCH_RESOURCE_PROPERTIES
+                .iter()
+                .any(|(bound_namespace, bound_name)| {
                     (*bound_namespace, *bound_name) == (namespace, option_name)
                 });
-            launches_the_instances.then(|| set.instance_launch_resource())
+            launch_property.then(|| set.instance_launch_resource())
         })
         .or_else(|| {
             RESOURCE_BOUND_OPTION_NAMESPACES
@@ -2802,31 +2850,39 @@ fn setting_stack_resource(
 }
 
 /// Where each option of a resolved configuration set got its effective value:
-/// one entry per setting [`resolved_option_settings`] reports, in the same
-/// order, so the two lists line up position for position.
+/// one entry per setting the resolved set carries, in the order the service
+/// resolved that set in (see [`in_force_option_settings`]).
 ///
-/// The source is the layer the option is OWED to: one the configuration set
-/// itself WROTE is there because that layer supplies it, which is `held_by` —
-/// the saved configuration where the set being read IS one
-/// ([`ConfigurationSettingSource::saved_configuration`]), the API where a request
-/// wrote the setting onto a running environment — and one the platform version
-/// put there — a parameter it supplies and fills ([`service_filled_option`]) or
-/// an option its catalog defines a default for — is the SERVICE's
-/// ([`ConfigurationSettingSource::service`]). This is the only thing that tells a
-/// value a caller set apart from an inherited default, which is what a client
-/// reads to confirm a setting it applied took effect.
+/// An entry names a source only where the value in force came from somewhere
+/// OTHER than the platform version's published default, and names the layer it
+/// did come from:
 ///
-/// An option owed to NO layer names none: its `OptionSource` is still there, as
-/// the empty structure, because every entry of the recorded
-/// `OptionSettingDetails` list carries one. That is an option the platform
-/// version DEFINES without defaulting, so nothing has put a value behind it
-/// yet, and a parameter the service fills from the CONFIGURATION's own input
-/// while the configuration holds none ([`CONFIGURATION_FILLED_SUPPLIED_OPTIONS`])
-/// — whereas a parameter the service derives ITSELF is the service's whatever
-/// value stands behind it, which is how the recorded answers attribute the
-/// parameters of the environment stack (see [`PLATFORM_SUPPLIED_OPTIONS`]). That
-/// holds for a set that provisioned no stack too: the layer a parameter is owed
-/// to is the one that OWNS it, whether or not a value stands behind it yet.
+/// * the layer the configuration set's OWN settings were contributed by, which
+///   is `held_by` — the saved configuration where the set being read IS one
+///   ([`ConfigurationSettingSource::saved_configuration`]), the API where a
+///   request wrote the setting onto a running environment
+///   ([`ConfigurationSettingSource::api`]);
+/// * the SERVICE, for a value the service itself resolves for the environment it
+///   provisions rather than reading out of the catalog — a parameter of the
+///   stack it builds ([`service_filled_option`]), an option it resolves per
+///   environment, region or account ([`SERVICE_RESOLVED_OPTIONS`]), or an option
+///   of a resource the configuration named, which is a resource the service
+///   creates.
+///
+/// An option standing at the default its platform version publishes, and one
+/// nothing has put a value behind at all, is owed to no layer and names none:
+/// its `OptionSource` is still there, as the empty structure, because every
+/// entry of the recorded `OptionSettingDetails` list carries one. That is what
+/// tells a value a caller set, or one the service resolved, apart from an
+/// inherited default — which is what a client reads to confirm a setting it
+/// applied took effect, and what it filters on to compute the subset of a
+/// configuration it owns itself.
+///
+/// RECORDED BEHAVIOUR for the attribution (same source as
+/// [`OPTION_SOURCE_SERVICE`]): the recorded answers name the API for the options
+/// a request supplied, the service for the parameters of the environment stack
+/// and the options it resolves itself, and no source at all for the platform
+/// defaults around them.
 pub fn resolved_option_setting_details(
     catalog: &[&'static ConfigurationOption],
     supplied: &[(&'static str, &'static str)],
@@ -2869,8 +2925,9 @@ pub fn resolved_option_setting_details(
             } else if setting.value.is_some() || service_filled {
                 Some(ConfigurationSettingSource::service())
             } else {
-                // Owed to no layer: both members are left unstated, which is
-                // what serializes as the empty element.
+                // Owed to no layer: nothing has put a value behind the option
+                // yet. Both members are left unstated, which is what serializes
+                // as the empty element.
                 None
             };
             OptionSettingDetail {
@@ -2904,12 +2961,16 @@ pub fn resolved_option_setting_details(
 /// it provisions is reached through, the check that balancer makes on an
 /// instance, the authorization of the health agent the platform runs on those
 /// instances and the document that agent reports against, the role the service
-/// runs an environment's managed platform updates under, and the On-Demand base
+/// runs an environment's managed platform updates under, the ingress the
+/// security group it creates for those instances allows SSH from, and the
+/// On-Demand base
 /// of the Auto Scaling group it provisions are the service's to resolve, so the
 /// layer behind their value is the service even where the published catalogue
 /// states no fixed default for them — the image is a different one per platform
 /// version and region, the zones are the ones the account has, the role is the
-/// service-linked one the service itself assumes, the base is the capacity that
+/// service-linked one the service itself assumes, the SSH ingress is a rule on a
+/// security group this service creates rather than a value a catalogue can
+/// publish, the base is the capacity that
 /// group runs On-Demand whatever Spot capacity a configuration asks for beyond
 /// it, and the balancer, its group, its health check and the health agent are
 /// resources this service creates and runs for the environment.
@@ -2926,6 +2987,10 @@ pub fn resolved_option_setting_details(
 const SERVICE_RESOLVED_OPTIONS: &[(&str, &str)] = &[
     (NAMESPACE_AUTOSCALING_ASG, OPTION_CUSTOM_AVAILABILITY_ZONES),
     (NAMESPACE_LAUNCH_CONFIGURATION, OPTION_IMAGE_ID),
+    (
+        NAMESPACE_LAUNCH_CONFIGURATION,
+        OPTION_SSH_SOURCE_RESTRICTION,
+    ),
     (NAMESPACE_ELB_LOAD_BALANCER, OPTION_SECURITY_GROUPS),
     (NAMESPACE_APPLICATION, OPTION_APPLICATION_HEALTHCHECK_URL),
     (

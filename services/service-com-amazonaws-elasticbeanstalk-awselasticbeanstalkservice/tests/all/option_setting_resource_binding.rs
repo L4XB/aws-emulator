@@ -60,9 +60,11 @@ const ASG: &str = "aws:autoscaling:asg";
 /// The trigger namespace, whose options are spread across the two scaling
 /// policies and the two alarms that drive the group.
 const TRIGGER: &str = "aws:autoscaling:trigger";
-/// The instance-launch namespace, whose every option configures the one resource
-/// the environment's instances are launched from — which is not the same
-/// resource in the two kinds of configuration set.
+/// The instance-launch namespace, whose options that set a PROPERTY of the
+/// resource the environment's instances are launched from configure that
+/// resource — which is not the same resource in the two kinds of configuration
+/// set — while the ones the platform implements beside it configure no single
+/// resource of the stack.
 const LAUNCH: &str = "aws:autoscaling:launchconfiguration";
 /// The namespace of the network an environment runs in.
 const VPC: &str = "aws:ec2:vpc";
@@ -125,9 +127,31 @@ const BINDINGS: &[(&str, &str, &str, &str)] = &[
         BALANCER,
         BALANCER,
     ),
-    // Every option of the instance-launch namespace is set on the resource the
-    // environment's instances are launched from — whichever of the two it is.
+    // An option that sets a PROPERTY of the resource the environment's instances
+    // are launched from is set on that resource — whichever of the two it is.
     (LAUNCH, "InstanceType", LAUNCH_CONFIGURATION, LAUNCH_TEMPLATE),
+    (LAUNCH, "EC2KeyName", LAUNCH_CONFIGURATION, LAUNCH_TEMPLATE),
+    (
+        LAUNCH,
+        "MonitoringInterval",
+        LAUNCH_CONFIGURATION,
+        LAUNCH_TEMPLATE,
+    ),
+    (
+        LAUNCH,
+        "BlockDeviceMappings",
+        LAUNCH_CONFIGURATION,
+        LAUNCH_TEMPLATE,
+    ),
+    // And the options of that same namespace the platform implements BESIDE that
+    // resource configure no single resource of the stack: the metadata service
+    // the instances answer on, the SSH ingress the environment's security group
+    // allows, whether Elastic Beanstalk's own security group is created at all,
+    // and whether the environment's tags propagate to what a launch creates.
+    (LAUNCH, "DisableIMDSv1", "", ""),
+    (LAUNCH, "SSHSourceRestriction", "", ""),
+    (LAUNCH, "DisableDefaultEC2SecurityGroup", "", ""),
+    (LAUNCH, "LaunchTemplateTagPropagationEnabled", "", ""),
     (LAUNCH, "ImageId", LAUNCH_CONFIGURATION, LAUNCH_TEMPLATE),
     (
         LAUNCH,

@@ -454,8 +454,8 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
             .await
         };
 
-        // One detail per reported setting, naming the same option in the same
-        // position: a client reads the two lists together.
+        // One detail per reported setting, about the same options: a client
+        // reads the two lists together, by the option each entry names.
         let settings = reported_setting_keys(&read);
         let details = reported_details(&read);
         assert!(
@@ -472,9 +472,16 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
                     namespace.clone(),
                     option_name.clone()
                 ))
-                .collect::<Vec<(String, String, String)>>(),
-            settings,
+                .collect::<BTreeSet<(String, String, String)>>(),
+            settings.iter().cloned().collect::<BTreeSet<(String, String, String)>>(),
             "case {:?}: every reported setting must carry its detail, got {}",
+            case.case,
+            read.body
+        );
+        assert_eq!(
+            details.len(),
+            settings.len(),
+            "case {:?}: expected one detail per reported setting, got {}",
             case.case,
             read.body
         );
@@ -518,6 +525,11 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
         // version's own default or where the service is what FILLS the parameter
         // it supplies — and NO source at all where the option is in force at no
         // value and no layer put it there either.
+        // The layer each option is owed to: the API where the configuration set
+        // itself holds the setting, the service where the value is the platform
+        // version's own default or where the service is what FILLS the parameter
+        // it supplies — and NO source at all where the option is in force at no
+        // value and no layer put it there either.
         let written: BTreeSet<(String, String)> = case
             .written
             .iter()
@@ -525,9 +537,7 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
                 ((*namespace).to_string(), (*option_name).to_string())
             })
             .collect();
-        for ((resource_name, namespace, option_name, identifier, origin), (_, _, _, carries_a_value)) in
-            details.iter().zip(reported_settings(&read))
-        {
+        for (resource_name, namespace, option_name, identifier, origin) in &details {
             // An option the configuration sets on a resource it NAMES
             // configures a resource the SERVICE creates for the environment (a
             // scheduled scaling action of its Auto Scaling group), so the layer
@@ -548,8 +558,16 @@ async fn a_read_of_a_configuration_set_attributes_every_option_and_names_its_tie
                     } else {
                         (eb::state::OPTION_SOURCE_API, eb::state::OPTION_SOURCE_API)
                     }
-                } else if carries_a_value
-                    || eb::state::service_filled_option(&supplied, namespace, option_name)
+                } else if reported_settings(&read).iter().any(
+                    |(reported_resource, reported_namespace, reported_name, carries)| {
+                        (
+                            reported_resource.as_str(),
+                            reported_namespace.as_str(),
+                            reported_name.as_str(),
+                        ) == (resource_name, namespace, option_name)
+                            && *carries
+                    },
+                ) || eb::state::service_filled_option(&supplied, namespace, option_name)
                     || eb::state::service_resolved_option(namespace, option_name)
                 {
                     (

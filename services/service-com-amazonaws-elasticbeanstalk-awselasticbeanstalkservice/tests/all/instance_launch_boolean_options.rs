@@ -11,8 +11,10 @@
 //! environment that carries it reaches `Ready`, and the resolved configuration set
 //! of that environment reports the value the request wrote. A boolean option is
 //! published the way the model lets it be — the declared `Scalar` value type whose
-//! `ValueOptions` are the two values `false` | `true`, defaulting to `false` — and
-//! its two values are both settable.
+//! `ValueOptions` are the two values `false` | `true` — and
+//! its two values are both settable. A boolean option the catalogue publishes a
+//! default for defaults to `false`; one it publishes no default for stands at no
+//! value until a configuration sets it.
 //!
 //! The rows span what the rule generalises over: WHICH option of the namespace is
 //! set (one whose value the launch reads, one it reads no behaviour from), WHICH
@@ -73,13 +75,17 @@ const UNKNOWN_SETTING: &str = "Unknown configuration setting.";
 const READY: &str = "Ready";
 
 /// One option of the namespace, with a value it takes: the case it stands for,
-/// the option's name, the value the request sets it to, and whether the catalogue
-/// publishes it as a boolean.
+/// the option's name, the value the request sets it to, whether the catalogue
+/// publishes it as a boolean, and whether the catalogue publishes a DEFAULT for
+/// it — the options the platform implements through the launch template itself
+/// (whether the environment's tags propagate to what a launch creates) have
+/// none, so nothing stands behind them until a configuration states one.
 struct Row {
     case: &'static str,
     option: &'static str,
     value: &'static str,
     boolean: bool,
+    defaulted: bool,
 }
 
 /// The rows the rule is asserted over — one per kind of value an option of this
@@ -90,36 +96,42 @@ const ROWS: &[Row] = &[
         option: DISABLE_DEFAULT_SECURITY_GROUP,
         value: "true",
         boolean: true,
+        defaulted: true,
     },
     Row {
         case: "the default security group left as the platform attaches it",
         option: DISABLE_DEFAULT_SECURITY_GROUP,
         value: "false",
         boolean: true,
+        defaulted: true,
     },
     Row {
         case: "the instance metadata service's first version disabled",
         option: "DisableIMDSv1",
         value: "true",
         boolean: true,
+        defaulted: true,
     },
     Row {
         case: "the environment's tags propagated by its launch template",
         option: "LaunchTemplateTagPropagationEnabled",
         value: "true",
         boolean: true,
+        defaulted: false,
     },
     Row {
         case: "the addresses allowed to reach the instances over SSH, a string",
         option: "SSHSourceRestriction",
         value: "tcp,22,22,10.0.0.0/8",
         boolean: false,
+        defaulted: false,
     },
     Row {
         case: "the root volume's provisioned throughput, a number",
         option: "RootVolumeThroughput",
         value: "125",
         boolean: false,
+        defaulted: false,
     },
 ];
 
@@ -196,8 +208,8 @@ async fn every_published_instance_launch_option_is_accepted_and_echoed_by_its_en
             );
             assert_eq!(
                 description.default_value.as_deref(),
-                Some(eb::state::BOOLEAN_FALSE),
-                "case {:?}: expected the documented default, got {description:?}",
+                row.defaulted.then_some(eb::state::BOOLEAN_FALSE),
+                "case {:?}: expected the published default, got {description:?}",
                 row.case
             );
         }

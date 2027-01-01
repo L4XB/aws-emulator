@@ -357,18 +357,28 @@ async fn a_read_reports_every_option_the_platform_version_defines_with_its_sourc
             );
         }
 
-        // The detail list is about the SAME options, in the same order, and
-        // names where each option's value came from.
+        // The detail list is about the SAME options — one entry each — and names
+        // where each option's value came from. It carries them in the order the
+        // service resolved the set in rather than the order the settings list
+        // reports them in, so the two are compared as sets of options here.
         let details = reported_details(&set);
-        let setting_order: Vec<OptionKey> = set
-            .elements_at("OptionSettings/member")
-            .iter()
-            .map(option_key)
-            .collect();
-        let detail_order: Vec<OptionKey> = details.iter().map(|(key, _)| key.clone()).collect();
+        let setting_options: BTreeMap<OptionKey, usize> =
+            set.elements_at("OptionSettings/member")
+                .iter()
+                .map(|member| (option_key(member), 1))
+                .collect();
+        let detail_options: BTreeMap<OptionKey, usize> =
+            details.iter().map(|(key, _)| (key.clone(), 1)).collect();
         assert_eq!(
-            detail_order, setting_order,
-            "case {case:?}: the detail list must name the same options in the same order, got {}",
+            detail_options.len(),
+            details.len(),
+            "case {case:?}: the detail list must carry each option once, got {}",
+            set.body
+        );
+        assert_eq!(
+            detail_options, setting_options,
+            "case {case:?}: the detail list must be about the same options as the settings list, \
+             got {}",
             set.body
         );
         let supplied = eb::state::platform_supplied_options(eb::state::solution_stack_named(&stack));

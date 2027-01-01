@@ -11,8 +11,7 @@
 //!
 //! * every option the version publishes is in the set exactly once, at the
 //!   default it publishes for it, and every option it supplies is in it too;
-//! * the detail list is one entry per setting, in the same order, about the same
-//!   option;
+//! * the detail list is one entry per setting, about the same options;
 //! * a setting the configuration writes is in force at the value it was written
 //!   to, and attributed to the API, wherever the catalogue defines that option
 //!   or not.
@@ -99,8 +98,14 @@ fn the_invariants_hold(
         })
         .collect();
     assert_eq!(
-        detailed, keys,
-        "case {case:?}: the detail list must be about the same options in the same order"
+        detailed.iter().cloned().collect::<BTreeSet<(String, String)>>(),
+        keys.iter().cloned().collect::<BTreeSet<(String, String)>>(),
+        "case {case:?}: the detail list must be about the same options as the settings list"
+    );
+    assert_eq!(
+        detailed.len(),
+        keys.len(),
+        "case {case:?}: expected one detail per reported setting, got {detailed:?}"
     );
 
     let present: BTreeSet<(String, String)> = keys.iter().cloned().collect();
@@ -145,8 +150,14 @@ fn the_invariants_hold(
             resolved[at].value, setting.value,
             "case {case:?}: expected the written {setting:?} in force at its value"
         );
+        let detail_at = detailed
+            .iter()
+            .position(|key| key == &keys[at])
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a detail about the written {setting:?}")
+            });
         assert_eq!(
-            details[at].option_source,
+            details[detail_at].option_source,
             Some(eb::ops::types::OptionSource {
                 identifier: Some(eb::state::OPTION_SOURCE_API.to_string()),
                 origin: Some(eb::state::OPTION_SOURCE_API.to_string()),

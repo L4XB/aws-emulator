@@ -94,8 +94,12 @@
 //! A submission under any other identifier, under none, or carrying other scores asks for an
 //! effect this trajectory does not hold and is refused with the lifecycle's sentence.
 //! Unlike the `failed` mark of `CompleteRollout`, this operation only SCORES a trajectory,
-//! so a pair this emulator holds no trajectory under names nothing to score and is reported
-//! absent for the account ([`crate::state::MissingTrajectory::Refuse`]). What the submission
+//! so an id this emulator holds no trajectory of the calling job under names nothing to
+//! score and is reported
+//! absent for the account ([`crate::state::MissingTrajectory::Refuse`]) — including an id
+//! another job of the account owns, a trajectory id being a name of the account that the
+//! job which first established a trajectory under it keeps
+//! ([`crate::state::Trajectory::belongs_to`]). What the submission
 //! itself carries is this operation's own to check and is answered as a request this service
 //! will not accept (`EMPTY_REWARDS_MESSAGE`, `reward_count_message`), in the same modelled
 //! 400: one states what is wrong with the request's parameters, where the refusal above
@@ -171,7 +175,8 @@ fn service_quota_exceeded(message: String) -> UpdateRewardError {
 /// This operation's own modelled 404 `ResourceNotFoundException`. WHICH absence it reports
 /// is stated once, with the shared resolution that is this class's only producer
 /// ([`crate::state::serve_rollout_trajectory`]): the `(JobArn, TrajectoryId)` pair names no
-/// trajectory this service holds a record under, this path resolving no job.
+/// trajectory this service holds a record of the calling job's under, this path resolving
+/// no job.
 fn not_found(message: String) -> UpdateRewardError {
     UpdateRewardErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message })
         .into()
@@ -345,6 +350,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(|refusal| {
             refusal.into_modelled_error(service_quota_exceeded, validation, not_found)
         })?
+        // This operation establishes no trajectory, so the shared resolution serves it only
+        // from the calling job's own record and answers an id naming none — including one
+        // another job of the account owns — with the trajectory-absent refusal above. The
+        // same sentence answers it here, so the one absence this operation reports stays one
+        // sentence however the resolution reaches it.
+        .unwrap_or_else(|| {
+            Err(not_found(crate::state::trajectory_not_found_message(
+                &input.trajectory_id,
+            )))
+        })
     }
 }
 

@@ -228,7 +228,7 @@ fn apply_setup(engine: &engine::InMemoryEngine, case: &Case) {
             trajectory.status = completion_status.lifecycle_status();
             trajectory.completion_status = Some(completion_status);
             store.lock().trajectories.insert(
-                state::trajectory_key(&case.job_arn, case.trajectory_id),
+                state::trajectory_key(case.trajectory_id),
                 trajectory,
             );
         }
@@ -238,7 +238,7 @@ fn apply_setup(engine: &engine::InMemoryEngine, case: &Case) {
                 .map(|index| seed_turn(index, now))
                 .collect();
             store.lock().trajectories.insert(
-                state::trajectory_key(&case.job_arn, case.trajectory_id),
+                state::trajectory_key(case.trajectory_id),
                 trajectory,
             );
         }
@@ -247,7 +247,7 @@ fn apply_setup(engine: &engine::InMemoryEngine, case: &Case) {
             for index in 0..state::MAX_TRAJECTORIES {
                 let id = format!("seeded-{index}");
                 guard.trajectories.insert(
-                    state::trajectory_key(&case.job_arn, &id),
+                    state::trajectory_key(&id),
                     state::Trajectory::new(&case.job_arn, &id, now),
                 );
             }
@@ -624,7 +624,7 @@ fn a_body_that_cannot_be_rendered_whole_is_reported_and_captures_nothing() {
             store
                 .lock()
                 .trajectories
-                .insert(state::trajectory_key(&arn, trajectory_id), trajectory);
+                .insert(state::trajectory_key(trajectory_id), trajectory);
         }
         let retained_before = store.lock().retained_body_bytes();
         let failure = rendering_failure(&format!("chunk 1 of {}", seeded_turns + 1));

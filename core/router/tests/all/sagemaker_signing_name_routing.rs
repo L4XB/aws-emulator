@@ -678,10 +678,16 @@ async fn a_job_the_control_plane_created_is_sampled_through_the_whole_router() {
             created.body
         );
 
+        // A trajectory id of this row's own: an id belongs account-wide to the job that
+        // established it, and every row of this table shares one router and one store.
+        let trajectory_id = format!("traj-{name}");
         let served = dispatch(
             &router,
             path,
-            &[(job_arn_header, &minted), (trajectory_id_header, "traj-1")],
+            &[
+                (job_arn_header, &minted),
+                (trajectory_id_header, &trajectory_id),
+            ],
             payload,
         )
         .await;
@@ -699,7 +705,10 @@ async fn a_job_the_control_plane_created_is_sampled_through_the_whole_router() {
         let refused = dispatch(
             &router,
             path,
-            &[(job_arn_header, &ghost), (trajectory_id_header, "traj-1")],
+            &[
+                (job_arn_header, &ghost),
+                (trajectory_id_header, &trajectory_id),
+            ],
             payload,
         )
         .await;

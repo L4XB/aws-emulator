@@ -180,38 +180,47 @@ async fn the_service_claims_its_own_path_space_under_the_shared_signing_name() {
 // ---------------------------------------------------------------------------
 
 /// RULE: `UpdateReward` answers `404 ResourceNotFoundException` for a
-/// `(JobArn, TrajectoryId)` pair the store holds no trajectory for, with a `Message`
+/// `(JobArn, TrajectoryId)` pair the store holds no trajectory of the calling job for,
+/// with a `Message`
 /// naming the trajectory and the account the call is served for — and so does a
 /// `CompleteRollout` claiming that rollout completed successfully, which is a claim about
 /// a rollout that ran; the `failed` mark, which ESTABLISHES a trajectory rather than
-/// reading one, seals a trajectory of its own under that pair instead.
+/// reading one, seals a trajectory of its own under an id no job owns yet, and establishes
+/// nothing under one another job of the account already owns.
 #[tokio::test]
 async fn an_unknown_trajectory_is_reported_as_not_found() {
     // Rows differ along WHY the pair is unknown: nothing was ever sampled, the id
     // differs in case, the id differs in length, the job differs — and along the job
-    // ARN, whose rows span two runs of the same job and a job of another account.
+    // ARN, whose rows span two runs of the same job and a job of another account. The last
+    // element is whether the `failed` mark of the row ESTABLISHES a record: an id no job
+    // owns yet is established by it, while an id the seeded job owns is not the calling
+    // job's to establish.
     let job = emulator_job("agentic-rft-rollout-1");
     let second_job = emulator_job("agentic-rft-rollout-2");
-    let rows: [(&str, String, String); 5] = [
+    let rows: [(&str, String, String, bool); 5] = [
         (
             "never sampled",
             job.clone(),
             "never-sampled".to_string(),
+            true,
         ),
         (
             "trajectory id differing by case",
             job.clone(),
             "TRAJ-1".to_string(),
+            true,
         ),
         (
             "trajectory id at the modelled 256 maximum",
             job.clone(),
             "t".repeat(256),
+            true,
         ),
         (
             "another job of the same runtime",
             second_job,
             "traj-1".to_string(),
+            false,
         ),
         (
             "a job of another account",
@@ -222,10 +231,11 @@ async fn an_unknown_trajectory_is_reported_as_not_found() {
                 "wire-sjr-traj-778a2a85",
             ),
             "traj-1".to_string(),
+            false,
         ),
     ];
 
-    for (case, arn, trajectory_id) in rows {
+    for (case, arn, trajectory_id, establishes) in rows {
         let (engine, router) = mounted_service();
         create_job(&engine, &job);
         // One trajectory exists, under the first job and the id `traj-1`, so a
@@ -269,26 +279,28 @@ async fn an_unknown_trajectory_is_reported_as_not_found() {
             );
         }
 
-        // The `failed` mark of that same pair IS served, and it is what establishes a
-        // trajectory under it.
+        // The `failed` mark of that same pair IS served — it is admitted whether or not it
+        // has anything to establish — and it establishes a trajectory under an id no job
+        // owns yet.
         let marked = complete_rollout(&router, &arn, &trajectory_id, Some("failed")).await;
         assert_eq!(
             marked.status,
             200,
-            "case {case:?}/CompleteRollout failed: expected the mark to establish the \
-             trajectory, got {} {:?} / {}",
+            "case {case:?}/CompleteRollout failed: expected the mark to be served, got {} {:?} \
+             / {}",
             marked.status,
             marked.error_type,
             marked.text()
         );
 
         // The seeded trajectory is the one the seeding `Sample` captured, plus the one the
-        // served mark established under its own pair.
+        // served mark established when the id was nobody's.
         let store = engine.state::<ServiceState>();
         let held = store.lock().trajectories.len();
+        let expected_held = if establishes { 2 } else { 1 };
         assert_eq!(
-            held, 2,
-            "case {case:?}: expected 2 trajectories, got {held}"
+            held, expected_held,
+            "case {case:?}: expected {expected_held} trajectory/ies, got {held}"
         );
     }
 }

@@ -175,13 +175,24 @@ different modelled errors because they are not reporting the same resource.
 
 Which partition and account an ARN was addressed through identifies no job, so a job
 the control plane created resolves however a caller addresses it within its Region, and
-a trajectory is keyed by the job that resolution identifies together with the request's
-`TrajectoryId` (`state::trajectory_key`). The same holds for what a served turn
+a trajectory is owned by the job that resolution identifies
+(`state::Trajectory::belongs_to`). The same holds for what a served turn
 REPORTS: the per-job values of its completion envelope — the turn's `id` and the
 `model` that served it — are derived from the job that resolution identifies
 (`state::job_identity`) and never from the ARN string one call spelled it with, so
 every turn of one rollout, and every response body retained for it, names one job
 (`tests/all/served_turn_reports_the_job.rs`).
+
+The `TrajectoryId` itself is a name of the ACCOUNT rather than of one job: the store
+holds ONE record per trajectory id (`state::trajectory_key`), established by the job
+whose call first creates it — a sampling call capturing the first turn, or the
+`CompleteRollout` that marks a rollout failed — and owned by that job from then on. To
+every other job the id names nothing of its own: a sampling call under it captures no
+turn (`state::AppendRefusal::AnotherJob`), the rollout-lifecycle pair reports the
+trajectory absent for the account, and the `failed` mark — which is admitted whether or
+not it has anything to establish — answers the empty output while establishing nothing,
+neither moving the owner's trajectory nor laying down a second record under the id
+(`tests/all/trajectory_id_ownership.rs`).
 
 A value that misses the modelled constraints never gets that far: it is refused
 `400 ValidationException` by the front door (`Input arn … is malformed`), and so is a
@@ -225,21 +236,26 @@ append turns, then the terminal status `CompleteRollout` sealed it with (`ready`
 the last two is ONE transition of the stored trajectory, admitted only from a status
 that allows it (`state::TrajectoryStatus::admits`) and otherwise refused
 `400 ValidationException` with the one sentence the lifecycle words such a refusal with
-(`state::transition_message`) — including a seal asking for the status the trajectory
-already holds, and a reward submission for a trajectory whose
+(`state::transition_message`) — including a seal asking to move a sealed trajectory to the
+OTHER terminal status, and a reward submission for a trajectory whose
 scores are already recorded. The recorded behavior settles which of the two client
 classes the model declares for exactly these two operations carries such a refusal: the
 `400 ValidationException`, for both of them at once
 (`state::admit_lifecycle_call` decides the class, and
-`state::RefusedTransition` carries the sentence). Both operations are `@idempotent` and
-bind a `@idempotencyToken` `ClientToken`, which is RECORDED with the transition it took
-and read back on the next call: a call carrying the identifier a transition is recorded
-with and asking for exactly the effect it had — the same seal, or the same scores — is the
-RETRY of that call and is answered with the success it was answered, writing nothing
-(`state::repeats_recorded_identifier`, `state::LifecycleCall::Replay`), which is what the
-identifier is bound for; a call carrying no identifier, carrying another one, or carrying
-the recorded one for another effect asks for a transition already taken and is refused with
-that sentence. A seal
+`state::RefusedTransition` carries the sentence). Both operations are `@idempotent`, and a
+call asking for nothing the trajectory does not ALREADY hold is answered with the success
+the call that put it there was answered, writing nothing
+(`state::LifecycleCall::Replay`). Two calls ask for exactly that. A `CompleteRollout`
+naming the terminal status the trajectory is already sealed with asks for the seal it
+already carries, so it is that no-op whatever `ClientToken` it carries, omits or spells in
+another case (`state::Trajectory::already_sealed_with`,
+`tests/all/repeated_completion_mark.rs`) — the mark of an outcome this service already
+records is the mark that outcome came from. And the RETRY of the call that took a
+transition, which each operation's `@idempotencyToken` `ClientToken` identifies: it is
+recorded with the transition and read back on the next call, so a submission carrying it
+and repeating the scores it recorded repeats nothing else either
+(`state::repeats_recorded_identifier`). A call asking for an effect the trajectory does not
+hold is refused with that sentence. A seal
 that would make a trajectory the platform already FAILED eligible for reward submission
 again is answered by naming that termination instead
 (`state::platform_termination_message`, chosen between the two by
@@ -250,9 +266,10 @@ failed before it issued any inference call is the normal case of it, so that mar
 what establishes the trajectory and its terminal status, under the same lock the
 transition is applied in (`state::MissingTrajectory::for_seal`). That is what makes the
 create-and-seal atomic: of any number of simultaneous marks of one rollout exactly one
-commits, and every other is refused by the transition the winner made. A seal claiming
+writes the seal, and every one of them is answered the success that seal earned, each
+asking for the one outcome. A seal claiming
 the rollout completed successfully (`ready`, which is also what an omitted `Status`
 means) is a claim ABOUT a rollout that ran, and `UpdateReward` only ever SCORES a
-trajectory, so each of those is served only by a record this store already holds and a
-pair it holds nothing under is reported absent to them
+trajectory, so each of those is served only by a record this store already holds for the
+calling job and an id it holds none of that job's under is reported absent to them
 (`state::MissingTrajectory::Refuse`).

@@ -82,34 +82,47 @@
 //!
 //! * `failed` is "Trajectory failed; terminal state, no further processing". A rollout that
 //!   failed before it issued any inference call is the normal case of it — the model makes
-//!   no captured turn a precondition of the mark — so a `(JobArn, TrajectoryId)` pair this
-//!   emulator holds no trajectory under is CREATED and sealed in one step, under the lock
+//!   no captured turn a precondition of the mark — so a `TrajectoryId` this emulator holds
+//!   no trajectory under is CREATED and sealed in one step, under the lock
 //!   the transition is applied in. That is what makes exactly one of any number of
 //!   simultaneous marks of one rollout the mark that commits.
 //! * `ready` is "Trajectory completed successfully; sealed and eligible for reward
 //!   submission", which is a claim ABOUT a rollout that ran, so it is served only by a
-//!   trajectory this service already holds and a pair it holds nothing under is reported
+//!   trajectory this service already holds for the calling job and an id it holds nothing
+//!   of that job's under is reported
 //!   absent for the account, as the reward submission that only reads one is. `Status` is
 //!   optional and asks for `ready` when it is omitted.
 //!
+//! A trajectory id is a name of the ACCOUNT, owned by the job that first established a
+//! trajectory under it ([`crate::state::Trajectory::belongs_to`]), so a mark naming an id
+//! another job owns establishes nothing: it neither moves that job's trajectory nor lays
+//! down a second record under the id. The mark itself is admitted — a rollout the caller
+//! reports failed is a fact about the caller's own work — and answered with the empty
+//! output, while every later call of that job naming the id is still answered the
+//! trajectory-absent 404.
+//!
 //! The lifecycle runs forwards once ([`crate::state::TrajectoryStatus::admits`]), so a
 //! later seal is refused with the one sentence the lifecycle words such a refusal with
-//! ([`crate::state::seal_refusal_message`]) — including a seal asking for the status the
-//! trajectory already holds, and a seal that would make a trajectory the platform already
-//! failed eligible again, which is answered by naming that termination. Such a refusal is
+//! ([`crate::state::seal_refusal_message`]) — including a seal that would make a trajectory
+//! the platform already failed eligible again, which is answered by naming that
+//! termination. Such a refusal is
 //! reported through the class the shared admission puts a refusal by the trajectory's own
 //! status in — the modelled 400 `ValidationException`
 //! ([`crate::state::admit_lifecycle_call`]).
 //!
-//! The one later call that is NOT refused is the RETRY of the seal the trajectory holds. The
-//! `ClientToken` this operation binds — "a unique, case-sensitive identifier that you
-//! provide to ensure the idempotency of the request" — is recorded with the seal it was made
-//! under, and a call carrying that same identifier and asking for the terminal status that
-//! seal established asks for exactly the state the trajectory is already in: it is answered
-//! with the success its own earlier attempt earned and writes nothing, which is what the
-//! identifier is bound for. A seal carrying no identifier, carrying another one, or carrying
-//! the recorded one while asking for the OTHER terminal status asks for an effect this
-//! trajectory does not hold and is refused like every other later seal.
+//! The one later seal that is NOT refused is the one asking for the terminal status the
+//! trajectory is ALREADY sealed with. This operation is modelled `@idempotent`: a mark of
+//! the outcome a rollout is already recorded with asks for nothing the trajectory does not
+//! hold, so it is a no-op answered with the `200` and empty output the mark that sealed it
+//! was answered, leaving the status, the terminal status and the rewards as they stand
+//! ([`crate::state::Trajectory::already_sealed_with`]). It is the SEAL that is compared and
+//! not the call that made it, so the `ClientToken` this operation binds — "a unique,
+//! case-sensitive identifier that you provide to ensure the idempotency of the request",
+//! recorded with the seal it was made under — selects no other outcome for a rollout whose
+//! outcome this service already holds: a repeat under the recorded identifier, under a
+//! fresh one, or under none is the same no-op. A seal asking for the OTHER terminal status
+//! asks for an effect this trajectory does not hold and is refused like every other later
+//! seal.
 //!
 //! How the call ADDRESSES the job is settled before any of that, by the one reading of an
 //! input ARN this data plane performs ([`crate::state::unservable_job_arn_message`], reached
@@ -336,35 +349,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // shared resolution takes an operation's OWN checks from.
             || None,
             |trajectory, now| {
-                // One lifecycle, one predicate: a trajectory already in a terminal status
-                // cannot be sealed again, not even with the status it already holds — the
-                // mark is a TRANSITION of the trajectory, so a later one asks for a
-                // transition already taken. Such a call is refused by the trajectory's own
-                // state rather than by anything it carries, so it is answered through the
-                // class the shared admission puts that refusal in, with the sentence a SEAL
-                // states it with.
+                // One lifecycle, one predicate: sealing is a TRANSITION of the trajectory,
+                // so a trajectory already in a terminal status admits no seal. Such a call
+                // is refused by the trajectory's own state rather than by anything it
+                // carries, so it is answered through the class the shared admission puts
+                // that refusal in, with the sentence a SEAL states it with.
                 //
-                // The one call that is not a later seal is the RETRY of the seal this
-                // trajectory holds: `ClientToken` is "a unique, case-sensitive identifier
-                // that you provide to ensure the idempotency of the request", it is recorded
-                // with the seal it was made under, and a call carrying it that asks for the
-                // terminal status that seal established asks for exactly what the trajectory
-                // already holds. It is answered with the success its own earlier attempt
-                // earned and writes nothing. A seal carrying no identifier, another
-                // identifier, or the recorded identifier with the OTHER terminal status asks
+                // The one seal that is not refused is the one asking for NOTHING this
+                // trajectory does not already hold: the terminal status it is already
+                // sealed with. `CompleteRollout` is modelled `@idempotent`, and a mark of
+                // the outcome a rollout is already recorded with is the mark that outcome
+                // came from, so it is answered with the success that mark earned and
+                // writes nothing — leaving the status, the terminal status and the rewards
+                // exactly as they stand. It is the SEAL that is compared and not the call
+                // that made it: a `ClientToken` this mark carries, omits or spells in
+                // another case selects no other outcome for a rollout whose outcome this
+                // service already holds. A seal asking for the OTHER terminal status asks
                 // for an effect this trajectory does not hold and is refused as every other
                 // later seal is.
                 let target = requested.lifecycle_status();
                 let current = trajectory.status;
-                let retries_the_recorded_seal = crate::state::repeats_recorded_identifier(
-                    trajectory.complete_rollout_token.as_deref(),
-                    input.client_token.as_deref(),
-                ) && trajectory.completion_status == Some(requested);
+                let asks_for_the_seal_it_holds = trajectory.already_sealed_with(requested);
 
                 let admitted = crate::state::admit_lifecycle_call(
                     current,
                     target,
-                    retries_the_recorded_seal,
+                    asks_for_the_seal_it_holds,
                     || crate::state::seal_refusal_message(&input.trajectory_id, target, current),
                 )
                 .map_err(|refused| validation(refused.into_message()))?;
@@ -382,6 +392,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(|refusal| {
             refusal.into_modelled_error(service_quota_exceeded, validation, not_found)
         })?
+        // The shared resolution answers no trajectory when the `TrajectoryId` this mark
+        // names is one ANOTHER job of the account owns: the mark establishes nothing for
+        // the calling job — it neither moves the owner's trajectory nor lays down a second
+        // record under that id — and is answered with this operation's own success, the
+        // empty output, as a mark with nothing left to record is.
+        .unwrap_or(Ok(CompleteRolloutOutput {}))
     }
 }
 

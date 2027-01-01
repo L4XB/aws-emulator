@@ -495,26 +495,26 @@ struct Pair {
     turns: usize,
 }
 
-/// RULE: the trajectory the shared resolution hands an operation is the one stored under the
-/// pair the call carries — the JOB its `JobArn` resolves to and its trajectory id — so a
-/// seal by `CompleteRollout` and a reward by `UpdateReward` land on that pair and leave
-/// every other pair of the store as it was.
+/// RULE: the trajectory the shared resolution hands an operation is the one stored under
+/// the trajectory id the call carries, for the JOB that owns that id — so a
+/// seal by `CompleteRollout` and a reward by `UpdateReward` land on that trajectory and
+/// leave every other one of the store as it was.
 #[tokio::test]
 async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
-    // Rows differ along what else the store holds — the same id under another job, another
+    // Rows differ along what else the store holds — another job's own trajectory, another
     // id under the same job, several of both — and along which of them the calls name.
     let rows: Vec<(&str, Vec<Pair>, usize)> = vec![
         (
-            "the same trajectory id under two different jobs",
+            "two jobs, each with a trajectory id of its own",
             vec![
                 Pair {
                     arn: minted_job_arn(ROLLOUT_CATEGORY, "keyed-run-a"),
-                    trajectory_id: "shared-id",
+                    trajectory_id: "id-a",
                     turns: 1,
                 },
                 Pair {
                     arn: minted_job_arn(ROLLOUT_CATEGORY, "keyed-run-b"),
-                    trajectory_id: "shared-id",
+                    trajectory_id: "id-b",
                     turns: 2,
                 },
             ],
@@ -537,7 +537,7 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
             1,
         ),
         (
-            "three pairs across two jobs and two accounts, the middle one named",
+            "three trajectories across two jobs and two accounts, the middle one named",
             vec![
                 Pair {
                     arn: minted_job_arn(ROLLOUT_CATEGORY, "keyed-run-c"),
@@ -552,7 +552,7 @@ async fn the_shared_resolution_keys_each_rollout_call_on_its_own_pair() {
                         ROLLOUT_CATEGORY,
                         "keyed-run-d",
                     ),
-                    trajectory_id: "traj-1",
+                    trajectory_id: "traj-3",
                     turns: 1,
                 },
                 Pair {

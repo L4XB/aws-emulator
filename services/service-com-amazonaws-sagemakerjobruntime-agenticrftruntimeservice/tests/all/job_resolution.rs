@@ -337,7 +337,7 @@ fn seed_trajectory(engine: &engine::InMemoryEngine, arn: &str, trajectory_id: &s
         .state::<ServiceState>()
         .lock()
         .trajectories
-        .insert(state::trajectory_key(arn, trajectory_id), trajectory);
+        .insert(state::trajectory_key(trajectory_id), trajectory);
 }
 
 /// One `CompleteRollout` call asking for `status`.

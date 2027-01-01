@@ -6,8 +6,9 @@
 //!
 //! RULE: a lifecycle call whose own effect ESTABLISHES a resource's terminal status needs
 //! no prior record of that resource — it creates the record and applies the transition as
-//! one atomic step, so of any number of simultaneous identical calls exactly ONE commits
-//! and every other is refused by the status the winner established — while a call that only
+//! one atomic step, so of any number of simultaneous identical calls exactly ONE writes it
+//! and, each of them asking for the outcome the resource ends in, every one is answered the
+//! success that call earned — while a call that only
 //! READS or SCORES that resource, or that CLAIMS it reached a status it can only have
 //! reached by running, reports it absent until the record exists. Here that is
 //! `CompleteRollout` marking FAILED the `(JobArn, TrajectoryId)` pair of a job
@@ -323,8 +324,9 @@ fn rows() -> Vec<Row> {
 
 /// RULE, on the emulator as it is ASSEMBLED: the same race resolves the same way with
 /// every service of the binary mounted — the job the control plane minted is the job the
-/// data plane resolves, and exactly one simultaneous mark of its never-sampled rollout
-/// commits.
+/// data plane resolves, and the simultaneous marks of its never-sampled rollout leave
+/// exactly one sealed trajectory behind, every one of them answered the success that seal
+/// earned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_assembled_emulator_commits_one_mark_of_a_minted_jobs_rollout() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -374,38 +376,41 @@ async fn the_assembled_emulator_commits_one_mark_of_a_minted_jobs_rollout() {
     }
     assert_eq!(
         accepted,
-        1,
-        "case \"the assembled emulator\": expected exactly 1 of {marks} simultaneous marks to be \
-         accepted, got {accepted} accepted and {} refused ({:?})",
+        marks,
+        "case \"the assembled emulator\": expected all {marks} simultaneous marks of one \
+         outcome to be answered 200, got {accepted} accepted and {} refused ({:?})",
         refused.len(),
         refused
             .iter()
             .map(|answer| (answer.status, answer.error_code(), answer.message()))
             .collect::<Vec<_>>()
     );
-    let sentence = transition_sentence(trajectory_id, "failed", "failed");
-    for answer in &refused {
-        assert_eq!(
-            (
-                answer.status,
-                answer.error_code().as_str(),
-                answer.message().as_str()
-            ),
-            (400, "ValidationException", sentence.as_str()),
-            "case \"the assembled emulator\": expected every losing mark to be refused 400 \
-             ValidationException {sentence:?}, got {} {:?} / {}",
-            answer.status,
-            answer.error_code(),
-            answer.text()
-        );
-    }
+    // Exactly one of them wrote the seal, and what it sealed is what the data plane now
+    // holds: the reward submission that follows is refused by that terminal status.
+    let rewarded = update_reward(&router, &arn, trajectory_id, &[0.5]).await;
+    let sentence = transition_sentence(trajectory_id, "reward_received", "failed");
+    assert_eq!(
+        (
+            rewarded.status,
+            rewarded.error_code().as_str(),
+            rewarded.message().as_str()
+        ),
+        (400, "ValidationException", sentence.as_str()),
+        "case \"the assembled emulator\": expected the race to leave one rollout sealed failed, \
+         so the reward submission is refused 400 ValidationException {sentence:?}, got {} {:?} / \
+         {}",
+        rewarded.status,
+        rewarded.error_code(),
+        rewarded.text()
+    );
 }
 
 /// RULE: the FAILED mark of a rollout the control plane's job holds but no sampling call
 /// materialised is served — it creates the trajectory and seals it as one transition — so
-/// exactly one of N simultaneous identical marks is accepted, the others are refused
-/// `400 ValidationException` with the transition sentence, and the reward submission that
-/// follows is answered by the status the winning mark established. A mark claiming such a
+/// of N simultaneous identical marks exactly one writes that seal and every one of them is
+/// answered the `200` it earned, each asking for the outcome the rollout ends in, and the
+/// reward submission that
+/// follows is answered by the status those marks established. A mark claiming such a
 /// rollout completed successfully establishes nothing, so every one of N of those reports
 /// the trajectory absent instead. Before any mark exists there is no trajectory to score at
 /// all.
@@ -489,13 +494,14 @@ async fn simultaneous_marks_of_a_minted_jobs_rollout_commit_exactly_once() {
         }
 
         // What the race resolves to follows from the status the marks ask for: the `failed`
-        // mark ESTABLISHES the trajectory, so exactly one commits and the rest are refused
-        // by the status the winner made, while a mark claiming the rollout completed
-        // successfully is served only by a record that already stands — of which a
-        // never-sampled rollout has none, so every one of them reports the pair absent.
+        // mark ESTABLISHES the trajectory, so exactly one of them writes the seal and every
+        // one is answered the success it earned — each asks for the outcome the rollout ends
+        // in — while a mark claiming the rollout completed successfully is served only by a
+        // record that already stands, of which a never-sampled rollout has none, so every one
+        // of them reports the pair absent.
         let establishes = status == "failed";
         let absent_sentence = format!("Trajectory {trajectory_id} not found for account {ACCOUNT}");
-        let expected_accepted = usize::from(establishes);
+        let expected_accepted = if establishes { marks } else { 0 };
         assert_eq!(
             accepted.len(),
             expected_accepted,
@@ -508,19 +514,13 @@ async fn simultaneous_marks_of_a_minted_jobs_rollout_commit_exactly_once() {
                 .map(|answer| (answer.status, answer.error_code()))
                 .collect::<Vec<_>>()
         );
-        let expected_refusal = if establishes {
-            (
-                400,
-                "ValidationException".to_string(),
-                transition_sentence(&trajectory_id, status, status),
-            )
-        } else {
-            (
-                404,
-                "ResourceNotFoundException".to_string(),
-                absent_sentence.clone(),
-            )
-        };
+        // Only the marks that establish nothing are refused, and they are refused as the
+        // pair naming no trajectory at all.
+        let expected_refusal = (
+            404,
+            "ResourceNotFoundException".to_string(),
+            absent_sentence.clone(),
+        );
         for answer in &refused {
             assert_eq!(
                 (answer.status, answer.error_code(), answer.message()),

@@ -3,8 +3,11 @@
 //! Engine state for the com-amazonaws-sagemakerjobruntime-agenticrftruntimeservice service.
 //!
 //! The service's primary resource is a **trajectory**: the ordered turns of one
-//! rollout inside a SageMaker job, keyed by the JOB the `JobArn` of a call
-//! resolves to and the `TrajectoryId` it carries ([`trajectory_key`]). The
+//! rollout inside a SageMaker job, keyed account-wide by the `TrajectoryId` a call
+//! carries ([`trajectory_key`]). A trajectory id is a name of the ACCOUNT rather than of
+//! one job: the job that first establishes a trajectory under an id OWNS it, and while it
+//! does, a call of any other job names no trajectory of its own under that id
+//! ([`Trajectory::belongs_to`]). The
 //! lifecycle the model documents is linear:
 //!
 //! * `Sample` / `SampleWithResponseStream` create the trajectory on its first
@@ -20,20 +23,29 @@
 //! from a status that allows it ([`TrajectoryStatus::admits`]) and refused as a request
 //! the trajectory's current state does not admit when it is not
 //! ([`admit_lifecycle_call`], worded by [`seal_refusal_message`] and
-//! [`transition_message`]) — except for the RETRY of the very call that took it: each of
-//! the two binds an identifier its caller provides "to ensure the idempotency of the
-//! request", recorded with the transition it was made under, so a later call carrying that
-//! identifier and asking for the effect it already had is answered with the success that
-//! call was answered and writes nothing ([`repeats_recorded_identifier`],
-//! [`LifecycleCall::Replay`]). A call carrying no identifier, carrying another one, or
-//! asking under the recorded one for an effect it did not have asks the trajectory to take
-//! a transition again and is refused.
+//! [`transition_message`]) — except for a call that asks for nothing the trajectory does
+//! not ALREADY hold, which is what both being modelled `@idempotent` means for them: such
+//! a call is answered with the success the call that put it there was answered and writes
+//! nothing ([`LifecycleCall::Replay`]). Two calls ask for exactly that. A
+//! `CompleteRollout` naming the terminal status the trajectory is already sealed with asks
+//! for the seal the trajectory already carries, so it is a no-op whatever identifier it
+//! carries or omits ([`Trajectory::already_sealed_with`]). And the RETRY of the very call
+//! that took a transition asks for that transition's own effect: each of the two operations
+//! binds an identifier its caller provides "to ensure the idempotency of the request",
+//! recorded with the transition it was made under, so a later call carrying that identifier
+//! and repeating what that call recorded repeats nothing else either
+//! ([`repeats_recorded_identifier`]). A call asking for an effect this trajectory does not
+//! hold — the OTHER terminal status, other scores — asks the trajectory to take a
+//! transition again and is refused.
 //! A
 //! captured turn is no precondition of marking a rollout FAILED: a rollout that failed
 //! before it issued any inference call is the normal case of it, so that mark is what
 //! establishes the trajectory and its terminal status, under the same lock that applies
 //! the transition ([`MissingTrajectory::for_seal`]) — which is what makes exactly one of
-//! any number of simultaneous marks the one that commits. A seal claiming the rollout
+//! any number of simultaneous marks the one that commits. It establishes one under an id
+//! no job owns yet: a mark naming an id ANOTHER job already owns is admitted and
+//! establishes nothing, because the owner's trajectory is not the caller's to move and a
+//! second record would give one id two trajectories. A seal claiming the rollout
 //! completed successfully is a claim ABOUT a rollout that ran, so it is served only by a
 //! record this store already holds, as the reward submission is.
 //!
@@ -57,7 +69,9 @@
 //!   this store owns — so they are served from these records whatever the directory
 //!   holds, and the only absence they report is the trajectory's, for the ACCOUNT the
 //!   call is served for ([`trajectory_not_found_message`], through the one resolution
-//!   both of them serve a call by, [`serve_rollout_trajectory`]).
+//!   both of them serve a call by, [`serve_rollout_trajectory`]). An id another job owns
+//!   is such an absence: the account holds a trajectory under it, the calling job holds
+//!   none.
 //!
 //! Beside that, a sampling call is refused
 //! on state this service owns: a trajectory `CompleteRollout` has sealed, and the
@@ -164,18 +178,18 @@ impl TrajectoryStatus {
     ///
     /// The lifecycle runs forwards once: an in-progress trajectory may be sealed
     /// with either terminal status, one sealed `ready` may receive its reward, and
-    /// nothing else is a transition at all — a status that is already terminal
-    /// cannot be re-entered, re-sealed or moved on, including by a call asking for
-    /// the status it already holds. Every rollout-lifecycle call of this service is
-    /// admitted by this one predicate ([`admit_lifecycle_call`] classes the refusal
-    /// and [`transition_message`] words it), so
+    /// nothing else is a TRANSITION at all — a status that is already terminal
+    /// cannot be re-entered, re-sealed or moved on. Every rollout-lifecycle call of this
+    /// service is admitted by this one predicate ([`admit_lifecycle_call`] classes the
+    /// refusal and [`transition_message`] words it), so
     /// `CompleteRollout` and `UpdateReward` cannot come to model two lifecycles.
     ///
-    /// A repeated call asks for no transition the lifecycle has left to take, so this
-    /// predicate declines it like any other: WHETHER such a call is nonetheless the retry of
-    /// the call that took the transition — which is answered with that call's own success
-    /// rather than refused — is the separate question the admission asks next
-    /// ([`admit_lifecycle_call`]), from the identifier the transition is recorded with.
+    /// A call asking for the status the trajectory already holds asks for no transition the
+    /// lifecycle has left to take, so this predicate declines it like any other: WHETHER
+    /// such a call nonetheless asks for nothing the trajectory does not already hold — which
+    /// is answered with the success the call that put it there earned rather than refused —
+    /// is the separate question the admission asks next ([`admit_lifecycle_call`]), from the
+    /// effect that call recorded and the identifier it was made under.
     #[must_use]
     pub const fn admits(self, target: Self) -> bool {
         matches!(
@@ -272,9 +286,9 @@ impl RefusedTransition {
 pub enum LifecycleCall {
     /// Take the transition: record it on the trajectory and answer the success.
     Apply,
-    /// Answer the success the call this one retries was already answered, and write
-    /// NOTHING: the transition it asks for is the one that call took, under the identifier
-    /// it carries, so the trajectory already holds everything this call would write.
+    /// Answer the success the call that put the trajectory in this state was answered, and
+    /// write NOTHING: the effect this call asks for is the effect that call had, so the
+    /// trajectory already holds everything this call would write.
     Replay,
 }
 
@@ -296,31 +310,35 @@ pub fn repeats_recorded_identifier(recorded: Option<&str>, carried: Option<&str>
 /// `target`, or answer the refusal the call asking for it is refused with.
 ///
 /// WHETHER the lifecycle admits the transition ([`TrajectoryStatus::admits`]), whether a
-/// call it does not admit is nonetheless the RETRY of the call that took it, and WHICH class
-/// refuses the rest ([`RefusedTransition`]) are decided here for both rollout-lifecycle
-/// operations, so neither can come to report a refusal by the trajectory's status as
-/// something else, nor to answer a retry differently from the other. What is
+/// call it does not admit nonetheless asks for nothing the trajectory does not ALREADY
+/// hold, and WHICH class refuses the rest ([`RefusedTransition`]) are decided here for both
+/// rollout-lifecycle operations, so neither can come to report a refusal by the
+/// trajectory's status as something else, nor to answer a call the other would answer
+/// differently. What is
 /// left to each of them is what they genuinely differ on: `word` states the
 /// sentence a refusal carries, a seal having a second wording for the rollout the
-/// platform failed ([`seal_refusal_message`]); and `retries_the_recorded_call` states what
-/// being that retry MEANS for that operation — the identifier the transition is recorded
-/// with carried again ([`repeats_recorded_identifier`]) and the effect this call asks for
-/// being the effect that call had, a request asking for anything else being a new request
-/// however it is labelled.
+/// platform failed ([`seal_refusal_message`]); and `already_holds_the_effect` states what
+/// asking for nothing new MEANS for that operation — for a seal, the terminal status the
+/// trajectory is already sealed with ([`Trajectory::already_sealed_with`]), whatever
+/// identifier the call carries; for a reward submission, the identifier the recorded
+/// submission was made under carried again ([`repeats_recorded_identifier`]) with the
+/// scores it recorded — a request asking for anything else being a new request however it
+/// is labelled.
 ///
-/// Both operations are modelled idempotent and bind that identifier for exactly this: a
-/// caller whose first attempt was served but whose answer never reached it sends the request
-/// it already sent, and is answered what that attempt earned rather than refused by a
-/// transition its own earlier call is what took.
+/// Both operations are modelled idempotent, which is what this second question asks: a
+/// caller whose first attempt was served but whose answer never reached it, and a caller
+/// re-asserting the terminal state it believes a rollout reached, send a request for state
+/// the service already holds, and are answered what that state earned rather than refused
+/// by a transition their own earlier call is what took.
 pub fn admit_lifecycle_call(
     current: TrajectoryStatus,
     target: TrajectoryStatus,
-    retries_the_recorded_call: bool,
+    already_holds_the_effect: bool,
     word: impl FnOnce() -> String,
 ) -> Result<LifecycleCall, RefusedTransition> {
     if current.admits(target) {
         Ok(LifecycleCall::Apply)
-    } else if retries_the_recorded_call {
+    } else if already_holds_the_effect {
         Ok(LifecycleCall::Replay)
     } else {
         Err(RefusedTransition { message: word() })
@@ -401,8 +419,10 @@ pub struct Turn {
 #[derive(Debug, Clone)]
 pub struct Trajectory {
     /// The job the rollout belongs to, as the shared job directory identifies one: the
-    /// `<category>/<name>` resource path of its ARN, which is also the job half of the
-    /// key this trajectory is held under ([`trajectory_key`]).
+    /// `<category>/<name>` resource path of its ARN. The job that first established a
+    /// trajectory under an id OWNS that id account-wide, and this is the record of WHICH
+    /// job that is — what every lookup of the pair a call carries is resolved against
+    /// ([`Trajectory::belongs_to`]).
     pub job: String,
     /// The trajectory id that groups the turns.
     pub trajectory_id: String,
@@ -434,10 +454,9 @@ impl Trajectory {
     /// A fresh, empty, in-progress trajectory for `job_arn` / `trajectory_id`.
     #[must_use]
     pub fn new(job_arn: &str, trajectory_id: &str, now: SystemTime) -> Self {
-        let (job, trajectory_id) = trajectory_key(job_arn, trajectory_id);
         Self {
-            job,
-            trajectory_id,
+            job: job_identity(job_arn).to_string(),
+            trajectory_id: trajectory_id.to_string(),
             status: TrajectoryStatus::InProgress,
             turns: Vec::new(),
             completion_status: None,
@@ -448,31 +467,59 @@ impl Trajectory {
             updated_at: now,
         }
     }
+
+    /// Whether the JOB `job_arn` resolves to is the job this trajectory belongs to.
+    ///
+    /// A trajectory id names a trajectory of the ACCOUNT, established by one job and owned
+    /// by it from then on, so this is what every read of a `(JobArn, TrajectoryId)` pair
+    /// passes through ([`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::trajectory`]
+    /// and [`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::trajectory_mut`]):
+    /// to a call of any other job, the id names no trajectory of its own and the store
+    /// holds nothing for it. WHICH job an ARN resolves to is read the one way this crate
+    /// reads it ([`job_identity`]), so two calls of one rollout that spell the job ARN
+    /// differently agree about owning it.
+    #[must_use]
+    pub fn belongs_to(&self, job_arn: &str) -> bool {
+        self.job == job_identity(job_arn)
+    }
+
+    /// Whether this trajectory is ALREADY sealed with the terminal status `status`.
+    ///
+    /// A `CompleteRollout` naming it asks for the seal this trajectory already carries, so
+    /// it asks for nothing the trajectory does not hold and is answered with the success the
+    /// mark that sealed it was answered, writing nothing ([`admit_lifecycle_call`]) — which
+    /// is what `CompleteRollout` being modelled `@idempotent` means for a mark of a rollout
+    /// whose outcome is already recorded. It is the SEAL that is compared, not the call that
+    /// made it: the identifier a later mark carries, omits, or spells in another case
+    /// selects no other outcome for a rollout this service already holds the outcome of.
+    #[must_use]
+    pub fn already_sealed_with(&self, status: CompletionStatus) -> bool {
+        self.completion_status == Some(status)
+    }
 }
 
-/// The key a trajectory is stored under: the JOB it belongs to — as the shared directory
-/// identifies one, NOT the ARN string a request spelled it with — and its id.
-pub type TrajectoryKey = (String, String);
+/// The key a trajectory is stored under: its `TrajectoryId`, which names a trajectory of
+/// the ACCOUNT — not of one job, the owning job being recorded ON the trajectory
+/// ([`Trajectory::belongs_to`]).
+pub type TrajectoryKey = String;
 
-/// The key the trajectory of `job_arn` / `trajectory_id` is held under.
+/// The key the trajectory carrying `trajectory_id` is held under.
 ///
-/// A trajectory belongs to the JOB a call names, and this crate reads WHICH job that is the
-/// way the shared directory identifies one: by the `<category>/<name>` resource
-/// path of its ARN alone ([`::service_common::agentic_rft_jobs::job_identity_of_arn`]): the
-/// partition and the account an ARN was addressed through identify no job, so
-/// they cannot distinguish one job's trajectories either. Keying by the identity rather than
-/// by the request's own string is what keeps the turns of one rollout in ONE trajectory
-/// however its calls address the job, keeps the seal `CompleteRollout` writes in the way of
-/// a later turn, and keeps the rollout-lifecycle pair resolving against the trajectory the
-/// sampling calls built. (An ARN of another partition, of another Region, or naming a job
-/// category no job is created under addresses no job of this endpoint at all and is refused
-/// before any of this, by `crate::service`.)
+/// A trajectory id is established once per account, by the job whose call first creates a
+/// trajectory under it — a sampling call capturing a first turn, or the `CompleteRollout`
+/// that marks a rollout failed — and that job owns it from then on, so the id ALONE is what
+/// the record is held under and the `JobArn` of a call decides no key. Keying by the id
+/// account-wide is what keeps one id naming ONE trajectory however many jobs call with it:
+/// a second job's call can neither establish a rival record under it nor resolve the
+/// owner's ([`Trajectory::belongs_to`], which every lookup passes through).
 ///
-/// What a value naming no `job` resource is keyed under, and what reading the identity does
-/// and does not decide, is stated once, where that reading is ([`job_identity`]).
+/// WHICH job a call's ARN resolves to, and what reading that identity does and does not
+/// decide, is stated once, where that reading is ([`job_identity`]). (An ARN of another
+/// partition, of another Region, or naming a job category no job is created under addresses
+/// no job of this endpoint at all and is refused before any of this, by `crate::service`.)
 #[must_use]
-pub fn trajectory_key(job_arn: &str, trajectory_id: &str) -> TrajectoryKey {
-    (job_identity(job_arn).to_string(), trajectory_id.to_string())
+pub fn trajectory_key(trajectory_id: &str) -> TrajectoryKey {
+    trajectory_id.to_string()
 }
 
 /// WHICH JOB the `JobArn` of a call resolves to, as the shared directory identifies one:
@@ -480,14 +527,14 @@ pub fn trajectory_key(job_arn: &str, trajectory_id: &str) -> TrajectoryKey {
 /// ([`::service_common::agentic_rft_jobs::job_identity_of_arn`]).
 ///
 /// This crate's ONE reading of a request's `JobArn` as the job it addresses, so nothing
-/// this service keys, stores or REPORTS per job can be taken from the ARN string one call
+/// this service owns, stores or REPORTS per job can be taken from the ARN string one call
 /// happened to spell that job with: the partition and the account an ARN was
 /// addressed through identify no job, so two calls of one rollout that differ only there
 /// address one job and must agree about it. Everything per-job derives from here —
-/// [`trajectory_key`] and [`Trajectory::new`] for where a turn is stored, [`completion_id`]
-/// and [`completion_envelope`] for what a served turn reports.
+/// [`Trajectory::new`] and [`Trajectory::belongs_to`] for which job owns a trajectory,
+/// [`completion_id`] and [`completion_envelope`] for what a served turn reports.
 ///
-/// A value naming no `job` resource has no identity to key or report by and stands for
+/// A value naming no `job` resource has no identity to own or report by and stands for
 /// itself. That fallback is unreachable from the wire: `JobArn` is patterned
 /// `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:job/[a-zA-Z0-9_\-]+/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`
 /// on all four operations (`smithy_query(query="shape",shape="JobArn")`) and that constraint
@@ -510,7 +557,10 @@ pub fn job_identity(job_arn: &str) -> &str {
 ///
 /// Built from the request's own trajectory id and the account the call is served for —
 /// the one account every emulated service presents
-/// ([`::engine::emulator_account_id`]).
+/// ([`::engine::emulator_account_id`]). It is the account the absence is reported for
+/// because the trajectory id is a name OF that account: an id this store holds a
+/// trajectory under for another job is as absent to the calling job as one nothing ever
+/// established, and gets this same sentence.
 #[must_use]
 pub fn trajectory_not_found_message(trajectory_id: &str) -> String {
     format!(
@@ -522,16 +572,17 @@ pub fn trajectory_not_found_message(trajectory_id: &str) -> String {
 /// Per-service state for com-amazonaws-sagemakerjobruntime-agenticrftruntimeservice. A handler reaches it through [`service_state`].
 #[derive(Debug)]
 pub struct ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
-    /// Every trajectory this store holds, keyed by the JOB a call's `JobArn` resolves to
-    /// together with the `TrajectoryId` that call carries ([`trajectory_key`]) — NOT by the
-    /// ARN string a request spelled the job with, so the turns of one rollout stay in ONE
-    /// record however its calls address the job.
+    /// Every trajectory this store holds, keyed account-wide by the `TrajectoryId` a call
+    /// carries ([`trajectory_key`]) — one record per id, whatever job calls with it, the
+    /// owning job being recorded ON the record ([`Trajectory::belongs_to`]), so a call of
+    /// any other job resolves no trajectory of its own under that id.
     ///
     /// Both creators this store admits ([`Self::admits_trajectory`]) put a record here: a
     /// sampling call capturing a rollout's first turn ([`Self::append_turn`]), and the
     /// `CompleteRollout` that marks a rollout FAILED, which establishes the record — and
     /// its terminal status — of a rollout no turn was ever served for
-    /// ([`MissingTrajectory::for_seal`]).
+    /// ([`MissingTrajectory::for_seal`]). Each of them establishes the id it creates under,
+    /// so each creates only under an id no job owns yet.
     pub trajectories: HashMap<TrajectoryKey, Trajectory>,
     /// How many payload bytes every captured turn of this store retains, summed over
     /// both the request and the response body of each turn.
@@ -554,21 +605,27 @@ impl Default for ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
 impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
     /// The trajectory the JOB `job_arn` resolves to holds under `trajectory_id`, if
     /// this emulator has one.
+    ///
+    /// A record this store holds under the id is that job's trajectory only when the job
+    /// owns the id ([`Trajectory::belongs_to`]): to every other job the id names nothing.
     #[must_use]
     pub fn trajectory(&self, job_arn: &str, trajectory_id: &str) -> Option<&Trajectory> {
         self.trajectories
-            .get(&trajectory_key(job_arn, trajectory_id))
+            .get(&trajectory_key(trajectory_id))
+            .filter(|trajectory| trajectory.belongs_to(job_arn))
     }
 
     /// The trajectory the JOB `job_arn` resolves to holds under `trajectory_id`, for
-    /// writing.
+    /// writing — the owning job's own record and no other's, as [`Self::trajectory`] reads
+    /// it.
     pub fn trajectory_mut(
         &mut self,
         job_arn: &str,
         trajectory_id: &str,
     ) -> Option<&mut Trajectory> {
         self.trajectories
-            .get_mut(&trajectory_key(job_arn, trajectory_id))
+            .get_mut(&trajectory_key(trajectory_id))
+            .filter(|trajectory| trajectory.belongs_to(job_arn))
     }
 
     /// How many bytes of payload every captured turn of this store retains.
@@ -621,7 +678,8 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
     /// handed and must neither reach this store again ([`service_state`]) nor
     /// block.
     ///
-    /// Refused — with nothing written — when the trajectory is already sealed
+    /// Refused — with nothing written — when the trajectory id belongs to another job of
+    /// this account ([`AppendRefusal::AnotherJob`]), when the trajectory is already sealed
     /// ("no further turns will be appended to the trajectory") or when an
     /// emulator bound is reached, including the two BYTE bounds
     /// ([`MAX_TURN_BODY_BYTES`], [`MAX_RETAINED_BODY_BYTES`]) that keep the
@@ -637,9 +695,19 @@ impl ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState {
         // The job a call names is the job its caller is running under, created in the
         // SageMaker control plane and resolved by the handler against the shared job
         // directory before it gets here (`crate::state::job_exists`): the trajectory is
-        // keyed by the JOB that resolution identifies and the request's trajectory id
-        // (`trajectory_key`), and created on that pair's first turn.
-        let key = trajectory_key(request.job_arn, request.trajectory_id);
+        // keyed account-wide by the request's trajectory id (`trajectory_key`) and created
+        // on that id's first turn, owned from then on by the job that created it.
+        let key = trajectory_key(request.trajectory_id);
+        // An id another job already established names that job's trajectory, so this call
+        // has none to append to and may establish none either: one id names one trajectory
+        // of the account.
+        if self
+            .trajectories
+            .get(&key)
+            .is_some_and(|held| !held.belongs_to(request.job_arn))
+        {
+            return Err(AppendRefusal::AnotherJob.into());
+        }
         // The store's ONE admission rule for a record it holds nothing under, asked here
         // and by the sealing creator through the same accessor.
         self.admits_trajectory(&key)
@@ -849,6 +917,9 @@ pub enum AppendRefusal {
         /// The terminal status it was sealed with.
         completion_status: Option<CompletionStatus>,
     },
+    /// Another job of this account owns the trajectory id, so the calling job has no
+    /// trajectory under it to capture a turn on and establishes none.
+    AnotherJob,
     /// The payload is larger than [`MAX_TURN_BODY_BYTES`], so no single turn can
     /// retain it.
     BodyTooLarge {
@@ -890,6 +961,10 @@ impl AppendRefusal {
                     status.as_str()
                 )
             }
+            Self::AnotherJob => format!(
+                "Trajectory {trajectory_id} belongs to another job of account {}.",
+                ::engine::emulator_account_id()
+            ),
             Self::BodyTooLarge { bytes } => format!(
                 "Body carries {bytes} byte(s), more than the {MAX_TURN_BODY_BYTES} bytes one \
                  captured turn of trajectory {trajectory_id} can hold."
@@ -1116,8 +1191,9 @@ pub fn unservable_job_arn_message(job_arn: &str, region: &str) -> Option<String>
 // The rollout-lifecycle call, once
 // ---------------------------------------------------------------------------
 
-/// What the shared rollout resolution owes a resolved pair this store holds no
-/// trajectory under.
+/// What the shared rollout resolution owes a call whose `TrajectoryId` names no
+/// trajectory OF THE CALLING JOB — one this store holds nothing under, or one another job
+/// of the account owns.
 ///
 /// Which of the two a call gets follows from what the operation DOES: one that
 /// reports or scores a trajectory can only be served by a record that already
@@ -1125,19 +1201,22 @@ pub fn unservable_job_arn_message(job_arn: &str, region: &str) -> Option<String>
 /// status is the call that brings the record into being.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingTrajectory {
-    /// Refuse the call as a pair naming no trajectory
+    /// Refuse the call as an id naming no trajectory of this job
     /// ([`trajectory_not_found_message`]).
     Refuse,
-    /// Create the record under the pair, in progress, and hand it to `apply` under
+    /// Create the record under the id, in progress, and hand it to `apply` under
     /// the same lock — so the transition `apply` makes and the creation it is made
     /// on are one atomic step and, of any number of simultaneous calls, exactly one
-    /// finds a trajectory its transition is admitted from.
+    /// finds a trajectory its transition is admitted from. An id ANOTHER job owns is
+    /// established already and establishes nothing here: the call is admitted, writes
+    /// nothing, and the calling operation answers the success such a call earns
+    /// ([`serve_rollout_trajectory`]).
     Create,
 }
 
 impl MissingTrajectory {
-    /// What a `CompleteRollout` sealing a pair with `status` owes a pair this store holds
-    /// no trajectory under.
+    /// What a `CompleteRollout` sealing with `status` owes an id naming no trajectory of
+    /// the calling job.
     ///
     /// The two terminal statuses say different things about the rollout, so they need
     /// different records to be served by: `failed` is "Trajectory failed; terminal state,
@@ -1145,8 +1224,8 @@ impl MissingTrajectory {
     /// normal case of it, so the mark itself is what establishes the trajectory and its
     /// terminal status — while `ready` is "Trajectory completed successfully; sealed and
     /// eligible for reward submission", which is a claim ABOUT a rollout that ran, so it
-    /// is served only by a trajectory this service already holds and is otherwise reported
-    /// absent for the account ([`trajectory_not_found_message`]).
+    /// is served only by a trajectory this service already holds for the calling job and is
+    /// otherwise reported absent for the account ([`trajectory_not_found_message`]).
     #[must_use]
     pub const fn for_seal(status: CompletionStatus) -> Self {
         match status {
@@ -1245,7 +1324,7 @@ impl RolloutRefusal {
 }
 
 /// Resolve the `(JobArn, TrajectoryId)` pair one rollout-lifecycle call carries and hand
-/// the stored trajectory to `apply`, or answer the refusal the call gets.
+/// the calling job's stored trajectory to `apply`, or answer the refusal the call gets.
 ///
 /// `CompleteRollout` and `UpdateReward` reach the SAME state through this, so neither can
 /// drift from the other on which calls are refused, in which order, or with which
@@ -1270,16 +1349,26 @@ impl RolloutRefusal {
 /// (`crate::service::InModelledEnvelope`), which is what puts it ahead of the scope
 /// decision instead.
 ///
-/// What a pair the store holds nothing under owes the caller is the calling operation's to
-/// state ([`MissingTrajectory`]): a call that scores a trajectory, or one that claims a
-/// rollout ran, is refused with the sentence an id that was never sampled gets, while the
-/// call whose own effect establishes the trajectory's terminal status creates the record
+/// What an id naming no trajectory OF THE CALLING JOB owes the caller is the calling
+/// operation's to state ([`MissingTrajectory`]): a call that scores a trajectory, or one
+/// that claims a rollout ran, is refused with the sentence an id that was never sampled
+/// gets, while the call whose own effect establishes the trajectory's terminal status
+/// creates the record
 /// here, under the lock the transition is applied in, and is bounded by the store's own
 /// ceiling on trajectories (the one admission rule both creators of a trajectory ask,
 /// [`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::admits_trajectory`],
 /// reported as a quota). What is left to each of them is what genuinely differs:
 /// the modelled error constructor a refusal is reported through, the request checks that
 /// operation owns, and what it does to the trajectory once it has it.
+///
+/// A trajectory id is a name of the ACCOUNT, owned by the job that first established a
+/// trajectory under it ([`Trajectory::belongs_to`]), so a record held under the id a call
+/// carries serves that call only when the calling job owns it. To every other job the id
+/// names nothing of its own: a call that can only be served by a record is refused as
+/// absent, and a call that would establish one establishes NOTHING — the owner's
+/// trajectory is not the caller's to move and a second record would give one id two
+/// trajectories — which is the `None` this answers with, the calling operation answering
+/// the success such a call earns.
 ///
 /// `apply` is handed the trajectory for writing and the instant the call is served
 /// at, so both operations stamp one clock reading taken before the lock, and answers
@@ -1294,7 +1383,7 @@ pub fn serve_rollout_trajectory<T, F>(
     missing: MissingTrajectory,
     own_request_checks: impl FnOnce() -> Option<String>,
     apply: F,
-) -> Result<T, RolloutRefusal>
+) -> Result<Option<T>, RolloutRefusal>
 where
     F: FnOnce(&mut Trajectory, SystemTime) -> T,
 {
@@ -1314,6 +1403,8 @@ where
     let mut guard = state.lock();
     let trajectory = match missing {
         MissingTrajectory::Refuse => {
+            // Reads the OWNING job's record and none other's, so an id another job owns is
+            // reported exactly as one nothing ever established: absent for the account.
             let Some(trajectory) = guard.trajectory_mut(job_arn, trajectory_id) else {
                 return Err(RolloutRefusal::not_found(trajectory_not_found_message(
                     trajectory_id,
@@ -1322,9 +1413,19 @@ where
             trajectory
         }
         MissingTrajectory::Create => {
-            let key = trajectory_key(job_arn, trajectory_id);
+            let key = trajectory_key(trajectory_id);
+            // An id another job of this account owns is established already: this call
+            // establishes nothing under it, writes nothing at all, and is answered the
+            // success it earns by the operation that made it.
+            if guard
+                .trajectories
+                .get(&key)
+                .is_some_and(|held| !held.belongs_to(job_arn))
+            {
+                return Ok(None);
+            }
             // The store's ONE admission rule for a record it holds nothing under, the
-            // same accessor the sampling creator asks: a pair the store already holds
+            // same accessor the sampling creator asks: an id the store already holds
             // consumes no capacity, and the rule is applied before anything is written,
             // so a refused mark leaves the store exactly as it was.
             guard
@@ -1336,7 +1437,7 @@ where
                 .or_insert_with(|| Trajectory::new(job_arn, trajectory_id, now))
         }
     };
-    Ok(apply(trajectory, now))
+    Ok(Some(apply(trajectory, now)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1632,16 +1733,15 @@ pub fn count_text_tokens(text: &str) -> u64 {
 
 /// The opaque, stable id of one turn's completion.
 ///
-/// Derived from the trajectory's identity — the JOB the call resolves to and the
-/// trajectory id, the pair the turn is stored under ([`trajectory_key`]) — and the
+/// Derived from the trajectory's identity — the JOB the call resolves to
+/// ([`job_identity`]) and the trajectory id — and the
 /// turn's position, so the same turn always reports the same id however its call
 /// addressed the job, and two different turns do not collide. It is not a random
 /// value: nothing about it changes between reads.
 #[must_use]
 pub fn completion_id(job_arn: &str, trajectory_id: &str, index: usize) -> String {
-    let (job, trajectory_id) = trajectory_key(job_arn, trajectory_id);
     let mut hasher = sha2::Sha256::new();
-    hasher.update(job.as_bytes());
+    hasher.update(job_identity(job_arn).as_bytes());
     hasher.update([0u8]);
     hasher.update(trajectory_id.as_bytes());
     hasher.update([0u8]);
@@ -2114,10 +2214,10 @@ mod tests {
         ]
     }
 
-    /// RULE: reading WHICH job an ARN names ([`job_identity`], the one reading
-    /// [`trajectory_key`] keys by) decides the key and nothing about whether that job
+    /// RULE: reading WHICH job an ARN names ([`job_identity`], the one reading a record's
+    /// owner is read by) decides who owns a trajectory and nothing about whether that job
     /// exists, so the rollout-lifecycle path `CompleteRollout` and `UpdateReward` are served
-    /// by reaches this store under that key with no job resolved at all: the mark that
+    /// by reaches this store with no job resolved at all: the mark that
     /// establishes a trajectory is served for a job the directory holds none of, and the
     /// record it leaves is reachable through every spelling of that job's ARN and through no
     /// other job's.
@@ -2148,17 +2248,24 @@ mod tests {
                     trajectory.job.clone()
                 },
             );
-            let stored_job = sealed.unwrap_or_else(|refusal| {
-                panic!(
-                    "case {case:?}: expected the failed mark to be served for a job no create \
-                     minted, got {:?}",
-                    refusal.into_message()
-                )
-            });
+            let stored_job = sealed
+                .unwrap_or_else(|refusal| {
+                    panic!(
+                        "case {case:?}: expected the failed mark to be served for a job no create \
+                         minted, got {:?}",
+                        refusal.into_message()
+                    )
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the mark to establish the record of an id no job \
+                         owns yet"
+                    )
+                });
             assert_eq!(
                 stored_job,
                 job_identity(&first),
-                "case {case:?}: expected the record to be held under the job identity {:?}, got \
+                "case {case:?}: expected the record to be held for the job identity {:?}, got \
                  {stored_job:?}",
                 job_identity(&first)
             );
@@ -2167,8 +2274,9 @@ mod tests {
             let keys: Vec<super::TrajectoryKey> = guard.trajectories.keys().cloned().collect();
             assert_eq!(
                 keys,
-                vec![trajectory_key(&first, "traj-1")],
-                "case {case:?}: expected exactly the one key the identity builds, got {keys:?}"
+                vec![trajectory_key("traj-1")],
+                "case {case:?}: expected exactly the one key the trajectory id is held under, got \
+                 {keys:?}"
             );
             let reached = guard.trajectory(&later, "traj-1").is_some();
             assert_eq!(
@@ -2183,8 +2291,9 @@ mod tests {
     /// route the request to it. The sampling path `Sample` and `SampleWithResponseStream`
     /// are served by refuses an ARN the directory holds no job for — naming that ARN, and
     /// writing nothing — and, once the control plane has created the job, captures the turn
-    /// under the same job-identity key the rollout path used, whichever spelling of that
-    /// job's ARN carries it.
+    /// on the trajectory the job owns, whichever spelling of that
+    /// job's ARN carries it; a spelling naming ANOTHER job names an id that job does not own
+    /// and captures nothing.
     #[test]
     fn the_sampling_path_resolves_the_job_before_it_reaches_the_store() {
         for Row {
@@ -2250,12 +2359,34 @@ mod tests {
                     refusal.into_message()
                 )
             });
-            turn(&later).unwrap_or_else(|refusal| {
-                panic!(
-                    "case {case:?}: expected the later spelling's turn to be captured, got {:?}",
-                    refusal.into_message()
-                )
-            });
+            // The same trajectory id under the later spelling: one job when the two
+            // spellings name one job, whose own trajectory takes the turn; another job
+            // otherwise, and an id that job does not own captures nothing for it.
+            let later_turn = turn(&later);
+            if same_job {
+                later_turn.unwrap_or_else(|refusal| {
+                    panic!(
+                        "case {case:?}: expected the later spelling's turn to be captured, got {:?}",
+                        refusal.into_message()
+                    )
+                });
+            } else {
+                let refused = later_turn
+                    .err()
+                    .map(SamplingRefusal::into_message)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: expected another job's turn under an established id to \
+                             be refused"
+                        )
+                    });
+                assert_eq!(
+                    refused,
+                    super::AppendRefusal::AnotherJob.message("traj-1"),
+                    "case {case:?}: expected the sentence an id another job owns is refused with, \
+                     got {refused:?}"
+                );
+            }
 
             let guard = state.lock();
             let turns = guard
@@ -2266,11 +2397,10 @@ mod tests {
                 turns, expected_turns,
                 "case {case:?}: expected {expected_turns} turn(s) under {first:?}, got {turns}"
             );
-            let expected_records = if same_job { 1 } else { 2 };
             assert_eq!(
                 guard.trajectories.len(),
-                expected_records,
-                "case {case:?}: expected {expected_records} record(s) for one trajectory id \
+                1,
+                "case {case:?}: expected one record for one trajectory id \
                  across {first:?} and {later:?}, got {}",
                 guard.trajectories.len()
             );
@@ -2402,11 +2532,11 @@ mod tests {
     }
 
     /// RULE: an identifier a caller provides to ensure the idempotency of a request
-    /// identifies ONE call — compared exactly, case included — so a lifecycle call asking
-    /// for a transition the trajectory has already taken is answered with that transition's
-    /// own success only when it carries the identifier that transition is recorded with
-    /// ([`super::repeats_recorded_identifier`], [`super::LifecycleCall::Replay`]); every
-    /// other such call is refused.
+    /// identifies ONE call — compared exactly, case included — so a reward submission
+    /// repeating a transition the trajectory has already taken is answered with that
+    /// transition's own success only when it carries the identifier that transition is
+    /// recorded with ([`super::repeats_recorded_identifier`],
+    /// [`super::LifecycleCall::Replay`]); every other such call is refused.
     ///
     /// Rows span how the identifier a later call carries relates to the recorded one: equal,
     /// equal but for case, a different value, absent where one is recorded, present where
@@ -2483,9 +2613,12 @@ mod tests {
             );
 
             // And what that decides at the admission, on a status a repeat of a transition
-            // already taken meets: the retry of the recorded call is answered with its
+            // already taken meets: the retry of the recorded submission is answered with its
             // success, every other call with the lifecycle's refusal.
-            let (current, target) = (TrajectoryStatus::Ready, TrajectoryStatus::Ready);
+            let (current, target) = (
+                TrajectoryStatus::RewardReceived,
+                TrajectoryStatus::RewardReceived,
+            );
             let answered =
                 super::admit_lifecycle_call(current, target, answered_repeat, || {
                     super::transition_message("traj-1", target, current)
@@ -2518,8 +2651,8 @@ mod tests {
     }
 
     /// RULE: what this store holds is what its own census says — every record is held under
-    /// the JOB identity a call's `JobArn` resolves to together with the request's trajectory
-    /// id, never under the ARN string a call spelled, and BOTH creators of a record put one
+    /// the request's trajectory id, account-wide, carrying the JOB identity the call that
+    /// established it resolved to, and BOTH creators of a record put one
     /// there: the sampling call that captures a rollout's first turn, and the
     /// `CompleteRollout` marking a rollout FAILED, which establishes a record holding no
     /// turn at all.
@@ -2568,7 +2701,7 @@ mod tests {
                 )
             });
 
-            // The second writer: a rollout marked FAILED, for a pair nothing sampled.
+            // The second writer: a rollout marked FAILED, for an id nothing sampled.
             serve_rollout_trajectory(
                 &state,
                 DEFAULT_REGION,
@@ -2588,19 +2721,22 @@ mod tests {
                     "case {case:?}: expected the failed mark to establish a record, got {:?}",
                     refusal.into_message()
                 )
+            })
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the mark to establish a record of its own job")
             });
 
             let guard = state.lock();
             let mut keys: Vec<super::TrajectoryKey> = guard.trajectories.keys().cloned().collect();
             keys.sort();
             let mut expected = vec![
-                trajectory_key(&first, "traj-sampled"),
-                trajectory_key(&later, "traj-sealed"),
+                trajectory_key("traj-sampled"),
+                trajectory_key("traj-sealed"),
             ];
             expected.sort();
             assert_eq!(
                 keys, expected,
-                "case {case:?}: expected the two records to be held under the job identities \
+                "case {case:?}: expected the two records to be held under the trajectory ids \
                  {expected:?}, got {keys:?}"
             );
 
@@ -2623,7 +2759,7 @@ mod tests {
                  {sealed_turns:?}"
             );
 
-            // The key is the identity and not the spelling: the sealed record is reachable
+            // The owner is the identity and not the spelling: the sealed record is reachable
             // through the OTHER spelling exactly when the two spellings name one job.
             let reached = guard.trajectory(&first, "traj-sealed").is_some();
             assert_eq!(

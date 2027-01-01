@@ -529,7 +529,9 @@ async fn the_job_lookup_belongs_to_the_calls_that_route_a_turn() {
 /// `400 ValidationException`, and WHICH sentence it carries follows from what the caller
 /// asked for: asking to make a trajectory the platform already failed eligible for reward
 /// submission is answered by naming that termination, while every other inadmissible seal
-/// is answered by the transition it asked for.
+/// is answered by the transition it asked for. A seal asking for the terminal status the
+/// trajectory is ALREADY sealed with asks for nothing it does not hold and is the one later
+/// seal admitted, answered `200` with the empty output and writing nothing.
 ///
 /// Rows span the lifecycle statuses a trajectory can hold when a later seal arrives
 /// (`failed`, `ready`, `reward_received`) against both terminal statuses a seal can ask
@@ -607,27 +609,40 @@ async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_terminatio
             &arn,
             "traj-1",
             target,
-            // A LATER seal: whichever identifier it carries, a trajectory already in a
-            // terminal status admits no further seal (see
-            // `trajectory_lifecycle::a_later_seal_is_refused_whatever_identifier_it_carries`).
+            // A LATER seal: whichever identifier it carries, it is answered by what the
+            // trajectory already holds (see
+            // `trajectory_lifecycle::a_later_seal_is_served_only_for_the_outcome_the_trajectory_holds`).
             "tok-later",
         )
         .await;
-        let expected = if (current, target) == ("failed", "ready") {
-            platform_sentence("traj-1")
+        // A seal asking for the terminal status this trajectory was sealed with asks for
+        // nothing it does not already hold, so it is the no-op the operation's idempotency
+        // makes it; every other later seal is refused, with the sentence its case takes.
+        let expected = if seal == target {
+            (200, String::new(), String::new())
+        } else if (current, target) == ("failed", "ready") {
+            (
+                400,
+                "ValidationException".to_string(),
+                platform_sentence("traj-1"),
+            )
         } else {
-            transition_sentence("traj-1", target, current)
+            (
+                400,
+                "ValidationException".to_string(),
+                transition_sentence("traj-1", target, current),
+            )
         };
         assert_eq!(
             (refused.status, refused.error_code(), refused.message()),
-            (400, "ValidationException".to_string(), expected.clone()),
-            "case {case:?}: expected 400 ValidationException {expected:?}, got {} {:?} / {}",
+            expected.clone(),
+            "case {case:?}: expected {expected:?}, got {} {:?} / {}",
             refused.status,
             refused.error_type,
             refused.text()
         );
 
-        // The refused seal changed nothing the next caller reads.
+        // Neither answer changed anything the next caller reads.
         let store = engine.state::<ServiceState>();
         let guard = store.lock();
         let trajectory = guard
@@ -636,7 +651,7 @@ async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_terminatio
         assert_eq!(
             trajectory.status.as_str(),
             current,
-            "case {case:?}: expected the refused seal to leave the status at {current:?}, got \
+            "case {case:?}: expected the later seal to leave the status at {current:?}, got \
              {trajectory:?}"
         );
     }

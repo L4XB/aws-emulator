@@ -39,6 +39,9 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one suite module per `tests/all/<name>.rs`, so a new suite is a new file and
+# nothing else. DEV-ONLY.
+automod = { workspace = true }
 # The `vnd.amazon.eventstream` DECODER a suite reads the frames of a streamed inference
 # body with — the same reader a client's own decoder reads that framing with — so a suite
 # asserts on the events that were delivered rather than on a byte pattern. DEV-ONLY.

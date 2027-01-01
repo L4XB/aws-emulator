@@ -328,7 +328,7 @@ async fn apply_setup(
                 })
                 .collect();
             guard.trajectories.insert(
-                state::trajectory_key(&case.job_arn, &case.trajectory_id),
+                state::trajectory_key(&case.trajectory_id),
                 trajectory,
             );
         }

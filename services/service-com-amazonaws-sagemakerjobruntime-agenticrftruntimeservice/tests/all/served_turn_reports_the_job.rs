@@ -211,7 +211,11 @@ async fn the_served_completion_reports_the_job_whichever_spelling_addressed_it()
             served_first.status,
             served_first.text()
         );
-        let served_later = sample(&router, &row.later.arn, "shared-id", "go again", true).await;
+        // A trajectory id belongs account-wide to the job that established it, so a row
+        // whose later spelling names ANOTHER job samples a trajectory of its own: what this
+        // rule is about is the job a served turn REPORTS, and each job reports itself.
+        let later_id = if row.same_job() { "shared-id" } else { "own-id" };
+        let served_later = sample(&router, &row.later.arn, later_id, "go again", true).await;
         assert_eq!(
             served_later.status,
             200,
@@ -261,7 +265,7 @@ async fn the_served_completion_reports_the_job_whichever_spelling_addressed_it()
              {retained:?}",
             row.first.arn
         );
-        let retained_later = retained_models(&engine, &row.later.arn, "shared-id");
+        let retained_later = retained_models(&engine, &row.later.arn, later_id);
         let expected_later: Vec<String> = if row.same_job() {
             expected
         } else {

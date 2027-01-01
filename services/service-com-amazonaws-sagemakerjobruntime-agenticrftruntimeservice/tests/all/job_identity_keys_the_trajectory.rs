@@ -7,9 +7,10 @@
 //! identifies a job by the `<category>/<name>` resource path of its ARN alone — the
 //! account an ARN was addressed through identifies no job,
 //! because an emulator serves one account. So the per-job state this
-//! service owns is keyed by that identity too: two ARNs that resolve to one job address
+//! service owns is owned by that identity too: two ARNs that resolve to one job address
 //! one set of trajectories, while another job name or another job category is a
-//! different job and therefore a different trajectory under the same id.
+//! different job, which owns none of the first job's trajectories and establishes none of
+//! its own under an id the first job holds.
 //!
 //! The ARN's PARTITION and REGION are not part of that identity either, and they never
 //! reach this resolution: an endpoint answers for the resources of its own partition and
@@ -247,8 +248,8 @@ fn served_completion_id(reply: &Reply) -> String {
 
 /// RULE: `TrajectoryId` groups a rollout's turns into one trajectory of the JOB the call
 /// resolves to, so turns served through any spelling of that job's ARN land in the one
-/// trajectory and keep counting up — while a trajectory id of ANOTHER job is a
-/// trajectory of its own.
+/// trajectory and keep counting up — while a call of ANOTHER job names an id that job does
+/// not own, captures no turn under it and leaves the owner's trajectory as it stands.
 #[tokio::test]
 async fn the_turns_of_one_rollout_group_into_one_trajectory_however_a_call_addresses_the_job() {
     for Row {
@@ -278,24 +279,37 @@ async fn the_turns_of_one_rollout_group_into_one_trajectory_however_a_call_addre
             );
         }
         let served = sample(&router, &later, "shared-id", "go again", false).await;
-        assert_eq!(
-            served.status,
-            200,
-            "case {case:?}: expected the turn through the later spelling to answer 200, got {} / \
-             {}",
-            served.status,
-            served.text()
-        );
+        if same_job {
+            assert_eq!(
+                served.status,
+                200,
+                "case {case:?}: expected the turn through the later spelling to answer 200, got \
+                 {} / {}",
+                served.status,
+                served.text()
+            );
+        } else {
+            let expected = state::AppendRefusal::AnotherJob.message("shared-id");
+            assert_eq!(
+                (served.status, served.error_code(), served.message()),
+                (400, "ValidationException".to_string(), expected.clone()),
+                "case {case:?}: expected a turn of another job under an established id to be \
+                 refused {expected:?}, got {} {:?} / {}",
+                served.status,
+                served.error_code(),
+                served.text()
+            );
+        }
 
-        let expected_trajectories = if same_job { 1 } else { 2 };
+        // One trajectory id, one trajectory of the account, whichever job called with it.
         let held = engine.state::<ServiceState>().lock().trajectories.len();
         assert_eq!(
-            held, expected_trajectories,
-            "case {case:?}: expected {expected_trajectories} trajectory/ies for one trajectory \
+            held, 1,
+            "case {case:?}: expected one trajectory for one trajectory \
              id across {first:?} and {later:?}, got {held}"
         );
 
-        let (expected_first, expected_later) = if same_job { (3, 3) } else { (2, 1) };
+        let (expected_first, expected_later) = if same_job { (3, 3) } else { (2, 0) };
         let under_first = captured_turns(&engine, &first, "shared-id");
         let under_later = captured_turns(&engine, &later, "shared-id");
         assert_eq!(
@@ -305,34 +319,32 @@ async fn the_turns_of_one_rollout_group_into_one_trajectory_however_a_call_addre
              {expected_later} under {later:?}, got {under_first} and {under_later}"
         );
 
-        // The grouped turns keep counting up rather than restarting, and the turn the
-        // later spelling served reports the id of its position in THAT trajectory.
+        // The grouped turns keep counting up rather than restarting, and nothing the
+        // refused call carried was captured on the owner's trajectory either.
         let store = engine.state::<ServiceState>();
         let guard = store.lock();
         let trajectory = guard
-            .trajectory(&later, "shared-id")
-            .unwrap_or_else(|| panic!("case {case:?}: expected a trajectory for {later:?}"));
+            .trajectory(&first, "shared-id")
+            .unwrap_or_else(|| panic!("case {case:?}: expected a trajectory for {first:?}"));
         let indices: Vec<usize> = trajectory.turns.iter().map(|turn| turn.index).collect();
-        let expected_indices: Vec<usize> = (0..expected_later).collect();
+        let expected_indices: Vec<usize> = (0..expected_first).collect();
         assert_eq!(
             indices, expected_indices,
             "case {case:?}: expected the trajectory's turn indices to be {expected_indices:?}, \
              got {indices:?}"
         );
-        let reported = served_completion_id(&served);
-        // For a same-job row the expected id is computed from the OTHER spelling, which
-        // is the point: the id names the turn of the job's trajectory.
-        let expected_id = state::completion_id(
-            if same_job { &first } else { &later },
-            "shared-id",
-            expected_later - 1,
-        );
-        assert_eq!(
-            reported, expected_id,
-            "case {case:?}: expected the served turn to report the id of turn \
-             {} of the job's own trajectory ({expected_id:?}), got {reported:?}",
-            expected_later - 1
-        );
+        if same_job {
+            // The turn the later spelling served reports the id of its position in the
+            // job's trajectory, computed from the OTHER spelling — which is the point.
+            let reported = served_completion_id(&served);
+            let expected_id = state::completion_id(&first, "shared-id", expected_first - 1);
+            assert_eq!(
+                reported, expected_id,
+                "case {case:?}: expected the served turn to report the id of turn \
+                 {} of the job's own trajectory ({expected_id:?}), got {reported:?}",
+                expected_first - 1
+            );
+        }
     }
 }
 

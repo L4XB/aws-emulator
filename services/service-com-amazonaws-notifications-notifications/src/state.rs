@@ -21,6 +21,12 @@ pub use partition_regions::*;
 mod input_validation;
 pub use input_validation::*;
 
+/// The `ManagedNotificationChildEvent`s this store holds, how a delivery records one and
+/// how a read reports one in the locale it asked for. Re-exported like the rest of this
+/// module's primitives, so a handler and a test reach them as `crate::state::<item>`.
+mod managed_child_events;
+pub use managed_child_events::*;
+
 /// The tag keys a caller may not set, and the sentence that refusal states. See
 /// [`reserved_tag_keys`].
 pub mod reserved_tag_keys;
@@ -1136,6 +1142,19 @@ pub struct ComAmazonawsNotificationsNotificationsState {
     /// next record's [`NotificationEventRecord::sequence`] and as part of the
     /// uniqueness seed of a new arn, so an id is never reused.
     pub notification_events_recorded: u64,
+    /// arn -> delivered ManagedNotificationChildEvent. One flat map keyed by the
+    /// event's own arn, which nests under the arn of the `ManagedNotificationEvent`
+    /// that aggregates it, so a read reaches one by the arn it is given without a
+    /// second lookup. Empty until a delivery records one: a managed child event
+    /// exists because a published `ManagedNotificationConfiguration`'s event
+    /// aggregated it, which no request of this service performs (see
+    /// [`managed_child_events`]).
+    pub managed_child_events: BTreeMap<String, ManagedNotificationChildEventRecord>,
+    /// How many managed notification child events this store has ever recorded.
+    /// Doubles as the next record's
+    /// [`ManagedNotificationChildEventRecord::sequence`] and as part of the
+    /// uniqueness seed of a new arn, so an id is never reused.
+    pub managed_child_events_recorded: u64,
 }
 
 impl Default for ComAmazonawsNotificationsNotificationsState {
@@ -1160,6 +1179,10 @@ impl Default for ComAmazonawsNotificationsNotificationsState {
             // delivered into this Region yet.
             notification_events: BTreeMap::new(),
             notification_events_recorded: 0,
+            // Nor any managed notification child event, for the same reason: AWS
+            // publishes one when a managed configuration's event aggregates it.
+            managed_child_events: BTreeMap::new(),
+            managed_child_events_recorded: 0,
         }
     }
 }

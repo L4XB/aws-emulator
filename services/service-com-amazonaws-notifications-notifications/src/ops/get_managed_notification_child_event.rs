@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetManagedNotificationChildEvent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetManagedNotificationChildEvent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetManagedNotificationChildEvent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the one `ManagedNotificationChildEvent` the store holds under the arn the
+//! request names, rendered in the locale it asked for, and refuses an arn the store holds
+//! no such event under with the modelled `ResourceNotFoundException`. The records it reads
+//! are written by the store's own delivery path, since no request creates one — see
+//! [`crate::state::managed_child_events`].
 //!
 //! ## Shape of an operation
 //!
@@ -162,18 +159,648 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetManagedNotificationChildEvent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetManagedNotificationChildEventErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetManagedNotificationChildEvent"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetManagedNotificationChildEventErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the notifications store is unavailable".to_string(),
+                },
+            )
+        })?;
+        // A read, and only a read: the store is reported as it stands, so what a later
+        // caller sees is what this one saw.
+        let store = state.lock();
+
+        // The arn is the only key: an arn this store holds no child event under names no
+        // such event, whatever configuration, event or child-event id it spells.
+        let record = store.managed_child_events.get(&input.arn).ok_or_else(|| {
+            GetManagedNotificationChildEventErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::managed_event_not_found_message(&input.arn),
+                    resource_id: input.arn.clone(),
+                },
+            )
+        })?;
+
+        Ok(GetManagedNotificationChildEventOutput {
+            arn: record.arn.clone(),
+            managed_notification_configuration_arn: record
+                .managed_notification_configuration_arn
+                .clone(),
+            creation_time: record.creation_time,
+            // `locale` selects the rendering of the event's localized text parts rather
+            // than which event is reported; the record states that reading.
+            content: record.content(input.locale.as_deref()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The RULE these cases pin: a managed notification child event is reported by the arn
+    //! the store holds it under, with the content that was delivered rendered in the locale
+    //! the request asked for (the default locale for a request naming none), and an arn the
+    //! store holds no such event under is refused with the modelled
+    //! `ResourceNotFoundException` stating that arn — whatever the arn's configuration,
+    //! event or child-event segments spell.
+    //!
+    //! Every row varies the input along what the rule generalises over: which published
+    //! configuration's event aggregates the child, which notification type and status it
+    //! carries, whether it names an organizational unit or a time window, how its arn
+    //! misses the store, and which locale the read asks for.
+
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::state::{
+        ManagedNotificationChildEventDelivery, DEFAULT_LOCALE, TEXT_PART_TYPE_LOCALIZED_TEXT,
+    };
+
+    /// A SigV4 credential scope naming this service, which is what the router resolves its
+    /// routing key from. Request authentication is off in these cases, so no real signature
+    /// is needed — only the scope that names `notifications`.
+    const CREDENTIAL_SCOPE: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/notifications/aws4_request, SignedHeaders=host, Signature=0";
+
+    /// The characters an id segment of one of this service's managed event arns holds:
+    /// `[a-z0-9]{27}` in `ManagedNotificationChildEventArn` and
+    /// `ManagedNotificationEventArn`. A fixture id is checked against it so a mistyped one
+    /// fails where it is written rather than as a validation refusal of the read.
+    const ARN_ID_LEN: usize = 27;
+
+    /// `PLAIN_TEXT`, a `TextPartType` whose text part carries ONE rendering rather than one
+    /// per locale (`crate::ops::types::TEXT_PART_TYPE_VALUES`, checked below).
+    const PLAIN_TEXT: &str = "PLAIN_TEXT";
+
+    /// The reference the fixture's localized headline part is held under in `textParts`.
+    const HEADLINE_REFERENCE: &str = "headline";
+
+    /// The reference its single-rendering part is held under.
+    const SUMMARY_REFERENCE: &str = "paragraphSummary";
+
+    /// The emulator under test: the production router with this one service mounted on an
+    /// engine the case also holds, so it can seed the store's own delivery path for state
+    /// no operation of this service writes.
+    struct Emulator {
+        router: smithy_server_runtime::MultiServiceRouter,
+        engine: Arc<::engine::InMemoryEngine>,
+    }
+
+    impl Emulator {
+        fn new() -> Self {
+            let engine: Arc<::engine::InMemoryEngine> = Arc::new(::engine::InMemoryEngine::new());
+            let mut router = smithy_server_runtime::MultiServiceRouter::new();
+            router.set_request_authentication(false);
+            router.register_service(crate::EmulatedService::new(Arc::clone(&engine)));
+            Self { router, engine }
+        }
+
+        /// The arn of the published managed notification configuration for
+        /// `category`/`sub_category`, read out of the catalog the store publishes.
+        fn published_arn(&self, category: &str, sub_category: &str) -> String {
+            let state =
+                crate::state::service_state(&*self.engine).expect("the notifications store");
+            let store = state.lock();
+            let found = store
+                .managed_configurations
+                .values()
+                .find(|record| record.category == category && record.sub_category == sub_category)
+                .map(|record| record.arn.clone());
+            found.unwrap_or_else(|| {
+                panic!("case {category}/{sub_category}: the catalog must publish this entry")
+            })
+        }
+
+        /// Record one delivery and return the arn the store minted for it.
+        fn deliver(&self, delivery: ManagedNotificationChildEventDelivery) -> String {
+            self.try_deliver(delivery)
+                .expect("a delivery under a published configuration's event is recorded")
+        }
+
+        /// Record one delivery, reporting the arn only when the store accepted it.
+        fn try_deliver(&self, delivery: ManagedNotificationChildEventDelivery) -> Option<String> {
+            let state =
+                crate::state::service_state(&*self.engine).expect("the notifications store");
+            let mut store = state.lock();
+            store
+                .record_managed_notification_child_event(delivery)
+                .map(|record| record.arn.clone())
+        }
+
+        /// How many managed child events the store holds — what a read must not change.
+        fn stored_child_event_count(&self) -> usize {
+            let state =
+                crate::state::service_state(&*self.engine).expect("the notifications store");
+            let held = state.lock().managed_child_events.len();
+            held
+        }
+
+        /// `GetManagedNotificationChildEvent` for one arn, optionally naming a locale.
+        async fn get_child_event(
+            &self,
+            arn: &str,
+            locale: Option<&str>,
+        ) -> (u16, ::serde_json::Value) {
+            let path = format!(
+                "/managed-notification-child-events/{}",
+                encode_path_label(arn)
+            );
+            let uri = match locale {
+                Some(locale) => format!("{path}?locale={locale}"),
+                None => path,
+            };
+            let request = ::http::Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("host", "notifications.us-east-1.amazonaws.com")
+                .header("content-type", "application/json")
+                .header("authorization", CREDENTIAL_SCOPE)
+                .body(::bytes::Bytes::new())
+                .expect("a well-formed request");
+            let response = self.router.dispatch(request).await;
+            let status = response.status().as_u16();
+            let body = response.body().clone();
+            let parsed = if body.is_empty() {
+                ::serde_json::Value::Null
+            } else {
+                ::serde_json::from_slice(&body).unwrap_or_else(|error| {
+                    panic!(
+                        "the answer must be JSON ({error}): {}",
+                        String::from_utf8_lossy(&body)
+                    )
+                })
+            };
+            (status, parsed)
+        }
+    }
+
+    /// Percent-encode one URI path segment, the way an SDK encodes a non-greedy
+    /// `@httpLabel`: an arn's `:` and `/` must not be read as segment structure.
+    fn encode_path_label(value: &str) -> String {
+        value
+            .bytes()
+            .map(|byte| {
+                if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+                    (byte as char).to_string()
+                } else {
+                    format!("%{byte:02X}")
+                }
+            })
+            .collect()
+    }
+
+    /// The arn of the `ManagedNotificationEvent` with id `event_id` under `configuration`.
+    fn aggregate_event_arn(configuration: &str, event_id: &str) -> String {
+        assert_eq!(
+            event_id.len(),
+            ARN_ID_LEN,
+            "fixture event id {event_id:?}: an event id holds {ARN_ID_LEN} characters"
+        );
+        format!("{configuration}/event/{event_id}")
+    }
+
+    /// The arn of the child event with id `child_id` under `aggregate`.
+    fn child_event_arn(aggregate: &str, child_id: &str) -> String {
+        assert_eq!(
+            child_id.len(),
+            ARN_ID_LEN,
+            "fixture child id {child_id:?}: a child event id holds {ARN_ID_LEN} characters"
+        );
+        format!("{aggregate}/child-event/{child_id}")
+    }
+
+    /// A text part held per locale, as a delivery carries one.
+    fn localized_text(by_locale: &[(&str, &str)]) -> TextPartValue {
+        TextPartValue {
+            r#type: TEXT_PART_TYPE_LOCALIZED_TEXT.to_string(),
+            display_text: None,
+            text_by_locale: Some(
+                by_locale
+                    .iter()
+                    .map(|(locale, text)| ((*locale).to_string(), (*text).to_string()))
+                    .collect(),
+            ),
+            url: None,
+        }
+    }
+
+    /// A text part carrying one rendering, whatever locale a read asks for.
+    fn single_rendering(text: &str) -> TextPartValue {
+        TextPartValue {
+            r#type: PLAIN_TEXT.to_string(),
+            display_text: Some(text.to_string()),
+            text_by_locale: None,
+            url: None,
+        }
+    }
+
+    /// One seeded delivery, and the facts that differ between rows.
+    struct Seed {
+        /// What this child event is, named in every assertion that reports it.
+        label: &'static str,
+        category: &'static str,
+        sub_category: &'static str,
+        aggregate_event_id: &'static str,
+        notification_type: &'static str,
+        event_status: Option<&'static str>,
+        organizational_unit_id: Option<&'static str>,
+        /// The headline text the event holds, per locale.
+        headline_by_locale: &'static [(&'static str, &'static str)],
+        /// Whether the event states the window the condition it reports ran over.
+        bounded: bool,
+    }
+
+    /// The seeded fixture, oldest delivery first.
+    ///
+    /// The rows differ in which published configuration's event aggregates them, the
+    /// notification type and status they carry, whether they name an organizational unit or
+    /// a window, and how many locales their headline is held in. The types and statuses are
+    /// members of the service's own modelled value sets, checked by the cases below.
+    fn seeds() -> Vec<Seed> {
+        vec![
+            Seed {
+                label: "an AWS Health issue in an organizational unit, in four locales",
+                category: "AWS-Health",
+                sub_category: "Issue",
+                aggregate_event_id: "a1b2c3d4e5f6g7h8j9k0m1n2p3q",
+                notification_type: "ALERT",
+                event_status: Some("UNHEALTHY"),
+                organizational_unit_id: Some("ou-abc1-1a2b3c4d"),
+                headline_by_locale: &[
+                    ("en_US", "Your instance is scheduled for retirement"),
+                    ("fr_FR", "Votre instance est programmee pour mise hors service"),
+                    ("ja_JP", "インスタンスは廃止予定です"),
+                    ("de_DE", "Ihre Instanz wird ausser Betrieb genommen"),
+                ],
+                bounded: true,
+            },
+            Seed {
+                label: "a billing payment announcement with no status and no unit",
+                category: "AWS-BCM",
+                sub_category: "Payment",
+                aggregate_event_id: "z9y8x7w6v5u4t3s2r1q0p9n8m7l",
+                notification_type: "ANNOUNCEMENT",
+                event_status: None,
+                organizational_unit_id: None,
+                headline_by_locale: &[("en_US", "Your payment method was updated")],
+                bounded: false,
+            },
+            Seed {
+                label: "a subscription warning at the organization root, in two locales",
+                category: "AWS-BCM",
+                sub_category: "Subscriptions",
+                aggregate_event_id: "0123456789abcdefghijklmnopq",
+                notification_type: "WARNING",
+                event_status: Some("HEALTHY"),
+                organizational_unit_id: Some("Root"),
+                headline_by_locale: &[
+                    ("en_US", "Your subscription renews next month"),
+                    ("es_ES", "Su suscripcion se renueva el proximo mes"),
+                ],
+                bounded: true,
+            },
+        ]
+    }
+
+    /// The instant the oldest seeded child event was delivered, in epoch seconds; each
+    /// later one is delivered a minute after the row before it.
+    const FIRST_DELIVERY_SECS: i64 = 1_760_000_000;
+
+    /// The fixture as it was stored.
+    struct Delivered {
+        label: &'static str,
+        arn: String,
+        configuration_arn: String,
+        aggregate_arn: String,
+        /// The instant it was delivered, in epoch seconds.
+        at_secs: i64,
+    }
+
+    /// Seed the whole fixture and report what was stored.
+    fn seeded_emulator() -> (Emulator, Vec<Delivered>) {
+        let emulator = Emulator::new();
+        let mut delivered = Vec::new();
+        for (index, seed) in seeds().iter().enumerate() {
+            let configuration_arn = emulator.published_arn(seed.category, seed.sub_category);
+            let aggregate_arn = aggregate_event_arn(&configuration_arn, seed.aggregate_event_id);
+            let at = ::aws_smithy_types::DateTime::from_secs(FIRST_DELIVERY_SECS + 60 * index as i64);
+            let arn = emulator.deliver(ManagedNotificationChildEventDelivery {
+                aggregate_managed_notification_event_arn: aggregate_arn.clone(),
+                creation_time: at,
+                notification_type: seed.notification_type.to_string(),
+                event_status: seed.event_status.map(ToString::to_string),
+                message_components: MessageComponents {
+                    headline: Some(HEADLINE_REFERENCE.to_string()),
+                    paragraph_summary: Some(SUMMARY_REFERENCE.to_string()),
+                    complete_description: None,
+                    markup_description: None,
+                    dimensions: None,
+                },
+                text_parts: HashMap::from([
+                    (
+                        HEADLINE_REFERENCE.to_string(),
+                        localized_text(seed.headline_by_locale),
+                    ),
+                    (
+                        SUMMARY_REFERENCE.to_string(),
+                        single_rendering("Seeded by the store's own delivery path"),
+                    ),
+                ]),
+                source_event_detail_url: Some("https://example.com/events/1".to_string()),
+                source_event_detail_url_display_text: Some("Event detail".to_string()),
+                start_time: seed.bounded.then_some(at),
+                end_time: seed
+                    .bounded
+                    .then(|| ::aws_smithy_types::DateTime::from_secs(at.secs() + 3_600)),
+                organizational_unit_id: seed.organizational_unit_id.map(ToString::to_string),
+                aggregation_detail: None,
+            });
+            delivered.push(Delivered {
+                label: seed.label,
+                arn,
+                configuration_arn,
+                aggregate_arn,
+                at_secs: at.secs(),
+            });
+        }
+        (emulator, delivered)
+    }
+
+    /// RULE: every stored child event is reported by its own arn, with the configuration
+    /// its aggregating event belongs to, the instant it was delivered and the content that
+    /// was delivered — and the read changes nothing a later caller sees.
+    #[tokio::test]
+    async fn each_stored_child_event_is_reported_by_its_own_arn() {
+        let (emulator, delivered) = seeded_emulator();
+        let held_before = emulator.stored_child_event_count();
+
+        for (seed, stored) in seeds().iter().zip(&delivered) {
+            let case = stored.label;
+            assert!(
+                crate::ops::types::NOTIFICATION_TYPE_VALUES.contains(&seed.notification_type),
+                "case {case:?}: the fixture's notification type must be a modelled value, got \
+                 {:?}",
+                seed.notification_type
+            );
+            let (status, response) = emulator.get_child_event(&stored.arn, None).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} {response:?}"
+            );
+            assert_eq!(
+                response["arn"].as_str(),
+                Some(stored.arn.as_str()),
+                "case {case:?}: expected the arn read, got {response:?}"
+            );
+            assert_eq!(
+                response["managedNotificationConfigurationArn"].as_str(),
+                Some(stored.configuration_arn.as_str()),
+                "case {case:?}: expected the published configuration of the aggregating \
+                 event, got {response:?}"
+            );
+            let content = &response["content"];
+            assert_eq!(
+                content["aggregateManagedNotificationEventArn"].as_str(),
+                Some(stored.aggregate_arn.as_str()),
+                "case {case:?}: expected the aggregating event's arn, got {response:?}"
+            );
+            assert_eq!(
+                content["schemaVersion"].as_str(),
+                Some(crate::state::NOTIFICATION_EVENT_SCHEMA_VERSION),
+                "case {case:?}: expected the stored schema version, got {response:?}"
+            );
+            assert_eq!(
+                content["notificationType"].as_str(),
+                Some(seed.notification_type),
+                "case {case:?}: expected the delivered notification type, got {response:?}"
+            );
+            assert_eq!(
+                content["eventStatus"].as_str(),
+                seed.event_status,
+                "case {case:?}: expected the delivered event status, got {response:?}"
+            );
+            assert_eq!(
+                content["organizationalUnitId"].as_str(),
+                seed.organizational_unit_id,
+                "case {case:?}: expected the delivered organizational unit, got {response:?}"
+            );
+            assert_eq!(
+                content["id"].as_str(),
+                stored.arn.rsplit("/child-event/").next(),
+                "case {case:?}: expected the arn's own child-event id, got {response:?}"
+            );
+            assert_eq!(
+                content["startTime"].is_null(),
+                !seed.bounded,
+                "case {case:?}: a window is reported only where one was delivered, got \
+                 {response:?}"
+            );
+            assert_eq!(
+                response["creationTime"].as_i64(),
+                Some(stored.at_secs),
+                "case {case:?}: expected the delivery instant, got {response:?}"
+            );
+
+            // A read reports, so the same arn read again answers the same document.
+            let (again_status, again) = emulator.get_child_event(&stored.arn, None).await;
+            assert_eq!(
+                (again_status, &again),
+                (status, &response),
+                "case {case:?}: a second read must answer what the first did"
+            );
+        }
+
+        assert_eq!(
+            emulator.stored_child_event_count(),
+            held_before,
+            "reading must not change how many child events the store holds"
+        );
+    }
+
+    /// RULE: an arn the store holds no child event under is refused with the modelled
+    /// not-found error stating that arn, whatever its configuration, event or child-event
+    /// segments spell — and a delivery naming a configuration the service publishes none of
+    /// stores nothing, which is why such an arn resolves to no event.
+    #[tokio::test]
+    async fn an_arn_no_child_event_is_stored_under_is_not_found() {
+        let (emulator, delivered) = seeded_emulator();
+        let held_before = emulator.stored_child_event_count();
+        let stored = delivered.first().expect("the fixture seeds child events");
+
+        // Each row is well-formed under the modelled pattern, so the answer is the
+        // not-found the model declares rather than a validation refusal: they differ in
+        // WHICH segment of the arn the store holds nothing at.
+        let published = emulator.published_arn("AWS-Health", "Issue");
+        let other_published = emulator.published_arn("AWS-BCM", "Fraud-Prevention");
+        let unpublished = ::engine::emulator_arn(
+            "notifications",
+            "",
+            "managed-notification-configuration/category/AWS-Zzz/sub-category/NoSuchKind",
+        );
+        let unminted_child = "qqqqqqqqqqqqqqqqqqqqqqqqqqq";
+        let cases = [
+            (
+                "a child-event id nobody minted, under the same aggregating event",
+                child_event_arn(&stored.aggregate_arn, unminted_child),
+            ),
+            (
+                "an event nobody delivered, under a published sub-category",
+                child_event_arn(
+                    &aggregate_event_arn(&published, "mnopqrstuvwxyz0123456789abc"),
+                    unminted_child,
+                ),
+            ),
+            (
+                "another published sub-category entirely",
+                child_event_arn(
+                    &aggregate_event_arn(&other_published, "mnopqrstuvwxyz0123456789abc"),
+                    unminted_child,
+                ),
+            ),
+            (
+                "a category the catalog publishes nothing for",
+                child_event_arn(
+                    &aggregate_event_arn(&unpublished, "mnopqrstuvwxyz0123456789abc"),
+                    unminted_child,
+                ),
+            ),
+        ];
+
+        for (case, arn) in cases {
+            let (status, response) = emulator.get_child_event(&arn, None).await;
+            let expected_message = format!("{arn} does not exist");
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected 404, got {status} {response:?}"
+            );
+            assert!(
+                response["__type"]
+                    .as_str()
+                    .is_some_and(|code| code.contains("ResourceNotFoundException")),
+                "case {case:?}: expected ResourceNotFoundException, got {response:?}"
+            );
+            assert_eq!(
+                response["message"].as_str(),
+                Some(expected_message.as_str()),
+                "case {case:?}: expected {expected_message:?}, got {response:?}"
+            );
+            assert_eq!(
+                response["resourceId"].as_str(),
+                Some(arn.as_str()),
+                "case {case:?}: expected the arn as the resource refused, got {response:?}"
+            );
+        }
+
+        // The absence above is the store's: a delivery under a configuration the service
+        // publishes none of is not recorded, so nothing can report such an event.
+        let refused = emulator.try_deliver(ManagedNotificationChildEventDelivery {
+            aggregate_managed_notification_event_arn: aggregate_event_arn(
+                &unpublished,
+                "mnopqrstuvwxyz0123456789abc",
+            ),
+            creation_time: ::aws_smithy_types::DateTime::from_secs(FIRST_DELIVERY_SECS),
+            notification_type: "INFORMATIONAL".to_string(),
+            event_status: None,
+            message_components: MessageComponents::default(),
+            text_parts: HashMap::new(),
+            source_event_detail_url: None,
+            source_event_detail_url_display_text: None,
+            start_time: None,
+            end_time: None,
+            organizational_unit_id: None,
+            aggregation_detail: None,
+        });
+        assert!(
+            refused.is_none(),
+            "a delivery under an unpublished configuration must store nothing, got {refused:?}"
+        );
+        assert_eq!(
+            emulator.stored_child_event_count(),
+            held_before,
+            "neither a refused read nor a refused delivery may change the store"
+        );
+    }
+
+    /// RULE: the locale a read names selects which rendering of a localized text part is
+    /// reported, falling back to the default locale for one the part holds no text in; a
+    /// part carrying one rendering reports it whatever locale was asked for, and no locale
+    /// changes WHICH event is reported.
+    #[tokio::test]
+    async fn the_requested_locale_selects_the_rendering_of_a_localized_part() {
+        let (emulator, delivered) = seeded_emulator();
+        assert!(
+            crate::ops::types::TEXT_PART_TYPE_VALUES.contains(&PLAIN_TEXT),
+            "the fixture's single-rendering part must carry a modelled text part type"
+        );
+        let seed = &seeds()[0];
+        let stored = &delivered[0];
+        let text_for = |locale: &str| {
+            seed.headline_by_locale
+                .iter()
+                .find(|(held, _)| *held == locale)
+                .map(|(_, text)| *text)
+        };
+
+        // The rows differ in whether the part holds text in the locale asked for: each
+        // locale it does hold, one it does not, and no locale at all.
+        let held_in_the_default = text_for(DEFAULT_LOCALE).expect("the fixture holds en_US text");
+        let mut cases: Vec<(String, Option<&str>, &str)> = seed
+            .headline_by_locale
+            .iter()
+            .map(|(locale, text)| {
+                (
+                    format!("the locale {locale} the part holds text in"),
+                    Some(*locale),
+                    *text,
+                )
+            })
+            .collect();
+        cases.push((
+            "a locale the part holds no text in".to_string(),
+            Some("tr_TR"),
+            held_in_the_default,
+        ));
+        cases.push(("no locale at all".to_string(), None, held_in_the_default));
+
+        for (case, locale, expected) in cases {
+            assert!(
+                locale.is_none_or(|locale| crate::ops::types::LOCALE_CODE_VALUES.contains(&locale)),
+                "case {case:?}: the locale asked for must be a modelled value"
+            );
+            let (status, response) = emulator.get_child_event(&stored.arn, locale).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status} {response:?}"
+            );
+            let parts = &response["content"]["textParts"];
+            assert_eq!(
+                parts[HEADLINE_REFERENCE]["displayText"].as_str(),
+                Some(expected),
+                "case {case:?}: expected the rendering of that locale, got {response:?}"
+            );
+            assert_eq!(
+                parts[SUMMARY_REFERENCE]["displayText"].as_str(),
+                Some("Seeded by the store's own delivery path"),
+                "case {case:?}: a single-rendering part is reported as delivered, got \
+                 {response:?}"
+            );
+            assert_eq!(
+                response["arn"].as_str(),
+                Some(stored.arn.as_str()),
+                "case {case:?}: the locale must not change which event is reported, got \
+                 {response:?}"
+            );
+            // Every locale the event holds text in stays reported, so a later read in
+            // another locale still has its rendering to answer with.
+            for (locale, text) in seed.headline_by_locale {
+                assert_eq!(
+                    parts[HEADLINE_REFERENCE]["textByLocale"][locale].as_str(),
+                    Some(*text),
+                    "case {case:?}: the text held in {locale} must still be reported, got \
+                     {response:?}"
+                );
+            }
+        }
     }
 }

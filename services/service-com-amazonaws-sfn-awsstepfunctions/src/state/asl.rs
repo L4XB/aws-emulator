@@ -1270,16 +1270,16 @@ pub(super) const ONE_ARGUMENT_ONLY: &str = "only a single argument is allowed.";
 pub(super) const FORMAT_PLACEHOLDER_COUNT: &str =
     "number of arguments do not match the occurrences of {}.";
 
-/// The rule a call of an intrinsic function written with an EMPTY argument list broke:
+/// The rule a call of `States.Format` written with an EMPTY argument list broke:
 /// RECORDED text, word for word.
 ///
-/// The rule is about the CALL rather than about one function: a function that computes
-/// from arguments ([`super::intrinsics::demands_arguments`]) was handed none, which is
-/// told from a count that does not match its signature — a call of `States.Format`
-/// carrying a template and the wrong number of values broke the placeholder rule
-/// ([`FORMAT_PLACEHOLDER_COUNT`]), and one carrying nothing at all broke this one. The
-/// clause is fixed text for its reason class, like every other one stated after
-/// [`invalid_intrinsic_arguments`].
+/// Stated for that one function because its count is the only one no signature fixes: it
+/// takes a template plus one argument per `{}` occurrence IN that template, which only
+/// rendering it counts ([`FORMAT_PLACEHOLDER_COUNT`]), so a call carrying nothing at all
+/// has no template to count against and is told this rule instead. Every other intrinsic
+/// has a fixed arity, so an empty argument list is a count it does not admit and is
+/// reported like any other wrong count — the sentence naming the function and nothing
+/// more ([`invalid_intrinsic_arguments`]).
 pub(super) const ARGUMENTS_CANNOT_BE_EMPTY: &str = "arguments cannot be empty.";
 
 /// What a `States.Format` call whose TEMPLATE leaves a placeholder unclosed reports:

@@ -6,10 +6,11 @@
 //! The rules under test, one table each:
 //!
 //! 1. every intrinsic whose arguments are what it computes FROM has a FIXED arity, so a
-//!    call made with any other number of arguments fails the execution with
-//!    `States.Runtime`, naming the invocation and the function — and the two argument
-//!    rules the service states a REASON for state it after that sentence (`States.UUID`,
-//!    which computes nothing from an argument and so takes any number of them, is
+//!    call made with any other number of arguments — an EMPTY argument list included —
+//!    fails the execution with `States.Runtime`, naming the invocation and the function
+//!    and nothing more, except for the argument rules the service states a REASON for,
+//!    which it states after that sentence (`States.UUID`, which computes nothing from an
+//!    argument and so takes any number of them, is
 //!    `tests/all/intrinsic_uuid_arguments.rs`);
 //! 2. `States.MathAdd` reads each argument as the integer nearest it and holds both the
 //!    arguments and the sum to the 32-bit signed range;
@@ -138,52 +139,89 @@ fn arity_input() -> String {
 /// applied to the arguments that happen to be there.
 ///
 /// The rows span every intrinsic that has a fixed arity, each probed with too FEW
-/// arguments and with too MANY, plus `States.Format`, which takes one argument per `{}`
-/// occurrence in its template. The functions that take ANY number of arguments have no
-/// count to break: `States.Array`'s counts are served by the test below, and
-/// `States.UUID`'s are `tests/all/intrinsic_uuid_arguments.rs`. The arity of each is the
-/// one its documented
+/// arguments, with too MANY and with NONE AT ALL, plus `States.Format`, which takes one
+/// argument per `{}` occurrence in its template. The functions that take ANY number of
+/// arguments have no count to break: `States.Array`'s counts are served by the test below,
+/// and `States.UUID`'s are `tests/all/intrinsic_uuid_arguments.rs`. The arity of each is
+/// the one its documented
 /// signature is written with (`States.ArrayGetItem(array, index)`,
 /// `States.MathRandom(start, end[, seed])`). The sentence naming the function is the
-/// whole of what a wrong count is reported with, except for the rules the service
-/// follows it with the reason for — `States.JsonToString`'s single argument,
-/// `States.Format`'s one argument per placeholder, and a call written with no argument at
-/// all — whose clauses are its own fixed text.
+/// whole of what a wrong count is reported with — an empty argument list is one such count
+/// and carries no clause of its own — except for the two rules the service follows it with
+/// the reason for: `States.JsonToString`'s single argument, and `States.Format`'s one
+/// argument per placeholder (with the call that passes it no template at all, whose count
+/// only a template could decide, reported as the empty argument list it is).
 #[tokio::test]
 async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execution() {
     /// The clause the service states for `States.JsonToString`'s single argument.
     const ONE_ARGUMENT: &str = "only a single argument is allowed.";
     /// The clause it states for `States.Format`'s one argument per placeholder.
     const PER_PLACEHOLDER: &str = "number of arguments do not match the occurrences of {}.";
-    /// The clause it states for a call written with an EMPTY argument list, whichever
-    /// function computes from arguments was called that way.
+    /// The clause it states for a call of `States.Format` written with an EMPTY argument
+    /// list, the one function whose count no signature fixes.
     const NO_ARGUMENTS: &str = "arguments cannot be empty.";
 
     // (case, the invocation, the detail the cause must end with)
     let refused: Vec<(&str, &str, String)> = vec![
-        // The EMPTY argument list: a call that handed the function nothing to compute
-        // from is told that rule, whichever function was called that way — rows over an
-        // arity of one, of two and of three, and over the function whose count only
-        // rendering its template decides.
+        // The EMPTY argument list: a count the function's signature does not admit, so it
+        // is reported exactly as every other wrong count is — rows over an arity of one, of
+        // two and of three.
         (
             "ArrayLength with no argument at all",
             "States.ArrayLength()",
-            format!("Invalid arguments in States.ArrayLength: {NO_ARGUMENTS}"),
+            "Invalid arguments in States.ArrayLength".to_string(),
+        ),
+        (
+            "ArrayUnique with no argument at all",
+            "States.ArrayUnique()",
+            "Invalid arguments in States.ArrayUnique".to_string(),
+        ),
+        (
+            "ArrayGetItem with no argument at all",
+            "States.ArrayGetItem()",
+            "Invalid arguments in States.ArrayGetItem".to_string(),
+        ),
+        (
+            "Base64Decode with no argument at all",
+            "States.Base64Decode()",
+            "Invalid arguments in States.Base64Decode".to_string(),
+        ),
+        (
+            "MathAdd with no argument at all",
+            "States.MathAdd()",
+            "Invalid arguments in States.MathAdd".to_string(),
+        ),
+        (
+            "MathRandom with no argument at all",
+            "States.MathRandom()",
+            "Invalid arguments in States.MathRandom".to_string(),
+        ),
+        (
+            "StringSplit with no argument at all",
+            "States.StringSplit()",
+            "Invalid arguments in States.StringSplit".to_string(),
+        ),
+        (
+            "StringToJson with no argument at all",
+            "States.StringToJson()",
+            "Invalid arguments in States.StringToJson".to_string(),
         ),
         (
             "Hash with no argument at all",
             "States.Hash()",
-            format!("Invalid arguments in States.Hash: {NO_ARGUMENTS}"),
+            "Invalid arguments in States.Hash".to_string(),
         ),
         (
             "JsonMerge with no argument at all",
             "States.JsonMerge()",
-            format!("Invalid arguments in States.JsonMerge: {NO_ARGUMENTS}"),
+            "Invalid arguments in States.JsonMerge".to_string(),
         ),
+        // The one function the service DOES state a reason for whatever the count is: its
+        // single argument, reported for none as for two.
         (
             "JsonToString with no argument at all",
             "States.JsonToString()",
-            format!("Invalid arguments in States.JsonToString: {NO_ARGUMENTS}"),
+            format!("Invalid arguments in States.JsonToString: {ONE_ARGUMENT}"),
         ),
         (
             "ArrayGetItem with one argument",
@@ -293,7 +331,7 @@ async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execut
         (
             "Base64Encode with no argument at all",
             "States.Base64Encode()",
-            format!("Invalid arguments in States.Base64Encode: {NO_ARGUMENTS}"),
+            "Invalid arguments in States.Base64Encode".to_string(),
         ),
         (
             "Base64Encode with two arguments",
@@ -345,6 +383,66 @@ async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execut
     let settled = settled_rows(&emulator, "arity", &rows).await;
     for ((case, invocation, detail), described) in refused.iter().zip(settled) {
         failed_naming(case, &described, invocation, detail);
+    }
+}
+
+/// The arity rule is the FUNCTION's, not the payload template's: the same wrong count
+/// reports the same cause wherever the invocation is written.
+///
+/// The rows span the three payload-template surfaces a definition may write an intrinsic
+/// on — a `Pass` state's `Parameters`, a `Map` state's `ItemSelector` (evaluated per item,
+/// before the item processor runs) and its `ResultSelector` (evaluated over the state's
+/// result, after it) — each over one invocation with an argument count its signature does
+/// not admit, so only the surface differs between them.
+#[tokio::test]
+async fn the_payload_template_surface_does_not_change_the_arity_diagnosis() {
+    /// The invocation every row writes: a fixed-arity function handed no argument at all.
+    const INVOCATION: &str = "States.ArrayUnique()";
+    /// The item processor every `Map` row iterates with, which does nothing of its own.
+    const ITEM_PROCESSOR: &str = r#"{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}"#;
+
+    let map_state = |extra: Value| -> String {
+        let mut state = json!({
+            "Type": "Map",
+            "ItemsPath": "$.items",
+            "ItemProcessor": serde_json::from_str::<Value>(ITEM_PROCESSOR).expect("JSON"),
+            "End": true,
+        });
+        for (member, value) in extra.as_object().expect("an object of members") {
+            state[member] = value.clone();
+        }
+        json!({ "StartAt": STATE, "States": { STATE: state } }).to_string()
+    };
+
+    // (case, the definition writing INVOCATION on that surface)
+    let surfaces: Vec<(&str, String)> = vec![
+        (
+            "a Pass state's Parameters",
+            one_member_definition(INVOCATION),
+        ),
+        (
+            "a Map state's ItemSelector",
+            map_state(json!({ "ItemSelector": { "out.$": INVOCATION } })),
+        ),
+        (
+            "a Map state's ResultSelector",
+            map_state(json!({ "ResultSelector": { "out.$": INVOCATION } })),
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    let rows: Vec<(String, String)> = surfaces
+        .iter()
+        .map(|(_, definition)| (definition.clone(), arity_input()))
+        .collect();
+    let settled = settled_rows(&emulator, "surface", &rows).await;
+    for ((case, _), described) in surfaces.iter().zip(settled) {
+        failed_naming(
+            case,
+            &described,
+            INVOCATION,
+            "Invalid arguments in States.ArrayUnique",
+        );
     }
 }
 

@@ -12,11 +12,9 @@
 //! another JSON type than that schema states for a property is refused as an invalid
 //! parameter value and nothing is persisted for it.
 //!
-//! The evaluation's OUTCOME is NOT decided here: deciding it means running every
-//! proactive Config rule against the resource details, which this emulator has no rule
-//! engine for, so `GetResourceEvaluationSummary` derives the status and the compliance
-//! it reports from the rules in state and from the clock, and nothing synthesises a
-//! verdict for rule logic nothing ran.
+//! The store evaluates supported proactive S3 rules against the proposed
+//! configuration at acceptance. The summary and details share the same
+//! execution-specific results. Unsupported checks keep their timeout behavior.
 //!
 //! ## Shape of an operation
 //!

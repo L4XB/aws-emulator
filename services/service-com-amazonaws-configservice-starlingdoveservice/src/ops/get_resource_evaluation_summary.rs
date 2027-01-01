@@ -183,11 +183,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rules this account holds and the current instant: the status the clock has
         // moved the execution to, and the compliance only a finished execution
         // reports.
-        let (evaluation_status, compliance) = crate::state::summary_of(
-            evaluation,
-            store.config_rules.values(),
-            ::std::time::SystemTime::now(),
-        );
+        let now = ::std::time::SystemTime::now();
+        let (evaluation_status, compliance) = match store.proactive_results.get(&id) {
+            Some(proposal) => proposal.summary(evaluation, now),
+            None => crate::state::summary_of(evaluation, store.config_rules.values(), now),
+        };
 
         Ok(GetResourceEvaluationSummaryOutput {
             resource_evaluation_id: Some(evaluation.id.clone()),

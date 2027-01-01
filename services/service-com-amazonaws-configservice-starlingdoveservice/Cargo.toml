@@ -42,6 +42,8 @@ aws-sdk-sqs = { version = "1", default-features = false }
 # through ACM's own API (`state::observed_acm`), the way it observes every other resource
 # type it records.
 aws-sdk-acm = { version = "1", default-features = false }
+# Read RDS configuration and snapshot attributes through the embedded router.
+aws-sdk-rds = { version = "1", default-features = false }
 # The AWS SDK for Amazon API Gateway's version 2 control plane, driven over the same
 # callback: a running configuration recorder observes this Region's HTTP and WebSocket APIs
 # and the stages deployed on them through API Gateway's own API

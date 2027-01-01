@@ -15588,6 +15588,7 @@ dependencies = [
  "aws-sdk-iam",
  "aws-sdk-lambda",
  "aws-sdk-lightsail",
+ "aws-sdk-rds",
  "aws-sdk-s3",
  "aws-sdk-sns",
  "aws-sdk-sqs",

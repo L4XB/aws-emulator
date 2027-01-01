@@ -46,14 +46,30 @@ const REQUIRED_TAGS_PARAMETERS: &[&str] = &[
 
 /// The parameters the AWS managed rules this emulator states a parameter set for declare.
 ///
-/// Source: each managed rule's own entry in *List of Config Managed Rules*, the list
-/// `Source$SourceIdentifier` points at, which states the parameters that rule takes —
-/// `s3-bucket-versioning-enabled`, `s3-bucket-server-side-encryption-enabled`,
-/// `required-tags`, `iam-password-policy`, `cloudtrail-enabled`,
-/// `acm-certificate-rsa-check` and `route53-resolver-resolver-rule-tagged`. The first six
-/// are the rules this emulator EVALUATES, so the names below are the ones its own checks
-/// read (`MANAGED_RULES` and `ACCOUNT_MANAGED_RULES`).
-pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 7] = [
+/// Each rule's entry in *List of Config Managed Rules* declares its parameter names.
+/// A declared parameter set alone does not imply support for a particular evaluation
+/// mode. The proactive S3 implementation consumes the two logging parameters below.
+pub const MANAGED_RULE_PARAMETERS: [ManagedRuleParameters; 12] = [
+    ManagedRuleParameters {
+        identifier: "S3_BUCKET_LOGGING_ENABLED",
+        declared: &["targetBucket", "targetPrefix"],
+    },
+    ManagedRuleParameters {
+        identifier: "RDS_STORAGE_ENCRYPTED",
+        declared: &["kmsKeyId"],
+    },
+    ManagedRuleParameters {
+        identifier: "RDS_INSTANCE_DELETION_PROTECTION_ENABLED",
+        declared: &[],
+    },
+    ManagedRuleParameters {
+        identifier: "RDS_CLUSTER_DELETION_PROTECTION_ENABLED",
+        declared: &[],
+    },
+    ManagedRuleParameters {
+        identifier: "RDS_SNAPSHOTS_PUBLIC_PROHIBITED",
+        declared: &[],
+    },
     ManagedRuleParameters {
         // "Checks if RSA certificates managed by AWS Certificate Manager (ACM) have a key
         // length of at least '2048' bits": the check reads the certificate's own key

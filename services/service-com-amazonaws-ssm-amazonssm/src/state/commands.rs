@@ -1729,6 +1729,31 @@ pub fn association_parameter_rejection(
     }
 }
 
+/// The first parameter `document` REQUIRES that `supplied` left without a value, or `None`
+/// when every required parameter was supplied one.
+///
+/// "A declared parameter is REQUIRED when the document declares no default for it": the default
+/// is the value the document runs with when the call names none, so a parameter that has one
+/// needs no value from the caller and a parameter that has none cannot be left out ("You must
+/// specify values for all required parameters"). The parameters are read in the order the
+/// DOCUMENT declares them, because the omission is a fact about the document's own declaration
+/// rather than about the inputs the call carried.
+///
+/// The ONE reading of that rule, taken both inside [`parameter_mismatch`] and by the Automation
+/// plane, which states this omission ahead of the other faults of a start's user inputs
+/// ([`super::automation::parameter_rejection`]).
+pub fn missing_required_parameter<'a>(
+    document: &'a super::ParsedDocumentContent,
+    supplied: &BTreeMap<String, Vec<String>>,
+) -> Option<&'a str> {
+    document
+        .parameters
+        .iter()
+        .filter(|parameter| parameter.default_value.is_none())
+        .filter_map(|parameter| parameter.name.as_deref())
+        .find(|name| !supplied.contains_key(*name))
+}
+
 /// Whether the parameter values a call supplied are not the ones the document declares —
 /// the test the `InvalidParameters` refusal is answered on ([`INVALID_PARAMETERS`]).
 pub fn parameters_are_rejected(
@@ -1767,11 +1792,7 @@ pub fn parameter_mismatch<'a>(
             return Some(ParameterMismatch::Undeclared(name.as_str()));
         }
     }
-    let missing = declared
-        .iter()
-        .filter(|parameter| parameter.default_value.is_none())
-        .filter_map(|parameter| parameter.name.as_deref())
-        .find(|name| !supplied.contains_key(*name));
+    let missing = missing_required_parameter(document, supplied);
     if let Some(missing) = missing {
         return Some(ParameterMismatch::Missing(missing));
     }

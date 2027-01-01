@@ -4113,8 +4113,10 @@ impl ComAmazonawsSsmAmazonssmState {
 /// runbook declares, or `None` when they are.
 ///
 /// The reading is the one every document-running operation applies
-/// ([`super::commands::parameter_mismatch`]); what belongs to the Automation plane is the
-/// WORDING of three of those mismatches: an execution input the runbook declares no parameter
+/// ([`super::commands::parameter_mismatch`]); what belongs to the Automation plane is the ORDER
+/// two of those faults are stated in — a required parameter left without a value is stated
+/// ahead of an input the runbook declares no parameter of — and the WORDING of three of them:
+/// an execution input the runbook declares no parameter
 /// of, stated as the set of such inputs ([`undefined_execution_inputs_message`]), a value
 /// outside a parameter's own `allowedValues`, which states the parameter, the value that was
 /// refused and the values the runbook enumerates ([`parameter_not_allowed_message`]), and a
@@ -4129,6 +4131,24 @@ pub fn parameter_rejection(
     document: &super::ParsedDocumentContent,
     supplied: &BTreeMap<String, Vec<String>>,
 ) -> Option<String> {
+    // A required parameter the start left WITHOUT A VALUE is stated first, ahead of an input
+    // the runbook declares no parameter of: the omission is about the runbook's own
+    // declaration — the execution could not be assembled at all without that value — while an
+    // undefined input is about a name the caller added, so a start that does both is told what
+    // its execution is MISSING.
+    //
+    // RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+    // `ssm-rate-control-start-parameter-refusals` step `task#3`): a
+    // `StartAutomationExecution` whose user inputs both omit a parameter its runbook requires
+    // and name one the runbook declares none of is refused
+    // `InvalidAutomationExecutionParametersException` naming the omitted parameter
+    // (`super::commands::parameter_mismatch_message`), not the input it added.
+    if let Some(missing) = super::commands::missing_required_parameter(document, supplied) {
+        return Some(super::commands::parameter_mismatch_message(
+            document_name,
+            &super::commands::ParameterMismatch::Missing(missing),
+        ));
+    }
     // Every input the runbook does not declare is stated TOGETHER, in the one sentence this
     // plane words for them ([`undefined_execution_inputs_message`]), because that sentence
     // names a SET: a start naming two such inputs is one refusal listing both.
@@ -4482,6 +4502,26 @@ pub fn names_its_target_values(target: &Target) -> bool {
 pub const TARGETS_AND_TARGET_MAPS_MESSAGE: &str =
     "Targets and TargetMaps cannot both be provided.";
 
+/// How an automation start words the refusal of a start that names `Targets` without the
+/// runbook parameter their values are bound to.
+///
+/// A FIXED sentence with no variable parts, reproduced character for character — the trailing
+/// space included. It names the FEATURE the pair serves ("rate control") rather than the member
+/// beside the missing one: `TargetParameterName` is "the name of the parameter used as the
+/// target resource for the rate-controlled execution", so what a start naming targets without it
+/// asked for is a rate-controlled execution the service cannot bind a target to.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-rate-control-start-parameter-refusals` step `task#2`): a `StartAutomationExecution`
+/// carrying targets and no target parameter is refused
+/// `InvalidAutomationExecutionParametersException` with exactly this sentence.
+///
+/// Stated here, where both operations that take automation execution inputs
+/// (`StartAutomationExecution`, `StartExecutionPreview`) read it, so neither can word one
+/// refusal its own way.
+pub const TARGET_PARAMETER_NAME_REQUIRED_MESSAGE: &str =
+    "TargetParameterName must be specified for rate control. ";
+
 /// How an automation start words the refusal of a target VALUE that could not be a value of
 /// the key the target names: the key the request carried, which is the only variable part.
 ///
@@ -4696,7 +4736,7 @@ pub fn target_member_rejection(
             ))
         }
         (None, false) => {
-            return Some("TargetParameterName must be specified with Targets".to_string())
+            return Some(TARGET_PARAMETER_NAME_REQUIRED_MESSAGE.to_string());
         }
         _ => {}
     }

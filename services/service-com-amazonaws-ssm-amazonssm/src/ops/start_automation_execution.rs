@@ -247,7 +247,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         // WHO this start speaks for, resolved BEFORE this service's store is locked: the
-        // identity stores are never reached while this one's guard is held.
+        // identity stores are never reached while this one's guard is held. A start another
+        // service made as a role of this account — a maintenance window's own task dispatch,
+        // an EventBridge rule's automation target — speaks for the SESSION of that role, which
+        // is what such a run is attributed to.
         let executed_by = crate::state::identity_authorization::caller_arn(&*self.engine, ctx);
         // And what the CloudWatch alarms this start's own `AlarmConfiguration` names read as,
         // polled BEFORE this service's store is locked for the same reason: the alarm's state

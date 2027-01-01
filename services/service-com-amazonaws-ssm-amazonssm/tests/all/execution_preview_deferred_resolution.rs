@@ -322,7 +322,7 @@ async fn a_request_that_cannot_hold_together_is_still_refused() {
         (
             "targets with no parameter to bind them to",
             json!({"Automation": {"Targets": [target.clone()]}}),
-            "TargetParameterName must be specified with Targets",
+            "TargetParameterName must be specified for rate control. ",
         ),
         (
             "a target parameter with no targets",

@@ -526,15 +526,11 @@ pub fn invalid_cron_schedule_message(expression: &str) -> String {
 /// `ssm-create-association-schedule-below-half-hour-and-unsupported-forms` step `task#3`): a
 /// create naming a cron expression whose day-of-week field states a RANGE of days is refused
 /// 400 `InvalidSchedule` with this sentence — fixed text around the expression the request
-/// submitted, verbatim, followed by the patterns State Manager does apply an association on.
+/// submitted, verbatim, followed by the patterns State Manager does apply an association on and
+/// by one example expression of each of them.
 ///
-/// The recording discloses that sentence only as far as its first clauses, which are
-/// reproduced here character for character. Its LAST form is the one the Amazon Web Services
-/// Systems Manager User Guide's cron-and-rate reference names third for State Manager — a
-/// specific date, which is the `at(...)` form this service reads — so the sentence is completed
-/// from that documented list rather than from a wording nobody published: what this service
-/// answers is the documented statement of the rule, and the undisclosed remainder of the
-/// recorded sentence, if any, is not reproduced here.
+/// Only the expression comes from the request; every other character, the five examples
+/// included, is fixed text of the sentence and is reproduced here character for character.
 ///
 /// A different claim from [`invalid_cron_schedule_message`], which is what a body the cron
 /// PARSE would not read is refused with: this expression is a cron expression the service reads
@@ -543,7 +539,9 @@ pub fn cron_not_accepted_message(expression: &str) -> String {
     format!(
         "Schedule expression {expression} is currently not accepted. Supported expressions are \
          every half, 1, 2, 4, 8 or 12 hour(s), every specified day and time of the week, or a \
-         specific date."
+         specific day in a specific week of the month Supported examples are: \
+         cron(0 0/30 * 1/1 * ? *), cron(0 0 0/4 1/1 * ? *), cron(0 0 10 ? * SUN *), \
+         cron(0 0 10 ? * * *), cron(0 0 ? * TUE#2 *)"
     )
 }
 
@@ -551,7 +549,8 @@ pub fn cron_not_accepted_message(expression: &str) -> String {
 /// it is applied on.
 ///
 /// The patterns State Manager applies an association on are an interval of hours, one specified
-/// day and time of the week, or a specific date ([`cron_not_accepted_message`], which is the
+/// day and time of the week, or a specific day in a specific week of the month
+/// ([`cron_not_accepted_message`], which is the
 /// service's own statement of them): a day-of-week field naming a range (`MON-FRI`) or a step over
 /// the week states an INTERVAL of days rather than the days themselves, so it is none of
 /// those patterns. A field that NAMES its days, however many of them it lists (`SUN,MON,TUE`,

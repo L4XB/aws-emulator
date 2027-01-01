@@ -509,6 +509,22 @@ const PARAMETER_STRING_FILTER_KEY_PATTERN: &str =
 /// [`PUBLISHED_AS_DECLARED`].
 const MAX_CONCURRENCY_PATTERN: &str = "^([1-9][0-9]*|[1-9][0-9]%|[1-9]%|100%)$";
 
+/// `com.amazonaws.ssm#MaxErrors`'s expression as the model declares it
+/// (`smithy_query(query="shape",shape="MaxErrors")`: `length 1..7` with this pattern), which
+/// this service publishes as declared — the whole-value pair included, so the grammar a clause
+/// hands a caller admits exactly the values the service accepts and no value the service
+/// refuses.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-rate-control-start-parameter-refusals` step `task#4`): a `StartAutomationExecution`
+/// whose `MaxErrors` is outside the expression is refused with it quoted, the anchors included.
+///
+/// One text, which every error-bound member of this service targets — the rate control of a
+/// command, of an automation, of a maintenance-window task and of an association alike — so
+/// publishing it belongs to the expression, as it does for the concurrency bound beside it
+/// ([`MAX_CONCURRENCY_PATTERN`]) and for every other entry of [`PUBLISHED_AS_DECLARED`].
+const MAX_ERRORS_PATTERN: &str = "^([1-9][0-9]*|[0]|[1-9][0-9]%|[0-9]%|100%)$";
+
 /// `com.amazonaws.ssm#AssociationVersion`'s expression as the model declares it
 /// (`smithy_query(query="shape",shape="AssociationVersion")`), which this service publishes
 /// as the bare alternation the model's own GROUP encloses — without the whole-value pair AND
@@ -561,6 +577,7 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     RESOURCE_DATA_SYNC_KMS_KEY_ARN_PATTERN,
     PARAMETER_KEY_ID_PATTERN,
     MAX_CONCURRENCY_PATTERN,
+    MAX_ERRORS_PATTERN,
     BASELINE_ID_PATTERN,
     DOCUMENT_DISPLAY_NAME_PATTERN,
     AT_TIME_PATTERN,
@@ -2956,6 +2973,11 @@ mod tests {
                 "a rate control, published as the model declares it",
                 MAX_CONCURRENCY_PATTERN,
                 MAX_CONCURRENCY_PATTERN,
+            ),
+            (
+                "the error bound beside it, published as the model declares it",
+                MAX_ERRORS_PATTERN,
+                MAX_ERRORS_PATTERN,
             ),
             (
                 "an association version, published as the bare alternation its group holds",

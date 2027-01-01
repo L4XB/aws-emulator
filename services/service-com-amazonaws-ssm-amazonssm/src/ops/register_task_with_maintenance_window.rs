@@ -38,9 +38,10 @@
 //! documented default is how a task that chose nothing behaves at the cutoff, so a register
 //! that stated none stores none and a read reports nothing for it.
 //!
-//! The id is the SERVICE's to choose — no input member carries one — and a retry carrying the
-//! same `ClientToken` reports the task that register already minted rather than minting a
-//! second one.
+//! The id is the SERVICE's to choose — no input member carries one — and the `ClientToken` the
+//! register was admitted under is SPENT by the registration it minted: a later register carrying
+//! that token is refused `IdempotentParameterMismatch` whatever it states, so one token never
+//! registers twice ([`crate::state::idempotency`]).
 //!
 //! `FeatureNotAvailableException` reports "you attempted to register a LAMBDA or
 //! STEP_FUNCTIONS task in a region where the corresponding service isn't available": every
@@ -319,39 +320,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let runs_as_the_service_linked_role = input.service_role_arn.is_none();
         let client_token =
             crate::state::non_empty(input.client_token.as_deref()).map(str::to_string);
-        // The token is ADMITTED before anything about the request is read: a retry of one
-        // register reports the task that register already minted, the same token carrying
-        // different members is another call rather than a retry, and a token this Region has
-        // not seen is remembered here — with no id yet, because this call has minted nothing
-        // ([`crate::state::idempotency`]). The ledger is the SERVICE's memory of the call, so a
-        // reuse is judged against it however that call ended and even once the task it minted
-        // is deregistered.
+        // The token is ADMITTED before anything about the request is read: a token this Region
+        // has already REGISTERED a task under registers no second one, the same token carrying
+        // different members than the call it was admitted under is another call rather than a
+        // retry, and a token this Region has not seen is remembered here — with no id yet,
+        // because this call has minted nothing ([`crate::state::idempotency`]). The ledger is
+        // the SERVICE's memory of the call, so a reuse is judged against it however that call
+        // ended and even once the task it minted is deregistered.
         if let Some(token) = client_token.as_deref() {
             let mut store = state.lock();
             let admitted = store
                 .idempotent_call(&region, Self::NAME, token)
                 .map(|held| (held.fingerprint.clone(), held.resource_id.clone()));
             match admitted {
-                Some((held, _)) if held != fingerprint => {
-                    // The modelled shape's `Message` is optional and this service states this
-                    // refusal through its error code alone, the way its sibling register does.
-                    return Err(
-                        RegisterTaskWithMaintenanceWindowErrorModeled::IdempotentParameterMismatch(
-                            IdempotentParameterMismatch { message: None },
-                        )
-                        .into(),
-                    );
+                // The call this token ran REGISTERED a task, which spends the token: the
+                // registration it is bound to has happened, so a second register carrying it is
+                // not a retry this service serves — it is refused, whatever it states and even
+                // when it restates that very registration. RECORDED BEHAVIOUR (corpus
+                // `simparity-wire-aws-v1`, fixture
+                // `maintenance-window-task-client-token-reuse-with-changed-priority` step
+                // `task#5`): a register whose every stated member repeats the register that
+                // token already minted a task under is refused 400
+                // `IdempotentParameterMismatch` rather than answering with that task's id. A
+                // token whose call minted NOTHING is spent by no registration, so it is refused
+                // only where this register asks for something other than the call it was
+                // admitted under did — "the parameters don't match the original call to the API
+                // with the same idempotency token" — and otherwise this call runs the register
+                // that one did not complete. The modelled shape's `Message` is optional and this
+                // service states either refusal through its error code alone, the way its
+                // sibling register does.
+                Some((held, minted)) => {
+                    if minted.is_some() || held != fingerprint {
+                        return Err(
+                            RegisterTaskWithMaintenanceWindowErrorModeled::IdempotentParameterMismatch(
+                                IdempotentParameterMismatch { message: None },
+                            )
+                            .into(),
+                        );
+                    }
                 }
-                // The call this token ran minted a task, so this one is a retry of it and
-                // reports that task rather than minting a second.
-                Some((_, Some(window_task_id))) => {
-                    return Ok(RegisterTaskWithMaintenanceWindowOutput {
-                        window_task_id: Some(window_task_id),
-                    })
-                }
-                // It asked for the same thing and minted nothing, so there is nothing to
-                // report back: this call runs the register the first one did not complete.
-                Some((_, None)) => {}
                 None => store.remember_idempotent_call(
                     &region,
                     Self::NAME,
@@ -506,7 +513,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let window_task_id = record.window_task_id.clone();
         store.insert_maintenance_window_task(record);
         // The id this register minted, recorded against the token this call was admitted
-        // under, so a later call carrying it is answered as a retry of THIS register.
+        // under: that is what SPENDS the token, so a later register carrying it registers
+        // nothing and is refused.
         if let Some(token) = client_token.as_deref() {
             store.remember_idempotent_call(
                 &region,

@@ -815,7 +815,8 @@ async fn a_start_whose_inputs_resolve_nothing_is_refused_and_persists_nothing() 
             json!({"DocumentName": "Resolving", "ExecutionInputs": {"Automation": {
                 "Targets": [{"Key": "InstanceIds", "Values": [EC2_ONE]}],
             }}}),
-            "TargetParameterName must be specified with Targets".to_string(),
+            service_com_amazonaws_ssm_amazonssm::state::automation::TARGET_PARAMETER_NAME_REQUIRED_MESSAGE
+                .to_string(),
         ),
         (
             "a target key an automation does not resolve by",

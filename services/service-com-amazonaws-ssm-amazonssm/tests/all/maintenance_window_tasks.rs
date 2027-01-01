@@ -25,9 +25,10 @@
 //! 3. **A task belongs to ONE window of ONE Region.** A register naming a window this
 //!    endpoint holds none of is refused `DoesNotExistException` and writes nothing, a task of
 //!    one window is no task of another, and deleting the window takes its tasks.
-//! 4. **A retry is not a second task.** One `ClientToken` reports the task the first register
-//!    minted; the same token carrying different members is refused
-//!    `IdempotentParameterMismatch`.
+//! 4. **A token registers ONE task.** The `ClientToken` a register was admitted under is spent
+//!    by the registration it minted: a later register carrying it is refused
+//!    `IdempotentParameterMismatch`, whatever it states and even when it restates that very
+//!    registration.
 //! 5. **A target a task still names is not removed.** `DeregisterTargetFromMaintenanceWindow`
 //!    refuses `TargetInUseException` naming the task that references the target, unless the
 //!    request explicitly states `Safe=false`.
@@ -766,11 +767,19 @@ async fn a_task_belongs_to_one_window_of_one_region() {
     );
 }
 
-/// RULE 4: "user-provided idempotency token" — a retry of one register reports the task that
-/// register already minted, and the same token carrying different members is another call
-/// rather than a retry.
+/// RULE 4: "user-provided idempotency token" — the token a register was admitted under is SPENT
+/// by the registration it minted: a later register carrying it is refused
+/// `IdempotentParameterMismatch` whatever it states, and mints nothing.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `maintenance-window-task-client-token-reuse-with-changed-priority` step `task#5`): a second
+/// register restating every member of the register that token already registered a task under is
+/// refused 400 `IdempotentParameterMismatch` rather than answered with that task's id.
+///
+/// The rows differ along what the second register states: the same members again, and each of
+/// several members stated otherwise.
 #[tokio::test]
-async fn an_idempotency_token_makes_a_retried_register_the_same_task() {
+async fn an_idempotency_token_registers_one_task_and_refuses_every_reuse() {
     let router = router();
     let case = "the idempotency case";
     let window_id = window(&router, case, REGION, "token-task-window").await;
@@ -784,45 +793,46 @@ async fn an_idempotency_token_makes_a_retried_register_the_same_task() {
         "Targets": [{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }],
     });
     let first = register_ok(&router, case, REGION, &body).await;
-    let retried = register_ok(&router, case, REGION, &body).await;
-    assert_eq!(
-        retried, first,
-        "case {case:?}: expected the retry to report the task the first register minted"
-    );
 
-    // (case, the member the second call changes, its value)
-    let mismatches: Vec<(&str, &str, Value)> = vec![
-        ("another task ARN", "TaskArn", json!("AWS-RunPatchBaseline")),
-        ("another priority", "Priority", json!(5)),
+    // (case, the member the second call changes, its value — none at all for the retry)
+    let reuses: Vec<(&str, Option<(&str, Value)>)> = vec![
+        ("the same members again", None),
+        (
+            "another task ARN",
+            Some(("TaskArn", json!("AWS-RunPatchBaseline"))),
+        ),
+        ("another priority", Some(("Priority", json!(5)))),
         (
             "another cutoff behaviour",
-            "CutoffBehavior",
-            json!("CANCEL_TASK"),
+            Some(("CutoffBehavior", json!("CANCEL_TASK"))),
         ),
         (
             "other targets",
-            "Targets",
-            json!([{ "Key": "InstanceIds", "Values": ["i-00000000000000001"] }]),
+            Some((
+                "Targets",
+                json!([{ "Key": "InstanceIds", "Values": ["i-00000000000000001"] }]),
+            )),
         ),
         (
             "task parameters the first call did not carry",
-            "TaskParameters",
-            json!({ "Operation": { "Values": ["Scan"] } }),
+            Some(("TaskParameters", json!({ "Operation": { "Values": ["Scan"] } }))),
         ),
     ];
-    for (why, member, value) in mismatches {
+    for (why, changed) in reuses {
         let mut different = body.clone();
-        different[member] = value;
+        if let Some((member, value)) = changed {
+            different[member] = value;
+        }
         let (status, response) = register(&router, REGION, &different).await;
         assert_eq!(
             (status, error_code(&response).as_str()),
             (400, "IdempotentParameterMismatch"),
-            "case {why:?}: expected one token carrying different members to be refused, got \
-             {status} {response}"
+            "case {why:?}: expected the reuse of a spent token to be refused, got {status} \
+             {response}"
         );
     }
 
-    // None of the refused retries minted anything: the one task is still readable and still
+    // None of the refused reuses minted anything: the one task is still readable and still
     // carries what the first register stated.
     let reported = get_ok(&router, case, REGION, &window_id, &first).await;
     assert_eq!(
@@ -830,28 +840,38 @@ async fn an_idempotency_token_makes_a_retried_register_the_same_task() {
         Some("AWS-RunShellScript"),
         "case {case:?}: expected the task the first register minted, got {reported}"
     );
+    let (status, listed) = call_in_region(
+        &router,
+        REGION,
+        "DescribeMaintenanceWindowTasks",
+        &json!({ "WindowId": window_id }),
+    )
+    .await;
+    let held = listed["Tasks"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        (status, held.len()),
+        (200, 1),
+        "case {case:?}: expected the refused reuses to have minted no second task, got {status} \
+         {listed}"
+    );
 }
 
 /// RULE: an idempotency token is the SERVICE's memory of the CALL it was admitted under, not a
-/// property of the task that call minted — so a register that reuses a token is judged against
-/// the register that token already ran even once the task it minted has been deregistered, and
-/// what it is judged on is the members the REQUEST stated rather than the values the service
-/// supplied for the ones it left out.
+/// property of the task that call minted — so a register that reuses a token is refused even
+/// once the task that token registered has been deregistered, and whatever the second register
+/// states.
 ///
-/// The rows differ along what the second register changes and what became of the first task:
-/// a member stated differently, a member stated where the first register stated none, and the
-/// same members again — each read once with the task still registered and once after it was
-/// deregistered.
+/// The rows differ along what the second register states: a member stated differently, a member
+/// stated where the first register stated none, and the same members again — each read once with
+/// the task still registered and once after it was deregistered.
 #[tokio::test]
 async fn an_idempotency_token_outlives_the_task_it_minted() {
-    // (case, the members the first register states, the members the second one does, whether
-    // the second is another call)
-    let rows: Vec<(&str, Value, Value, bool)> = vec![
+    // (case, the members the first register states, the members the second one does)
+    let rows: Vec<(&str, Value, Value)> = vec![
         (
             "a priority stated differently",
             json!({"Priority": 1}),
             json!({"Priority": 5}),
-            true,
         ),
         (
             "a priority stated where the first register stated none",
@@ -859,22 +879,19 @@ async fn an_idempotency_token_outlives_the_task_it_minted() {
             // The service supplies the modelled default for a register that states no
             // priority, so this is the same TASK and a different CALL.
             json!({"Priority": 0}),
-            true,
         ),
         (
             "a description stated where the first register stated none",
             json!({}),
             json!({"Description": "the second call"}),
-            true,
         ),
         (
             "the same members again",
             json!({"Priority": 1}),
             json!({"Priority": 1}),
-            false,
         ),
     ];
-    for (case, first_members, second_members, another_call) in rows {
+    for (case, first_members, second_members) in rows {
         for deregistered in [false, true] {
             let router = router();
             let window_id = window(&router, case, REGION, "token-outlives-window").await;
@@ -912,21 +929,12 @@ async fn an_idempotency_token_outlives_the_task_it_minted() {
             }
 
             let (status, response) = register(&router, REGION, &with(&second_members)).await;
-            if another_call {
-                assert_eq!(
-                    (status, error_code(&response).as_str()),
-                    (400, "IdempotentParameterMismatch"),
-                    "case {case:?} (deregistered={deregistered}): expected the reuse refused, \
-                     got {status} {response}"
-                );
-            } else {
-                assert_eq!(
-                    (status, response["WindowTaskId"].as_str()),
-                    (200, Some(first.as_str())),
-                    "case {case:?} (deregistered={deregistered}): expected the retry to report \
-                     the task the first register minted, got {status} {response}"
-                );
-            }
+            assert_eq!(
+                (status, error_code(&response).as_str()),
+                (400, "IdempotentParameterMismatch"),
+                "case {case:?} (deregistered={deregistered}): expected the reuse refused, got \
+                 {status} {response}"
+            );
         }
     }
 }

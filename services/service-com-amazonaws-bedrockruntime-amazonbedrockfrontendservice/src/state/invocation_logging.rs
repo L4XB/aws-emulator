@@ -200,13 +200,8 @@ pub struct ObjectDestination {
 pub struct LogGroupDestination {
     /// `cloudWatchConfig.logGroupName` — the group the log events are put in.
     pub log_group: String,
-    /// `cloudWatchConfig.roleArn` — the role Amazon Bedrock writes the events
-    /// under, as the admitted configuration named it. Whether that role may be
-    /// passed, and whether the pair it describes resolves at all, is settled by
-    /// the control plane before the destination is installed, so the delivery
-    /// carries the value rather than deciding on it a second time: nothing in
-    /// this crate reads it, and a reader must not take it for a permission this
-    /// plane enforces.
+    /// The control plane binds the destination. The runtime checks the held
+    /// role's current trust and stream permissions at each delivery.
     pub role_arn: String,
 }
 
@@ -671,15 +666,63 @@ async fn deliver_log_event(
     invocation: &LoggedInvocation,
     record: &::serde_json::Value,
 ) {
-    let message = record.to_string();
-    let written = ::service_common::cloudwatch_logs::delivered_into_held_group(
+    use ::service_common::iam_role::{
+        held_role_assume_is_unauthorized, role_states_permissions, role_withholds_action,
+    };
+
+    let region = &invocation.region;
+    let role = &destination.role_arn;
+    let account = ::engine::emulator_account_id();
+    let partition = role.split(':').nth(1).unwrap_or("aws");
+    // The local service models an account-scoped invocation logging source.
+    // This synthetic resource path is only for the emulator's assume context.
+    let source = format!("arn:{partition}:bedrock:{region}:{account}:model-invocation-logging");
+    let context = [
+        ("aws:SourceAccount".to_string(), account.to_string()),
+        ("aws:SourceArn".to_string(), source),
+    ];
+    if held_role_assume_is_unauthorized(
         ctx,
-        &invocation.region,
-        &destination.log_group,
-        LOG_STREAM_NAME,
-        ::std::slice::from_ref(&message),
+        region,
+        role,
+        "bedrock.amazonaws.com",
+        &context,
     )
-    .await;
+    .await
+    {
+        return;
+    }
+    let stream = format!(
+        "arn:{partition}:logs:{region}:{account}:log-group:{}:log-stream:{LOG_STREAM_NAME}",
+        destination.log_group
+    );
+    // Keep the existing out-of-band behavior when IAM has no local policies.
+    let local = role_states_permissions(ctx, region, role).await;
+    if local && role_withholds_action(ctx, region, role, "logs:PutLogEvents", &stream).await {
+        return;
+    }
+    let message = record.to_string();
+    let written = if local
+        && role_withholds_action(ctx, region, role, "logs:CreateLogStream", &stream).await
+    {
+        ::service_common::cloudwatch_logs::delivered_into_held_stream(
+            ctx,
+            region,
+            &destination.log_group,
+            LOG_STREAM_NAME,
+            &message,
+        )
+        .await
+    } else {
+        ::service_common::cloudwatch_logs::delivered_into_held_group(
+            ctx,
+            region,
+            &destination.log_group,
+            LOG_STREAM_NAME,
+            ::std::slice::from_ref(&message),
+        )
+        .await
+    };
     if !written {
         ::tracing::warn!(
             log_group = ?destination.log_group,

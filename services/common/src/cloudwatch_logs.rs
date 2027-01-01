@@ -986,6 +986,30 @@ async fn write_events(
             return false;
         }
     }
+    append_events(&client, log_group, log_stream, events).await
+}
+
+/// Deliver only to a stream the group already holds. A role with PutLogEvents
+/// can still append after CreateLogStream has been withdrawn. Let the Logs
+/// service resolve the stream at write time, avoiding a separate existence check.
+pub async fn delivered_into_held_stream(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    log_group: &str,
+    log_stream: &str,
+    record: &str,
+) -> bool {
+    let client = logs_client(ctx.callback(), region);
+    let at = epoch_millis(::std::time::SystemTime::now());
+    append_events(&client, log_group, log_stream, &[(at, record)]).await
+}
+
+async fn append_events(
+    client: &::aws_sdk_cloudwatchlogs::Client,
+    log_group: &str,
+    log_stream: &str,
+    events: &[(i64, &str)],
+) -> bool {
     // Oldest first, keeping the order the deliverer handed records of one instant over in:
     // a batch out of chronological order is refused whole.
     let mut ordered: Vec<(i64, &str)> = events.to_vec();

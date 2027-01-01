@@ -158,7 +158,7 @@ use crate::ops::types::{
     ArtifactSummary, Assets, BatchCreateSecurityRequirementResult,
     BatchGetSecurityRequirementResult, CodeReviewSettings, DnsVerification, HttpVerification,
     IdCConfiguration, PrivateConnectionSummary, SecurityRequirementPackSummary,
-    SecurityRequirementSummary, TargetDomain, VerificationDetails,
+    SecurityRequirementSummary, TargetDomain, TargetDomainSummary, VerificationDetails,
 };
 
 /// The region every value this service derives from the request's region carries when
@@ -176,12 +176,40 @@ pub const DEFAULT_MAX_RESULTS: i32 = 100;
 
 /// The most summary entries one listing page can hold, whatever the caller asks for.
 ///
-/// CHOSEN, not cited, for the same reason as [`DEFAULT_MAX_RESULTS`]: `MaxResults`
-/// carries no `@range`, so nothing is refused at the boundary and a caller could
-/// otherwise ask for the whole store in one response. A larger request is clamped to
-/// this ceiling and the page simply carries a `nextToken`, so no record becomes
-/// unreachable — only the work and the response size one call can demand are bounded.
+/// RECORDED, not modelled: `MaxResults` carries no `@range` in the model, so nothing is
+/// refused at the boundary, but the recorded refusal of a target domain listing asked for
+/// one entry past this number states the service's own page-size limit, and it is this
+/// number ([`page_size_limit_exceeded`] is that sentence). The listings whose page size
+/// this emulator has no recording for CLAMP a larger request to the same ceiling and carry
+/// a `nextToken`, so no record becomes unreachable; the target domain listing refuses it
+/// (see `crate::ops::list_target_domains`), as the recording shows.
 pub const MAX_PAGE_SIZE: i32 = 100;
+
+/// The sentence this service states when a listing is asked for more entries in one page
+/// than it serves, naming the limit ([`MAX_PAGE_SIZE`]) the request went past.
+///
+/// RECORDED, not modelled: the model declares no bound on `MaxResults` and no error on the
+/// listings, and the recorded 400 for a page size one past the limit states this sentence —
+/// the service's own prose, naming the limit rather than the member, with the limit as its
+/// only variable part.
+pub fn page_size_limit_exceeded() -> String {
+    format!("Limit cannot exceed {MAX_PAGE_SIZE}")
+}
+
+/// The sentence this service states when a listing is asked for a page that cannot hold an
+/// entry at all, naming the smallest page size it serves.
+///
+/// CHOSEN, not recorded: the corpus carries no listing asked for a page size below one, so
+/// this sentence is this emulator's, worded like the recorded limit sentence above because
+/// it refuses the same member for the same reason — the page size asked for is outside the
+/// range a page can have.
+pub fn page_size_below_minimum() -> String {
+    format!("Limit cannot be less than {MIN_PAGE_SIZE}")
+}
+
+/// The fewest summary entries one listing page may be asked for: a page that holds nothing
+/// yet carried a cursor would be a client loop that never terminates.
+pub const MIN_PAGE_SIZE: i32 = 1;
 
 /// The most applications this emulator stores for the account before
 /// `CreateApplication` answers the service's `ServiceQuotaExceededException`.
@@ -730,6 +758,11 @@ const THREAT_MODEL_PAGE_TOKEN_PREFIX: &str = "tm-v1:";
 /// page resumes at, within the threat model of the agent space the request names, so it is
 /// its own key space and carries its own prefix.
 const THREAT_MODEL_JOB_PAGE_TOKEN_PREFIX: &str = "tj-v1:";
+
+/// The same, for `ListTargetDomains`: its cursor names the `targetDomainId` the next page
+/// resumes at, a key space of its own, so it carries its own prefix and a cursor another
+/// listing minted is refused rather than resumed in it.
+const TARGET_DOMAIN_PAGE_TOKEN_PREFIX: &str = "targetdomain-v1:";
 
 /// The same, for `ListThreats`: its cursor names the `threatId` the next page resumes at,
 /// within the threat model job of the agent space the request names, so it is its own key
@@ -1783,6 +1816,19 @@ impl TargetDomainRecord {
         self.verification_status = TARGET_DOMAIN_STATUS_UNREACHABLE.to_string();
         self.verification_status_reason = Some(reason);
         self.updated_at = due;
+    }
+
+    /// This target domain projected onto the [`TargetDomainSummary`] shape a listing
+    /// reports: the three members the shape declares
+    /// (`smithy_query(query="shape",shape="TargetDomainSummary")` — `targetDomainId` and
+    /// `domainName`, both `@required`, plus `verificationStatus`), read off this stored
+    /// record, so a summary and the full read of the same record cannot disagree.
+    pub fn summary(&self) -> TargetDomainSummary {
+        TargetDomainSummary {
+            target_domain_id: self.target_domain_id.clone(),
+            domain_name: self.domain_name.clone(),
+            verification_status: Some(self.verification_status.clone()),
+        }
     }
 
     /// This target domain projected onto the [`TargetDomain`] shape the reads return:
@@ -3421,6 +3467,19 @@ pub fn encode_agent_space_page_token(agent_space_id: &str) -> String {
 /// `ValidationException`).
 pub fn decode_agent_space_page_token(token: &str) -> Option<String> {
     decode_cursor(AGENT_SPACE_PAGE_TOKEN_PREFIX, token)
+}
+
+/// Encode the `targetDomainId` a `ListTargetDomains` page resumes at as an opaque
+/// `nextToken`, on [`encode_page_token`]'s resume-AT rule.
+pub fn encode_target_domain_page_token(target_domain_id: &str) -> String {
+    encode_cursor(TARGET_DOMAIN_PAGE_TOKEN_PREFIX, target_domain_id)
+}
+
+/// The `targetDomainId` a `ListTargetDomains` `nextToken` resumes at, or `None` when the
+/// token is not one this listing minted (the caller answers that with a
+/// `ValidationException`).
+pub fn decode_target_domain_page_token(token: &str) -> Option<String> {
+    decode_cursor(TARGET_DOMAIN_PAGE_TOKEN_PREFIX, token)
 }
 
 /// Encode the point a `ListArtifacts` page resumes at as an opaque `nextToken`, on

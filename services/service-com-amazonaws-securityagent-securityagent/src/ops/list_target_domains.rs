@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTargetDomains
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTargetDomains`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTargetDomains::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Enumerates the target domains the store holds as `TargetDomainSummary` entries, in one
+//! stable order, a page at a time.
+//!
+//! The cursor names the `targetDomainId` the next page resumes AT rather than an offset, so
+//! a record deleted between two pages cannot make the next page skip or repeat a target
+//! domain, and a deleted record, being gone from the store, is simply absent from every
+//! later page. The final page carries no `nextToken`.
+//!
+//! RECORDED, not modelled, about the page REQUEST: a `nextToken` this listing never issued
+//! names no resume point, so the listing starts again at its first record and answers the
+//! page the same request without a token answers — it is not refused. A `maxResults`
+//! outside the range this listing serves IS refused, as a 400 `ValidationException`, rather
+//! than served as a page of another size.
 //!
 //! ## Shape of an operation
 //!
@@ -76,12 +81,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityagent-securitya
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `ListTargetDomainsError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityagent#ListTargetDomains")]
+// here — hence the `ListTargetDomainsError` alias below.
+//
+// `ListTargetDomains` lists no errors of its own, so the two service-wide shapes this
+// handler needs are widened in with `extra_errors`: `ValidationException` (HTTP 400, for
+// a `nextToken` or `maxResults` this service cannot act on) and `InternalServerException`
+// (HTTP 500).
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityagent#ListTargetDomains",
+    extra_errors = ["InternalServerException", "ValidationException"]
+)]
 #[derive(Debug)]
 pub enum ListTargetDomainsErrorModeled {
+    InternalServerException(InternalServerException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -97,6 +110,24 @@ impl From<ListTargetDomainsErrorModeled> for ListTargetDomainsError {
     fn from(modeled: ListTargetDomainsErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
+}
+
+/// The service's `ValidationException` (HTTP 400) refusing a `maxResults` outside the
+/// range this listing serves: the page-size sentence for the bound the value went past.
+///
+/// The sentence names the LIMIT rather than the member, so it carries no `fieldList`: it
+/// states the service's own page-size bound, not a constraint clause on a member.
+fn page_size_refusal(requested: i32) -> ListTargetDomainsError {
+    let message = if requested < crate::state::MIN_PAGE_SIZE {
+        crate::state::page_size_below_minimum()
+    } else {
+        crate::state::page_size_limit_exceeded()
+    };
+    ListTargetDomainsErrorModeled::ValidationException(ValidationException {
+        message,
+        field_list: None,
+    })
+    .into()
 }
 
 /// The `ListTargetDomains` operation.
@@ -135,18 +166,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTargetDomains` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTargetDomainsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTargetDomains"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTargetDomainsErrorModeled::InternalServerException(InternalServerException {
+                message: "the target domain store is unavailable".to_string(),
+            })
+        })?;
+
+        // Where this page starts. An absent token starts at the first target domain; a
+        // token this listing minted names the `targetDomainId` to resume at. A token it
+        // did not mint — one of another listing's, or any text at all — names no record
+        // of this listing's key space, so this listing has no page to resume: it starts
+        // again at the first target domain, which is the listing the same request without
+        // a token answers.
+        let resume_from = input
+            .next_token
+            .as_deref()
+            .and_then(crate::state::decode_target_domain_page_token);
+
+        // `MaxResults` carries no `@default` and no `@range` in the model, so an absent
+        // page size takes this service's own default, exactly as every other paginated
+        // listing of this service does. A page size OUTSIDE the range this listing serves
+        // is refused rather than served: below one it cannot bound a page at all (a
+        // zero-item page that still carried a cursor would be a client loop that never
+        // terminates), and above the ceiling it asks for more in one response than this
+        // listing answers, which the service reports as a bad request rather than
+        // quietly serving a smaller page than the caller asked for.
+        let requested = input.max_results.unwrap_or(crate::state::DEFAULT_MAX_RESULTS);
+        let page_size = match usize::try_from(requested) {
+            Ok(size)
+                if (crate::state::MIN_PAGE_SIZE as usize
+                    ..=crate::state::MAX_PAGE_SIZE as usize)
+                    .contains(&size) =>
+            {
+                size
+            }
+            _ => return Err(page_size_refusal(requested)),
+        };
+
+        // A read (`@readonly`): it walks the stored target domains and projects each as a
+        // summary. The one write it makes is to materialise an ownership check whose
+        // outcome the CLOCK has already made due — a change that was owed at this instant
+        // even if nobody had called — exactly as the batch read does, so the status this
+        // listing reports is the status every other reader of the same record reports.
+        let mut state = state.lock();
+        state.settle_target_domain_verifications(::std::time::SystemTime::now());
+
+        // Borrowed bounds, so resuming copies no id.
+        let start = match resume_from.as_deref() {
+            Some(target_domain_id) => ::std::ops::Bound::Included(target_domain_id),
+            None => ::std::ops::Bound::Unbounded,
+        };
+        let mut remaining = state
+            .target_domains
+            .range::<str, _>((start, ::std::ops::Bound::Unbounded));
+
+        let mut target_domain_summaries = Vec::new();
+        for (_, target_domain) in remaining.by_ref().take(page_size) {
+            target_domain_summaries.push(target_domain.summary());
+        }
+        // The cursor is the first target domain AFTER this page, so `nextToken` is present
+        // exactly when one remains.
+        let next_token = remaining.next().map(|(target_domain_id, _)| {
+            crate::state::encode_target_domain_page_token(target_domain_id)
+        });
+
+        Ok(ListTargetDomainsOutput {
+            // A listing answers the member as a LIST, so a page that holds nothing is an
+            // empty list rather than a missing member.
+            target_domain_summaries: Some(target_domain_summaries),
+            next_token,
+        })
     }
 }

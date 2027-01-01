@@ -155,7 +155,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the lock RELEASED, because it awaits — and nothing about the canary is written
         // before it, so a start that never finishes leaves the record exactly as it was.
         //
-        // That work stays inside this process. It is two calls into this same emulator's own
+        // An explicitly installed embedded runtime owns script execution and report delivery.
+        // Otherwise work stays inside this process, using two calls into this same emulator's own
         // IAM and Amazon S3, made the way the framework documents a handler reaching another
         // emulated service ([`smithy_server_runtime::OperationContext::callback`]): the AWS
         // SDK driven over the emulator's in-process transport, which opens no socket,
@@ -163,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no caller credential is used or forwarded, and no part of a request is a network
         // destination — the client's endpoint is built from the Region alone, as addressing
         // for that transport (`crate::state::canary_run`).
-        let work = {
+        let (work, external) = {
             let mut guard = state.lock();
             guard.settle(now);
             // What the clock's own settling just finished is published before this call
@@ -178,20 +179,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if canary.state == CanaryState::Running || canary.state.operation_in_progress() {
                 return Err(state_conflict(canary.state));
             }
-            RunWork {
+            let external = guard
+                .external_runtime
+                .filter(|rt| rt.version == canary.runtime_version)
+                .map(|rt| {
+                    let job = crate::state::scheduled_runtime::Invocation::from_record(
+                        canary,
+                        run_id.clone(),
+                    );
+                    (rt, job)
+                });
+            let work = RunWork {
                 canary_name: canary.name.clone(),
                 run_id: run_id.clone(),
                 execution_role_arn: canary.execution_role_arn.clone(),
                 artifact_s3_location: canary.artifact_s3_location.clone(),
                 region: canary.region.clone(),
-            }
+            };
+            (work, external)
         };
 
         // What the run actually did: its artifacts written at the canary's artifact
         // location, under the permissions the canary's execution role carries. The verdict
         // is that work's outcome and is recorded with the run below — the clock owes it to
         // the run, so a caller reading immediately still sees the run open.
-        let outcome = crate::state::canary_run::perform(ctx, &work).await;
+        let outcome = match external {
+            Some((runtime, job)) => runtime.perform(&job),
+            None => crate::state::canary_run::perform(ctx, &work).await,
+        };
 
         let settled = SystemTime::now();
         let mut guard = state.lock();

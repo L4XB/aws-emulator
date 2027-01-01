@@ -709,16 +709,10 @@ async fn a_refused_call_fails_the_task_with_the_services_own_error() {
 /// whose token is then waited for (`callback_service_integration.rs`).
 #[tokio::test]
 async fn a_resource_no_call_is_made_for_fails_rather_than_being_faked() {
-    let cases: [(&str, &str); 2] = [
-        (
-            "a service AWS publishes no optimized integration for",
-            "arn:aws:states:::fis:startExperiment",
-        ),
-        (
-            "the run-a-job pattern over an integration whose job cannot be reported",
-            "arn:aws:states:::dynamodb:putItem.sync",
-        ),
-    ];
+    let cases: [(&str, &str); 1] = [(
+        "a service AWS publishes no optimized integration for",
+        "arn:aws:states:::fis:startExperiment",
+    )];
 
     let chain = Chain::new();
     for (index, (case, resource)) in cases.iter().enumerate() {

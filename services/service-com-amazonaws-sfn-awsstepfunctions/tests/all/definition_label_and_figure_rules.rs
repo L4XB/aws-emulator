@@ -348,13 +348,16 @@ async fn a_definition_breaking_a_label_or_figure_rule_is_refused_and_creates_not
 }
 
 /// The sentence it states for a figure the definition wrote as something other than a
-/// number names the FIELD, and then the type the language declares for it. Only the part
-/// taken from the definition is asserted below: no recording of this diagnostic is
-/// available to read the type phrase off, so what the rows pin is the rule (the refusal,
-/// the code, the place and the field the detail names) and not a sentence this service
-/// reasoned out.
-fn names_the_field(field: &str) -> String {
-    format!("The value for the field '{field}' must be ")
+/// number: that a value of the type the schema declares for the member was expected.
+///
+/// RECORDED text, stated here as the service words it: a whole number earns `Expected value
+/// of type Integer`, and the rate a retrier grows its interval by, which the language
+/// documents as "greater than or equal to 1.0", earns `Expected numeric value`.
+fn names_the_type(field: &str) -> String {
+    match field {
+        "BackoffRate" => "Expected numeric value".to_string(),
+        _ => "Expected value of type Integer".to_string(),
+    }
 }
 
 /// A retrier figure the definition wrote as something other than a number is refused where
@@ -415,14 +418,13 @@ async fn a_retrier_figure_that_is_not_a_number_is_refused_at_the_figure() {
             "case {case:?}: expected 400 InvalidDefinition, got {status} {answered} with \
              {message:?}"
         );
-        let opens = format!(
-            "{INVALID_STATE_MACHINE_DEFINITION}: '{SCHEMA_VALIDATION_FAILED}: {}",
-            names_the_field(field)
+        let stated = format!(
+            "{INVALID_STATE_MACHINE_DEFINITION}: '{SCHEMA_VALIDATION_FAILED}: {} at {location}'",
+            names_the_type(field)
         );
-        assert!(
-            message.starts_with(&opens) && message.ends_with(&format!(" at {location}'")),
-            "case {case:?}: expected a refusal opening {opens:?} and placed at {location:?}, got \
-             {message:?}"
+        assert_eq!(
+            message, stated,
+            "case {case:?}: expected the refusal {stated:?}, got {message:?}"
         );
         // And the refused create left nothing behind.
         let (status, code_read) = emulator
@@ -452,13 +454,13 @@ async fn a_retrier_figure_that_is_not_a_number_is_refused_at_the_figure() {
             VALIDATION_RESULT_FAIL,
             "case {case:?}: expected a failing validation, got {validated:?}"
         );
-        let reported: Vec<(String, String, bool)> = diagnostics(&validated)
+        let reported: Vec<(String, String, String)> = diagnostics(&validated)
             .iter()
             .map(|diagnostic| {
                 (
                     string(diagnostic, "code"),
                     string(diagnostic, "location"),
-                    string(diagnostic, "message").starts_with(&names_the_field(field)),
+                    string(diagnostic, "message"),
                 )
             })
             .collect();
@@ -467,10 +469,10 @@ async fn a_retrier_figure_that_is_not_a_number_is_refused_at_the_figure() {
             vec![(
                 SCHEMA_VALIDATION_FAILED.to_string(),
                 (*location).to_string(),
-                true
+                names_the_type(field)
             )],
-            "case {case:?}: expected one diagnostic naming {field:?} at the figure, got \
-             {validated:?}"
+            "case {case:?}: expected one diagnostic naming the type of {field:?} at the figure, \
+             got {validated:?}"
         );
     }
 }

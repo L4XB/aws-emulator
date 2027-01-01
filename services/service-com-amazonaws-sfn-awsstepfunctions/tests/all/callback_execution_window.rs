@@ -211,7 +211,7 @@ fn map_definition(function_arn: &str) -> Value {
                 "Type": "Map",
                 "Items": items,
                 "ItemProcessor": {
-                    "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                    "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                     "StartAt": "Work",
                     "States": {
                         "Work": {

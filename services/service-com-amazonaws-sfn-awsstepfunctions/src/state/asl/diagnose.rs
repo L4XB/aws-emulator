@@ -27,6 +27,11 @@ pub(crate) use scopes::*;
 mod expressions;
 pub(crate) use expressions::*;
 
+/// Which service integrations the RUN-A-JOB pattern is published for, which is what a
+/// `Task` state's `Resource` asking for it is judged against.
+mod published_jobs;
+use published_jobs::names_an_unpublished_job;
+
 /// What a `Map` state's `Label` — the name its Map Runs are identified by — is judged
 /// against.
 mod labels;
@@ -1579,11 +1584,12 @@ const BACKOFF_RATE_MEMBER: &str = "BackoffRate";
 ///
 /// The counterpart of [`diagnose_figures`], which judges the figures an object DID write:
 /// a value of another type carries no figure to bound, so what is wrong with it is its
-/// type. It is read only where the language declares the member as a number in BOTH query
-/// languages — a `Retry` retrier's own figures ([`RETRIER_FIGURES`]) — because a JSONata
-/// state writes an embedded expression wherever the language admits one and what that
-/// evaluates to is known when the state RUNS, so the fields that admit one are judged by
-/// their own rules and not here.
+/// type. It is read where the language declares the member as a NUMBER at the position it
+/// was written at — a `Retry` retrier's own figures ([`RETRIER_FIGURES`]), whose type is
+/// the same in both query languages, and the figures of a state written in JSONPath
+/// ([`bounded_figures`]) — and NOT over a JSONata state, which writes an embedded
+/// expression wherever the language admits one and what that evaluates to is known when
+/// the state RUNS.
 ///
 /// A figure is judged only where the object DECLARES it (`declared`, the object's own
 /// closed field set), exactly as its bound is: a member the object cannot carry is
@@ -1609,37 +1615,32 @@ fn diagnose_figure_types(
         into.push(error(
             SCHEMA_VALIDATION_FAILED,
             at(&at_figure, ""),
-            figure_type_message(figure.member, figure_type(figure.member)),
+            figure_type_message(figure.member),
         ));
     }
 }
 
 /// What a schema diagnostic says about a figure written as something other than a number:
-/// the field, and the type the language declares for it.
+/// that a value of the type the schema declares for the member was expected.
 ///
-/// It opens with the value of the field it is stating ([`FIELD_VALUE_OPENING`]), which is
-/// RECORDED text and the opening of every sentence this service states about what a field
-/// may hold; WHICH value was written is not echoed, because what a caller has to do is
-/// write a figure there. The TYPE phrase after it ([`figure_type`]) is this service's own
-/// reading of the family rather than a recorded sentence of its own: no recording of a
-/// figure written at the wrong type is available to read it off, so it is written as the
-/// one recorded member of the family that names a type writes one.
-pub fn figure_type_message(field: &str, declared: &str) -> String {
-    format!("{FIELD_VALUE_OPENING}{}' must be {declared}", echoed(field))
-}
-
-/// The type the Amazon States Language declares for the figure `member`, as this service
-/// NAMES a type in this family of sentences: the recorded member of the family renders the
-/// type in CAPITALS (`crate::state::integration`'s "The value for the field 'Payload' must
-/// be a STRING"), so an attempt count and a number of seconds are named as the whole
-/// number the language documents them as, and the RATE a retrier grows its interval by —
-/// "The value must be greater than or equal to 1.0" — as the number it is.
-fn figure_type(member: &str) -> &'static str {
+/// RECORDED text, both halves of it. A whole number — an attempt count, a number of seconds,
+/// a concurrency — earns `Expected value of type Integer`; a FRACTIONAL figure earns
+/// `Expected numeric value`, which is the service's sentence for the two members the
+/// language documents as numbers rather than as whole ones: the rate a retrier grows its
+/// interval by ("the value must be greater than or equal to 1.0") and the percentage of its
+/// items a `Map` tolerates failing. Neither sentence names the field or echoes the value it
+/// was handed — WHICH field carried it is what the diagnostic's own location says, exactly
+/// as it is for a figure outside its BOUND ([`minimum_value_message`]).
+pub fn figure_type_message(member: &str) -> &'static str {
     match member {
-        BACKOFF_RATE_MEMBER => "a NUMBER",
-        _ => "a POSITIVE INTEGER",
+        BACKOFF_RATE_MEMBER | TOLERATED_FAILURE_PERCENTAGE_MEMBER => "Expected numeric value",
+        _ => "Expected value of type Integer",
     }
 }
+
+/// The member a `Map` state states its failure tolerance as a FRACTION of its items at,
+/// which is why it is named as the number it is rather than as a whole one.
+const TOLERATED_FAILURE_PERCENTAGE_MEMBER: &str = "ToleratedFailurePercentage";
 
 /// The smallest `BackoffRate` the Amazon States Language admits: "BackoffRate
 /// (Optional) … The value must be greater than or equal to 1.0", a rate below which
@@ -1858,6 +1859,82 @@ const DECLARED_OBJECT_FIELDS: &[(&str, &[&str])] = &[
     ),
     ("WriterConfig", &["OutputType", "Transformation"]),
 ];
+
+/// The field an object a state carries may not be written WITHOUT: the member that names
+/// what the object is FOR, paired with the member that carries the object and, where the
+/// language owes it only in one case, the member and value that make it owed.
+///
+/// The source is the language's own schema for that object. From "Task state": the
+/// `Credentials` a task's call is made under "must specify" the role to assume for it, so
+/// an object naming no role declares a call under no identity at all. From "Map state":
+/// a processor running in `DISTRIBUTED` mode runs each batch of items as a state machine
+/// execution of its own, and `ExecutionType` is what says which workflow type those
+/// executions run as — "required if Mode is DISTRIBUTED" — where an `INLINE` processor
+/// starts no execution and owes nothing.
+///
+/// The field is owed in either of the two forms the language writes it in, the value
+/// itself and the reference field that READS it from the state's data
+/// ([`REFERENCE_FIELD_SUFFIX`]), because both name the thing; an object carrying neither is
+/// reported as owing the field, located at the object that owes it and stated by the
+/// sentence the service words THAT field's absence with — RECORDED per field, and the two
+/// are worded differently: a `Credentials` naming no role is told the field is owed and was
+/// not written ([`missing_parameter_message`]), while a `ProcessorConfig` owing the field
+/// its `Mode` makes owed is told it in the sentence that LISTS an object's owed fields
+/// ([`required_fields_message`], the sentence the state machine object's own missing fields
+/// are listed by).
+const REQUIRED_OBJECT_FIELDS: &[OwedField] = &[
+    OwedField {
+        object: "Credentials",
+        field: "RoleArn",
+        when: None,
+        said: missing_parameter_message,
+    },
+    OwedField {
+        object: "ProcessorConfig",
+        field: "ExecutionType",
+        when: Some(("Mode", "DISTRIBUTED")),
+        said: one_owed_field_message,
+    },
+];
+
+/// The sentence that lists an object's owed fields ([`required_fields_message`]), stated
+/// for the ONE field an object of [`REQUIRED_OBJECT_FIELDS`] owes.
+fn one_owed_field_message(field: &str) -> String {
+    required_fields_message(&[field])
+}
+
+/// One field an object of the definition owes ([`REQUIRED_OBJECT_FIELDS`]).
+struct OwedField {
+    /// The member that carries the object.
+    object: &'static str,
+    /// The field the object is not written without.
+    field: &'static str,
+    /// The member and value of the object that make the field owed, for a field the
+    /// language owes in one case only; `None` for one it always owes.
+    when: Option<(&'static str, &'static str)>,
+    /// What the diagnostic about the owed field says.
+    said: fn(&str) -> String,
+}
+
+/// The field an object owes and the sentence its absence is stated with, as
+/// [`required_object_field`] answers them.
+type OwedFieldSaid = (&'static str, fn(&str) -> String);
+
+/// The field the object `member` is not written without and the sentence its absence is
+/// stated with, read off [`REQUIRED_OBJECT_FIELDS`] for the members `object` carries, or
+/// `None` where the language owes none: an object of another kind, or one whose case does
+/// not owe it.
+fn required_object_field(member: &str, object: &Map<String, Value>) -> Option<OwedFieldSaid> {
+    REQUIRED_OBJECT_FIELDS
+        .iter()
+        .find(|owed| {
+            owed.object == member
+                && owed.when.is_none_or(|(named, value)| {
+                    object.get(named).and_then(Value::as_str) == Some(value)
+                })
+        })
+        .map(|owed| (owed.field, owed.said))
+}
 
 /// The groups of fields the Amazon States Language declares as ALTERNATIVES inside one of
 /// the objects a state carries ([`DECLARED_OBJECT_FIELDS`] declares those objects), paired
@@ -2197,6 +2274,19 @@ fn diagnose_reference_paths(
                 SCHEMA_VALIDATION_FAILED,
                 at(&at_field, ""),
                 reference_path_message(diagnosis),
+            ));
+            continue;
+        }
+        // The STEPS the path writes outside its subscripts, each of which names one member
+        // of a reference path ([`super::reference_path_step`]): the deep scan and the
+        // wildcard each name a list, so the placement the field declares is one no run
+        // could make. Reported before the subscripts below, which are about a `[` the path
+        // did write — one field is one problem to fix, so it earns one diagnostic.
+        if let Some(step) = super::reference_path_step(written) {
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(&at_field, ""),
+                reference_path_message(&super::illegal_step_diagnosis(step)),
             ));
             continue;
         }
@@ -3539,6 +3629,20 @@ fn diagnose_state_members<'a, 'b>(
         diagnose_jsonata_state(state, state_type, &here, into);
     } else {
         diagnose_jsonpath_state(name, state, state_type, &here, into);
+        // The figures the state writes at another TYPE, judged here for the reason the
+        // literal instants below are: a figure the language declares as a number carries
+        // the number it is written as in JSONPath, where a JSONata state writes an
+        // embedded expression wherever the language admits one and what that evaluates to
+        // is known when the state RUNS. It is the same rule a retrier's own figures are
+        // held to ([`diagnose_figure_types`]), read over the figures the state's own type
+        // declares ([`bounded_figures`]).
+        diagnose_figure_types(
+            state,
+            bounded_figures(state_type),
+            state_fields(state_type),
+            &here,
+            into,
+        );
     }
     // And the fields whose value the language declares as a LITERAL instant, judged here
     // because WHICH strings such a field admits is the state's own query language's answer:
@@ -3903,6 +4007,20 @@ fn diagnose_declared_objects(
                 ));
             }
         }
+        // And the field the language declares the object is not written without
+        // ([`REQUIRED_OBJECT_FIELDS`]), owed in either of the forms the language writes it
+        // in, reported before the values the fields it DID write carry: what a caller has
+        // to do first is name what the object is for.
+        if let Some((owed, said)) = required_object_field(member, members) {
+            let read_from_data = format!("{owed}{REFERENCE_FIELD_SUFFIX}");
+            if !members.contains_key(owed) && !members.contains_key(&read_from_data) {
+                into.push(error(
+                    SCHEMA_VALIDATION_FAILED,
+                    at(&at_object, ""),
+                    said(owed),
+                ));
+            }
+        }
         // And the values this object's own fields carry, where the language names the
         // values one of them admits ([`NAMED_VALUE_FIELDS`]), BOUNDS the figure one of
         // them writes ([`object_figures`]) or READS one of them as a path
@@ -4041,6 +4159,23 @@ fn diagnose_task_resource(
             ));
             return true;
         }
+    }
+    // The run-a-job pattern is published PER INTEGRATION, because what it waits for is the
+    // invoked service's own report of a job ([`names_an_unpublished_job`]): an integration
+    // AWS publishes it for is the work a `Resource` may ask it of, and every other
+    // integration answers in the call the task makes. A pattern asked of one of those names
+    // work Amazon Web Services would run for no execution's data, so it is reported here,
+    // where the document is submitted, under the code every defect of the language's SCHEMA
+    // is reported under and in the sentence a `Resource` the service does not recognise is
+    // stated with ([`unrecognized_resource_message`], which is what the other family's
+    // unpublished pair earns just above).
+    if names_an_unpublished_job(resource) {
+        into.push(error(
+            SCHEMA_VALIDATION_FAILED,
+            at(here, &format!("/{RESOURCE_MEMBER}")),
+            unrecognized_resource_message(resource),
+        ));
+        return true;
     }
     if !into.express() {
         return false;

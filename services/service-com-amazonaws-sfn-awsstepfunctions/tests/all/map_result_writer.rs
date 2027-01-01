@@ -390,7 +390,7 @@ fn gate_processor(label: &str) -> Value {
         format!("Boom{label}"),
     );
     json!({
-        "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+        "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
         "StartAt": check.as_str(),
         "States": {
             check.as_str(): {

@@ -42,7 +42,7 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::integration::{
 use service_com_amazonaws_sfn_awsstepfunctions::state::EVENT_TASK_SUBMITTED;
 
 use crate::execution_history::history;
-use crate::state_machine_lifecycle::{create_machine, string, Emulator};
+use crate::state_machine_lifecycle::{create_machine, error_code, string, Emulator, ROLE_ARN};
 
 /// A job identifier standing for the one a starting call answered. Its text is never
 /// parsed by anything under test: what the tables assert is WHERE it is carried.
@@ -417,8 +417,8 @@ const NOTHING_STARTED: &str = "no job was started";
 /// How long a row waits for an execution to leave `RUNNING`.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// A `.sync` `Resource` whose integration IS catalogued has its starting call MADE,
-/// and only one whose integration is not says no job was started for it.
+/// A `.sync` `Resource` whose integration IS catalogued has its starting call MADE, and
+/// one AWS publishes no job for is refused where the definition is SUBMITTED.
 ///
 /// Driven end to end through `StartExecution`: a state machine whose single `Task`
 /// state carries the `Resource`, started and then read back through
@@ -431,8 +431,9 @@ const PATIENCE: Duration = Duration::from_secs(5);
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_a_sync_resource_outside_the_catalogue_starts_nothing() {
     // Integrations of services this emulator makes a task's call to, written in the
-    // `.sync` form, that the catalogue does NOT name: each is a request-response
-    // integration, so there is no job for this emulator to report or stop.
+    // `.sync` form, that AWS publishes no run-a-job pattern for: each is a
+    // request-response integration, so there is no job to wait for and the `Resource`
+    // names no work at all.
     let uncatalogued = [
         "arn:aws:states:::dynamodb:putItem.sync",
         "arn:aws:states:::sqs:sendMessage.sync",
@@ -498,16 +499,26 @@ async fn only_a_sync_resource_outside_the_catalogue_starts_nothing() {
     }
 
     for (index, resource) in uncatalogued.into_iter().enumerate() {
-        let case = format!("the uncatalogued {resource}");
-        let outcome = run_sync_task(&emulator, RUN_A_JOB.len() + index, resource, &child).await;
+        let case = format!("the unpublished {resource}");
+        let definition = json!({
+            "StartAt": "Work",
+            "States": { "Work": { "Type": "Task", "Resource": resource, "End": true } },
+        })
+        .to_string();
+        let (status, answered) = emulator
+            .call(
+                "CreateStateMachine",
+                &json!({
+                    "name": format!("unpublished-{index}"),
+                    "definition": definition,
+                    "roleArn": ROLE_ARN,
+                }),
+            )
+            .await;
         assert_eq!(
-            outcome.get("status").and_then(Value::as_str),
-            Some("FAILED"),
-            "case {case:?}: expected a terminal failure, got {outcome:?}"
-        );
-        assert!(
-            string(&outcome, "cause").contains(NOTHING_STARTED),
-            "case {case:?}: expected the refusal to say no job was started, got {outcome:?}"
+            (status, error_code(&answered).as_str()),
+            (400, "InvalidDefinition"),
+            "case {case:?}: expected the definition to be refused, got {status} {answered:?}"
         );
     }
 }

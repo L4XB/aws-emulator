@@ -57,7 +57,7 @@ fn distributed_map_with(processor_state: &str, label: Option<&str>, next: Option
         "Type": "Map",
         "Items": [1, 2],
         "ItemProcessor": {
-            "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+            "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
             "StartAt": processor_state,
             "States": { processor_state: { "Type": "Pass", "End": true } },
         },
@@ -139,7 +139,7 @@ fn cases() -> Vec<MapRunCase> {
                         "Type": "Map",
                         "ItemsPath": "$.items",
                         "ItemProcessor": {
-                            "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                            "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                             "StartAt": "P",
                             "States": { "P": { "Type": "Pass", "End": true } },
                         },
@@ -180,14 +180,14 @@ fn cases() -> Vec<MapRunCase> {
                         "Type": "Map",
                         "Items": [1, 2],
                         "ItemProcessor": {
-                            "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                            "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                             "StartAt": "Inner",
                             "States": {
                                 "Inner": {
                                     "Type": "Map",
                                     "Items": [1],
                                     "ItemProcessor": {
-                                        "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                                        "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                                         "StartAt": "P",
                                         "States": { "P": { "Type": "Pass", "End": true } },
                                     },
@@ -231,7 +231,7 @@ fn cases() -> Vec<MapRunCase> {
                         "Type": "Map",
                         "Items": [1, 2],
                         "ItemProcessor": {
-                            "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                            "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                             "StartAt": "F",
                             "States": { "F": { "Type": "Fail", "Error": "ItemBroke" } },
                         },
@@ -472,14 +472,14 @@ async fn a_map_state_entered_more_than_once_starts_a_map_run_each_time() {
                 "Type": "Map",
                 "Items": [1, 2, 3],
                 "ItemProcessor": {
-                    "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                    "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                     "StartAt": "Inner",
                     "States": {
                         "Inner": {
                             "Type": "Map",
                             "Items": [1],
                             "ItemProcessor": {
-                                "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                                "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                                 "StartAt": "P",
                                 "States": { "P": { "Type": "Pass", "End": true } },
                             },
@@ -493,9 +493,16 @@ async fn a_map_state_entered_more_than_once_starts_a_map_run_each_time() {
     );
     let machine = create_machine(&emulator, "maprun-reentered", &definition).await;
     let execution = start_execution(&emulator, &machine, "only", TWO_ITEMS).await;
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY);
 
-    let listed = list_map_runs(&emulator, &execution).await;
+    // Looked for again until the run has settled with every Map Run it started stopped,
+    // rather than after a span of the host's clock ([`map_runs_once_settled`]).
+    let listed = map_runs_once_settled(
+        &emulator,
+        "a Map state entered more than once",
+        &execution,
+        4,
+    )
+    .await;
     assert_eq!(
         listed.len(),
         4,
@@ -568,7 +575,7 @@ async fn a_nested_failure_leaves_the_execution_terminal_and_its_map_runs_reporte
                                 "Items": [1, 2],
                                 "Label": "early",
                                 "ItemProcessor": {
-                                    "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                                    "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                                     "StartAt": "Split",
                                     "States": {
                                         "Split": {
@@ -597,8 +604,10 @@ async fn a_nested_failure_leaves_the_execution_terminal_and_its_map_runs_reporte
     );
     let machine = create_machine(&emulator, "maprun-nested-failure", &definition).await;
     let execution = start_execution(&emulator, &machine, "only", TWO_ITEMS).await;
-    std::thread::sleep(PAST_THE_EXECUTION_DELAY.saturating_add(std::time::Duration::from_secs(1)));
 
+    // Looked for again until the execution has left `RUNNING` and the one Map Run it
+    // started has stopped, rather than after a span of the host's clock.
+    let listed = map_runs_once_settled(&emulator, "a nested failure", &execution, 1).await;
     let described = emulator
         .ok("DescribeExecution", &json!({ "executionArn": execution }))
         .await;
@@ -607,8 +616,7 @@ async fn a_nested_failure_leaves_the_execution_terminal_and_its_map_runs_reporte
         Some("FAILED"),
         "case \"a nested failure\": the failing branch fails the execution, got {described:?}"
     );
-    let labels: Vec<String> = list_map_runs(&emulator, &execution)
-        .await
+    let labels: Vec<String> = listed
         .iter()
         .map(|map_run| {
             let arn = string(map_run, "mapRunArn");
@@ -824,7 +832,7 @@ const UNLIMITED_CONCURRENCY: i64 = 2_147_483_647;
 /// A processor that fails the items whose `ok` member is `false`.
 fn ok_or_fail_processor() -> Value {
     json!({
-        "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+        "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
         "StartAt": "C",
         "States": {
             "C": {
@@ -867,7 +875,7 @@ async fn describe_map_run_reports_the_record_the_distributed_map_left() {
                 "MaxConcurrency": 1,
                 "ToleratedFailureCount": 3,
                 "ItemProcessor": {
-                    "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                    "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                     "StartAt": "P",
                     "States": { "P": { "Type": "Pass", "End": true } },
                 },

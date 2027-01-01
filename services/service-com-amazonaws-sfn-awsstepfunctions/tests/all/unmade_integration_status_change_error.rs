@@ -180,10 +180,14 @@ async fn the_event_of_an_unmade_task_integration_carries_the_runtime_error() {
             ),
         },
         Row {
+            // The `.sync` form of an integration AWS publishes a job for, whose report
+            // this emulator makes no call for: the pattern was asked of work the service
+            // does run, so the definition is created and the state reports what this
+            // emulator could not call.
             case: "the run-a-job pattern over an integration whose job cannot be reported",
             state: task(
-                "arn:aws:states:::dynamodb:putItem.sync",
-                json!({ "TableName": "nightly", "Item": {} }),
+                "arn:aws:states:::codebuild:startBuild.sync",
+                json!({ "ProjectName": "nightly" }),
             ),
         },
     ];

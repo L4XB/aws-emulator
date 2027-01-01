@@ -52,7 +52,7 @@ fn map_state(members: Value) -> Value {
     let mut state = json!({
         "Type": "Map",
         "ItemProcessor": {
-            "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+            "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
             "StartAt": "Item",
             "States": { "Item": { "Type": "Pass", "End": true } },
         },

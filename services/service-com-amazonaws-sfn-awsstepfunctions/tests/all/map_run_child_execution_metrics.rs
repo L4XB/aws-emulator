@@ -50,8 +50,14 @@ fn map_run_dimensions(map_run_arn: &str) -> Value {
 /// succeeds and one carrying `false` fails at a `Fail` state, so each item's own outcome
 /// is decided by the item.
 fn processor(mode: &str) -> Value {
+    // A DISTRIBUTED processor runs each item as a child workflow execution, so the language
+    // requires it to name the type those children run as; an INLINE one names none.
+    let config = match mode {
+        "DISTRIBUTED" => json!({ "Mode": mode, "ExecutionType": "STANDARD" }),
+        _ => json!({ "Mode": mode }),
+    };
     json!({
-        "ProcessorConfig": { "Mode": mode },
+        "ProcessorConfig": config,
         "StartAt": "Check",
         "States": {
             "Check": {

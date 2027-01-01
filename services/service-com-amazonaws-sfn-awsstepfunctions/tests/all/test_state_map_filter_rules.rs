@@ -43,7 +43,7 @@ use crate::state_machine_lifecycle::{error_code, Emulator, ROLE_ARN};
 /// The processor every `Map` state here iterates with, in the DISTRIBUTED mode a state
 /// reading a dataset runs in: one state carrying its item through, since what is under
 /// test is the state around it.
-const DISTRIBUTED_PROCESSOR: &str = r#""ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED"},"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}"#;
+const DISTRIBUTED_PROCESSOR: &str = r#""ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}"#;
 
 /// And the same processor inline, which is the mode a state iterating its own input runs
 /// in by default.

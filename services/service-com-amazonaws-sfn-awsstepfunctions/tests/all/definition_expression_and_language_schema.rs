@@ -320,8 +320,8 @@ async fn a_state_carrying_a_member_of_the_other_query_language_is_refused() {
     let emulator = Emulator::new();
 
     // (case, the query language the definition declares, the state under test, the
-    //  member of the OTHER language it carries)
-    let rows: Vec<(&str, &str, Value, &str)> = vec![
+    //  member of the OTHER language it carries, the language that member belongs to)
+    let rows: Vec<(&str, &str, Value, &str, &str)> = vec![
         (
             "the payload JSONata hands its work, on a JSONPath Task",
             "JSONPath",
@@ -332,28 +332,32 @@ async fn a_state_carrying_a_member_of_the_other_query_language_is_refused() {
                 "End": true,
             }),
             "Arguments",
+            "JSONata",
         ),
         (
             "what JSONata puts out, on a JSONPath Pass",
             "JSONPath",
             json!({ "Type": "Pass", "Output": { "keep": 1 }, "End": true }),
             "Output",
+            "JSONata",
         ),
         (
             "the payload JSONPath renders, on a JSONata Pass",
             "JSONata",
             json!({ "Type": "Pass", "Parameters": { "keep": 1 }, "End": true }),
             "Parameters",
+            "JSONPath",
         ),
         (
             "the path JSONPath places its result through, on a JSONata Pass",
             "JSONata",
             json!({ "Type": "Pass", "ResultPath": "$.kept", "End": true }),
             "ResultPath",
+            "JSONPath",
         ),
     ];
 
-    for (index, (case, language, state, member)) in rows.into_iter().enumerate() {
+    for (index, (case, language, state, member, belongs_to)) in rows.into_iter().enumerate() {
         let definition = json!({
             "QueryLanguage": language,
             "StartAt": STATE,
@@ -366,7 +370,10 @@ async fn a_state_carrying_a_member_of_the_other_query_language_is_refused() {
             &format!("language-{index}"),
             &definition,
             (
-                &format!("Field '{member}' is not supported"),
+                &format!(
+                    "The QueryLanguage is set to '{language}', but field '{member}' is only \
+                     supported for the '{belongs_to}' QueryLanguage"
+                ),
                 &format!("/States/{STATE}"),
             ),
         )

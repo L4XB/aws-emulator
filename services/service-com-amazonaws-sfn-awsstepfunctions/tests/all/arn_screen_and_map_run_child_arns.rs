@@ -546,14 +546,9 @@ async fn a_listing_of_an_absent_state_machine_names_the_state_machine() {
 // ---------------------------------------------------------------------------
 
 /// A Distributed Map over two items whose processor runs its children as
-/// `execution_type` (`None` for a processor that names none).
-fn distributed(execution_type: Option<&str>) -> String {
-    let config = match execution_type {
-        Some(execution_type) => {
-            json!({ "Mode": "DISTRIBUTED", "ExecutionType": execution_type })
-        }
-        None => json!({ "Mode": "DISTRIBUTED" }),
-    };
+/// `execution_type`, which the language requires a distributed processor to name.
+fn distributed(execution_type: &str) -> String {
+    let config = json!({ "Mode": "DISTRIBUTED", "ExecutionType": execution_type });
     json!({
         "StartAt": "M",
         "States": {
@@ -576,8 +571,8 @@ fn distributed(execution_type: Option<&str>) -> String {
 /// they ran as, and the state machine the listing names for one is the child state
 /// machine that Map Run executed.
 ///
-/// The rows differ along the `ExecutionType` the processor names — EXPRESS, STANDARD, and
-/// none at all (which is the parent state machine's own type) — because that is what the
+/// The rows differ along the `ExecutionType` the processor names — EXPRESS and STANDARD,
+/// which the language requires a distributed processor to name — because that is what the
 /// resource type and the field count of a child's ARN are read from.
 #[tokio::test]
 async fn a_map_run_child_is_named_by_the_workflow_type_it_ran_as() {
@@ -585,10 +580,9 @@ async fn a_map_run_child_is_named_by_the_workflow_type_it_ran_as() {
 
     // (case, the ExecutionType the processor names, the resource type its children's
     // ARNs carry, how many fields follow the labeled state machine name)
-    let rows: Vec<(&str, Option<&str>, &str, usize)> = vec![
-        ("EXPRESS children", Some("EXPRESS"), "express", 2),
-        ("STANDARD children", Some("STANDARD"), "execution", 1),
-        ("a processor naming no ExecutionType", None, "execution", 1),
+    let rows: Vec<(&str, &str, &str, usize)> = vec![
+        ("EXPRESS children", "EXPRESS", "express", 2),
+        ("STANDARD children", "STANDARD", "execution", 1),
     ];
 
     // Every row is started first and read afterwards, so each row's own wait finds the
@@ -596,7 +590,7 @@ async fn a_map_run_child_is_named_by_the_workflow_type_it_ran_as() {
     let mut started = Vec::with_capacity(rows.len());
     for (index, (_case, execution_type, _resource, _fields)) in rows.iter().enumerate() {
         let name = format!("child-arns-{index}");
-        let machine = create_machine(&emulator, &name, &distributed(*execution_type)).await;
+        let machine = create_machine(&emulator, &name, &distributed(execution_type)).await;
         let execution = crate::state_machine_lifecycle::start_execution(
             &emulator, &machine, "only", "{}",
         )

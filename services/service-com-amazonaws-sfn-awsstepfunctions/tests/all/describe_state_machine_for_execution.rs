@@ -480,7 +480,7 @@ async fn reports_no_map_run_members_for_an_execution_that_owns_a_map_run() {
                 "Type": "Map",
                 "Items": [1, 2],
                 "ItemProcessor": {
-                    "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                    "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                     "StartAt": "P",
                     "States": { "P": { "Type": "Pass", "End": true } },
                 },
@@ -750,7 +750,7 @@ async fn a_labeled_execution_arn_reports_in_full_under_metadata_only() {
                 "Type": "Map",
                 "Items": [1, 2],
                 "ItemProcessor": {
-                    "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                    "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                     "StartAt": "Set",
                     "States": {
                         "Set": {

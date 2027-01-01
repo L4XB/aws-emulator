@@ -261,7 +261,7 @@ fn mapping(reader: Value, extra: Value) -> Value {
         "Type": "Map",
         "ItemReader": reader,
         "ItemProcessor": {
-            "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+            "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
             "StartAt": "Keep",
             "States": { "Keep": { "Type": "Pass", "End": true } },
         },

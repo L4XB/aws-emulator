@@ -36,12 +36,19 @@ const INPUT: &str = r#"{"items":[1,2,3,4,5],"perBatch":2}"#;
 /// iteration's own input straight back — so the state's result IS what the iterations
 /// were handed.
 fn definition(batcher: Value, selector: Option<Value>, mode: &str) -> String {
+    // A DISTRIBUTED processor runs each batch as a child workflow execution, so the
+    // language requires it to name the type those children run as; an INLINE one starts no
+    // execution and names none.
+    let config = match mode {
+        "DISTRIBUTED" => json!({ "Mode": mode, "ExecutionType": "STANDARD" }),
+        _ => json!({ "Mode": mode }),
+    };
     let mut state = json!({
         "Type": "Map",
         "ItemsPath": "$.items",
         "ItemBatcher": batcher,
         "ItemProcessor": {
-            "ProcessorConfig": { "Mode": mode },
+            "ProcessorConfig": config,
             "StartAt": "Echo",
             "States": { "Echo": { "Type": "Pass", "End": true } }
         },

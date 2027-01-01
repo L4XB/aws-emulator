@@ -306,7 +306,11 @@ async fn every_value_a_set_admits_is_created() {
         NamedSet {
             field: "Mode",
             values: vec!["INLINE", "DISTRIBUTED"],
-            definition: |named| processor(json!({ "Mode": named })),
+            // A DISTRIBUTED processor owes the type its children run as, so the
+            // `ExecutionType` is written beside the mode under test for both values.
+            definition: |named| {
+                processor(json!({ "Mode": named, "ExecutionType": "STANDARD" }))
+            },
         },
         NamedSet {
             field: "ExecutionType",

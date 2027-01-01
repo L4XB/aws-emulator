@@ -472,8 +472,9 @@ async fn a_state_members_failure_names_the_member_the_definition_wrote() {
     // accepts AT RUN TIME: a path resolving to a negative figure, a non-numeric string,
     // a fraction, a figure past the longest wait, a string that denotes no instant, a
     // value of the wrong JSON type, and a path the input carries no value for. A figure
-    // the definition WRITES outside the bound the language documents for it is refused
-    // at the create instead (`definition_static_rules` is that rule), so no row here
+    // the definition WRITES outside the bound the language documents for it, or at a TYPE
+    // that is no number at all, is refused at the create instead (`definition_static_rules`
+    // and `definition_owed_fields_and_figure_types` are those rules), so no row here
     // writes one. (The member catalog is the Amazon States Language's own for each
     // state type.) A `Map` state's concurrency that WAS read and is negative is reported
     // under the bound itself whichever member named it, so that class is
@@ -515,13 +516,6 @@ async fn a_state_members_failure_names_the_member_the_definition_wrote() {
             "Seconds",
         ),
         (
-            "Seconds written as a string",
-            json!({"Type":"Wait","Seconds":"5","End":true}),
-            "{}".to_string(),
-            "Seconds",
-            "SecondsPath",
-        ),
-        (
             "TimestampPath resolving to a string that denotes no instant",
             json!({"Type":"Wait","TimestampPath":"$.t","End":true}),
             r#"{"t":"yesterday"}"#.to_string(),
@@ -560,13 +554,6 @@ async fn a_state_members_failure_names_the_member_the_definition_wrote() {
             r#"{"items":[1]}"#.to_string(),
             "MaxConcurrencyPath",
             "MaxConcurrency",
-        ),
-        (
-            "a Map state's MaxConcurrency written as a string",
-            map_state(json!({"MaxConcurrency":"2"})),
-            r#"{"items":[1]}"#.to_string(),
-            "MaxConcurrency",
-            "MaxConcurrencyPath",
         ),
     ];
 

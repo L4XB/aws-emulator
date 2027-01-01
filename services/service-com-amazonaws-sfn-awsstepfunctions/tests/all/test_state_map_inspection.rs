@@ -94,7 +94,7 @@ fn map_state(members: &str) -> String {
 /// and an inline `Map` starts none.
 fn distributed_map_state(members: &str) -> String {
     format!(
-        r#"{{"Type":"Map",{members},"ItemProcessor":{{"ProcessorConfig":{{"Mode":"DISTRIBUTED"}},"StartAt":"P","States":{{"P":{{"Type":"Pass","End":true}}}}}},"End":true}}"#
+        r#"{{"Type":"Map",{members},"ItemProcessor":{{"ProcessorConfig":{{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"}},"StartAt":"P","States":{{"P":{{"Type":"Pass","End":true}}}}}},"End":true}}"#
     )
 }
 
@@ -606,7 +606,7 @@ async fn an_executions_map_state_reports_the_same_breach() {
                 // themselves fail of their own accord.
                 "ToleratedFailureCount": 1,
                 "ItemProcessor": {
-                    "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                    "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                     "StartAt": "Boom",
                     "States": {
                         "Boom": {

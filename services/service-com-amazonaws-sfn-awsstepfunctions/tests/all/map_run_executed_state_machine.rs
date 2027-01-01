@@ -43,7 +43,7 @@ fn processor(execution_type: Option<&str>) -> String {
         Some(execution_type) => {
             format!(r#"{{"Mode":"DISTRIBUTED","ExecutionType":"{execution_type}"}}"#)
         }
-        None => r#"{"Mode":"DISTRIBUTED"}"#.to_string(),
+        None => r#"{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"}"#.to_string(),
     };
     format!(
         r#"{{"ProcessorConfig":{config},"StartAt":"P","States":{{"P":{{"Type":"Pass","Parameters":{{"{OBSERVED}.$":"$$.StateMachine.Id"}},"End":true}}}}}}"#

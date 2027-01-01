@@ -932,10 +932,11 @@ async fn a_location_is_bounded_however_deeply_the_definition_nests() {
 
 /// A state written in JSONata must carry none of the data-flow members the other
 /// query language reads its data through: that language has members of its own
-/// (`Arguments`, `Output`, `Assign`), so each JSONPath member is a field of a
-/// language the state is not written in — refused as the field the language does not
-/// declare there, in the one sentence this service states such a field by, located at
-/// the state that carries it.
+/// (`Arguments`, `Output`, `Assign`), so each JSONPath member the state's TYPE declares is
+/// a field of a language the state is not written in — refused with the language in effect,
+/// the field and the language that field belongs to, located at the state that carries it.
+/// A member the type declares in NEITHER language is the unsupported field it is, reported
+/// in that sentence instead (`definition_field_schema.rs` pins that rule).
 #[tokio::test]
 async fn a_jsonata_state_carrying_a_jsonpath_member_is_a_schema_error() {
     let emulator = Emulator::new();
@@ -945,8 +946,8 @@ async fn a_jsonata_state_carrying_a_jsonpath_member_is_a_schema_error() {
         ("a Pass Result", "Result", json!({ "msg": "hi" })),
         ("an InputPath", "InputPath", json!("$.in")),
         ("an OutputPath", "OutputPath", json!("$.out")),
-        ("a ResultSelector", "ResultSelector", json!({ "x.$": "$.y" })),
-        ("a ToleratedFailureCountPath", "ToleratedFailureCountPath", json!("$.limit")),
+        ("a ResultPath", "ResultPath", json!("$.kept")),
+        ("a Parameters", "Parameters", json!({ "x.$": "$.y" })),
     ] {
         let definition = json!({
             "QueryLanguage": "JSONata",
@@ -971,9 +972,12 @@ async fn a_jsonata_state_carrying_a_jsonpath_member_is_a_schema_error() {
             codes.iter().any(|code| code == SCHEMA_VALIDATION_FAILED),
             "case {case:?}: expected a {SCHEMA_VALIDATION_FAILED} diagnostic, got {codes:?}"
         );
-        // RECORDED text: the one sentence this service states a field the language does
-        // not declare at the position it was written at by.
-        let stated = format!("Field '{member}' is not supported");
+        // RECORDED text: the sentence this service states a data-flow field of the OTHER
+        // query language with, which names both languages and the field.
+        let stated = format!(
+            "The QueryLanguage is set to 'JSONata', but field '{member}' is only supported \
+             for the 'JSONPath' QueryLanguage"
+        );
         let subjects: Vec<(String, String)> = members(&body, "message")
             .into_iter()
             .zip(members(&body, "location"))

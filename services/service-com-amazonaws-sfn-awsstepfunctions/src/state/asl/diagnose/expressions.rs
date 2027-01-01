@@ -5,6 +5,28 @@
 
 use super::*;
 
+/// What a schema diagnostic says about a data-flow field of ONE query language written on
+/// a state the OTHER one is in effect for: the language in effect, the field, and the
+/// language that field belongs to.
+///
+/// RECORDED text. A field of the query language a state is NOT written in is declared by
+/// the Amazon States Language — just not at a position that language decides — so the
+/// service states WHY it was rejected rather than only that it was: the two languages and
+/// the field are what make the sentence actionable, and which of the two directions the
+/// mismatch runs in is read off the same template. The field name is the definition's own
+/// key, so it is clipped by [`echoed`] like every other caller value a diagnostic quotes.
+pub fn field_of_other_query_language_message(
+    in_effect: &str,
+    field: &str,
+    belongs_to: &str,
+) -> String {
+    format!(
+        "The QueryLanguage is set to '{in_effect}', but field '{}' is only supported for the \
+         '{belongs_to}' QueryLanguage",
+        echoed(field)
+    )
+}
+
 /// The rules a state written in JSONata must satisfy: it carries none of the other
 /// language's data-flow members, and each reserved term of its own outcome is read
 /// only where the language binds it ([`out_of_scope_terms`]).
@@ -25,14 +47,15 @@ pub(super) fn diagnose_jsonata_state(
             continue;
         }
         if JSONPATH_ONLY_MEMBERS.contains(&member.as_str()) || member.ends_with(".$") {
-            // A field the language does not declare at the position it was written at is
-            // stated and located as every other such field is: the sentence names the
-            // field, and the object that carries it is what the location says. WHICH
-            // query language leaves it undeclared there is not part of that sentence.
+            // A field the OTHER query language declares is located at the object that
+            // carries it, as every undeclared field is, and stated with the two languages
+            // and the field ([`field_of_other_query_language_message`]): the field is one
+            // the language knows, so what makes it a defect is the language in effect for
+            // this state.
             into.push(error(
                 SCHEMA_VALIDATION_FAILED,
                 at(here, ""),
-                field_not_supported_message(member),
+                field_of_other_query_language_message(JSONATA, member, JSONPATH),
             ));
         }
     }
@@ -146,7 +169,7 @@ pub(super) fn diagnose_jsonata_rule(
             into.push(error(
                 SCHEMA_VALIDATION_FAILED,
                 at(here, ""),
-                field_not_supported_message(member),
+                field_of_other_query_language_message(JSONATA, member, JSONPATH),
             ));
         }
         match member.as_str() {
@@ -533,10 +556,11 @@ pub(super) fn diagnose_jsonpath_state(
     // The mirror of the rule a JSONata state is held to ([`diagnose_jsonata_state`]): the
     // language gives each query language its own data-flow members
     // ([`JSONATA_ONLY_MEMBERS`]), so a member of JSONata written on a state written in
-    // JSONPath is a field the schema does not declare at that position — stated in the
-    // one sentence such a field is stated in and located at the state that carries it. A
-    // member outside the state type's own set is already reported as that very field, so
-    // it is not reported twice.
+    // JSONPath is a field the schema does not declare at that position — stated with the
+    // language in effect, the field and the language that field belongs to
+    // ([`field_of_other_query_language_message`]) and located at the state that carries
+    // it. A member outside the state type's own set is already reported as the field the
+    // language does not declare at all, so it is not reported twice.
     for member in into.order().names(here, state) {
         if !state_fields(state_type).contains(&member.as_str()) {
             continue;
@@ -545,7 +569,7 @@ pub(super) fn diagnose_jsonpath_state(
             into.push(error(
                 SCHEMA_VALIDATION_FAILED,
                 at(here, ""),
-                field_not_supported_message(member),
+                field_of_other_query_language_message(JSONPATH, member, JSONATA),
             ));
         }
     }

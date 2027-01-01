@@ -251,7 +251,7 @@ async fn one_states_problems_follow_the_order_the_document_writes_its_members_in
 /// A DISTRIBUTED `Map` state whose `ItemBatcher` is `batcher`, as text.
 fn batched(batcher: &str) -> String {
     format!(
-        r#"{{"StartAt":"Batch","States":{{"Batch":{{"Type":"Map","ItemBatcher":{batcher},"ItemProcessor":{{"ProcessorConfig":{{"Mode":"DISTRIBUTED"}},"StartAt":"P","States":{{"P":{{"Type":"Pass","End":true}}}}}},"End":true}}}}}}"#
+        r#"{{"StartAt":"Batch","States":{{"Batch":{{"Type":"Map","ItemBatcher":{batcher},"ItemProcessor":{{"ProcessorConfig":{{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"}},"StartAt":"P","States":{{"P":{{"Type":"Pass","End":true}}}}}},"End":true}}}}}}"#
     )
 }
 

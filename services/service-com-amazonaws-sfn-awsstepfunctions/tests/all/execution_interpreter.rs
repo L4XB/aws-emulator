@@ -155,7 +155,7 @@ async fn iteration_states_compute_their_output_from_the_items_they_ran() {
         },
         RunCase {
             case: "a Map whose ItemSelector reads the item and its index",
-            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ItemsPath":"$.items","ItemSelector":{"id.$":"$$.Map.Item.Value.id","at.$":"$$.Map.Item.Index","batch.$":"$.batch"},"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED"},"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"End":true}}}"#,
+            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ItemsPath":"$.items","ItemSelector":{"id.$":"$$.Map.Item.Value.id","at.$":"$$.Map.Item.Index","batch.$":"$.batch"},"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"End":true}}}"#,
             input: r#"{"batch":"b1","items":[{"id":"a"},{"id":"b"}]}"#,
             expected: Expected::Output(
                 r#"[{"id":"a","at":0,"batch":"b1"},{"id":"b","at":1,"batch":"b1"}]"#,
@@ -188,7 +188,7 @@ async fn iteration_states_compute_their_output_from_the_items_they_ran() {
         RunCase {
             case: "a Distributed Map tolerating one failed item succeeds, with an entry \
                    per item",
-            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ToleratedFailureCount":1,"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED"},"StartAt":"C","States":{"C":{"Type":"Choice","Choices":[{"Variable":"$.ok","BooleanEquals":false,"Next":"F"}],"Default":"P"},"P":{"Type":"Pass","End":true},"F":{"Type":"Fail","Error":"ItemBroke"}}},"End":true}}}"#,
+            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ToleratedFailureCount":1,"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},"StartAt":"C","States":{"C":{"Type":"Choice","Choices":[{"Variable":"$.ok","BooleanEquals":false,"Next":"F"}],"Default":"P"},"P":{"Type":"Pass","End":true},"F":{"Type":"Fail","Error":"ItemBroke"}}},"End":true}}}"#,
             input: r#"[{"ok":true},{"ok":false}]"#,
             expected: Expected::Output(
                 r#"[{"ok":true},{"Status":"FAILED","Error":"ItemBroke"}]"#,
@@ -196,7 +196,7 @@ async fn iteration_states_compute_their_output_from_the_items_they_ran() {
         },
         RunCase {
             case: "a Distributed Map past its tolerated failures reports the threshold error",
-            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ToleratedFailureCount":1,"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED"},"StartAt":"F","States":{"F":{"Type":"Fail","Error":"ItemBroke"}}},"End":true}}}"#,
+            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ToleratedFailureCount":1,"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},"StartAt":"F","States":{"F":{"Type":"Fail","Error":"ItemBroke"}}},"End":true}}}"#,
             input: "[1,2]",
             expected: Expected::Failure("States.ExceedToleratedFailureThreshold"),
         },
@@ -404,7 +404,7 @@ async fn what_cannot_be_run_in_process_fails_rather_than_being_faked() {
             // never reaches a run: it is refused where the definition is submitted
             // (`tests/all/definition_named_values.rs`).
             case: "a Distributed Map's ItemReader whose InputType is not read",
-            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ItemReader":{"Resource":"arn:aws:states:::s3:getObject","ReaderConfig":{"InputType":"MANIFEST"},"Parameters":{"Bucket":"b","Key":"k"}},"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED"},"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"End":true}}}"#,
+            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ItemReader":{"Resource":"arn:aws:states:::s3:getObject","ReaderConfig":{"InputType":"MANIFEST"},"Parameters":{"Bucket":"b","Key":"k"}},"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"End":true}}}"#,
             input: "{}",
             expected: Expected::Failure("States.Runtime"),
         },
@@ -413,7 +413,7 @@ async fn what_cannot_be_run_in_process_fails_rather_than_being_faked() {
             // (`tests/all/map_result_writer.rs`); a `WriterConfig` asking for another
             // dataset — one JSON value per line — is still not written, and says so.
             case: "a Distributed Map's ResultWriter whose OutputType is not written",
-            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ResultWriter":{"Resource":"arn:aws:states:::s3:putObject","WriterConfig":{"OutputType":"JSONL"},"Parameters":{"Bucket":"b"}},"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED"},"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"End":true}}}"#,
+            definition: r#"{"StartAt":"M","States":{"M":{"Type":"Map","ResultWriter":{"Resource":"arn:aws:states:::s3:putObject","WriterConfig":{"OutputType":"JSONL"},"Parameters":{"Bucket":"b"}},"ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}},"End":true}}}"#,
             input: "[1]",
             expected: Expected::Failure("States.Runtime"),
         },

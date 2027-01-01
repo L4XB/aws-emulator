@@ -100,7 +100,7 @@ fn doubling_processor(execution_type: &str) -> Value {
 /// whole input the child was handed, which is the item itself.
 fn echo_processor() -> Value {
     json!({
-        "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+        "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
         "StartAt": "Echo",
         "States": {
             "Echo": {
@@ -116,7 +116,7 @@ fn echo_processor() -> Value {
 /// one carrying `false` fails at a `Fail` state.
 fn ok_or_fail_processor() -> Value {
     json!({
-        "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+        "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
         "StartAt": "Check",
         "States": {
             "Check": {
@@ -966,10 +966,16 @@ pub(crate) fn chained_mapping(mode: Option<&str>) -> String {
     }
     let mut processor = json!({ "StartAt": "Step0", "States": Value::Object(states) });
     if let Some(mode) = mode {
+        // A DISTRIBUTED processor runs each item as a child workflow execution, so the
+        // language requires it to name the type those children run as.
+        let config = match mode {
+            "DISTRIBUTED" => json!({ "Mode": mode, "ExecutionType": "STANDARD" }),
+            _ => json!({ "Mode": mode }),
+        };
         processor
             .as_object_mut()
             .expect("the processor is an object")
-            .insert("ProcessorConfig".to_string(), json!({ "Mode": mode }));
+            .insert("ProcessorConfig".to_string(), config);
     }
     json!({
         "StartAt": "Fan",

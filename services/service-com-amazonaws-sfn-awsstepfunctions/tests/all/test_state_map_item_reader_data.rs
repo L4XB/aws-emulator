@@ -45,7 +45,7 @@ const SELECTOR: &str =
 fn reader_state(reader: &str, members: &[&str]) -> String {
     let declared: String = members.iter().map(|member| format!("{member},")).collect();
     format!(
-        r#"{{"Type":"Map","ItemReader":{reader},{declared}"ItemProcessor":{{"ProcessorConfig":{{"Mode":"DISTRIBUTED"}},"StartAt":"P","States":{{"P":{{"Type":"Pass","End":true}}}}}},"End":true}}"#
+        r#"{{"Type":"Map","ItemReader":{reader},{declared}"ItemProcessor":{{"ProcessorConfig":{{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"}},"StartAt":"P","States":{{"P":{{"Type":"Pass","End":true}}}}}},"End":true}}"#
     )
 }
 

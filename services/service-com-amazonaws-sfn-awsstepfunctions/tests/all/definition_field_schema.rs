@@ -223,17 +223,27 @@ async fn a_field_the_state_type_does_not_declare_is_reported_at_the_state() {
             )
             .await;
             let reported = diagnostics(&body);
-            let expected = error_at(
-                SCHEMA_VALIDATION_FAILED,
-                &format!("/States/{STATE}"),
-                &format!("Field '{field}' is not supported"),
-            );
             // The per-type set is the UNION of what the two query languages give the
             // type, and this machine declares no `QueryLanguage`, so its states are
             // written in the one the language defaults to: a member JSONata reads its
             // data through (`Arguments`, `Output`) is a field the schema does not declare
-            // on such a state, and is reported exactly as a field of no type is.
-            let of_the_other_language = ["Arguments", "Output"].contains(field);
+            // on such a state, and is reported with the two languages and the field
+            // (`definition_owed_fields_and_figure_types.rs` pins that sentence) rather
+            // than as a field of no type at all.
+            let of_the_other_language =
+                ["Arguments", "Output"].contains(field) && declared.contains(field);
+            let stated = match of_the_other_language {
+                true => format!(
+                    "The QueryLanguage is set to 'JSONPath', but field '{field}' is only \
+                     supported for the 'JSONata' QueryLanguage"
+                ),
+                false => format!("Field '{field}' is not supported"),
+            };
+            let expected = error_at(
+                SCHEMA_VALIDATION_FAILED,
+                &format!("/States/{STATE}"),
+                &stated,
+            );
             if declared.contains(field) && !of_the_other_language {
                 assert!(
                     !reported.contains(&expected),

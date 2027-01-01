@@ -723,6 +723,58 @@ pub(super) fn reference_path_opening(path: &str) -> Option<&'static str> {
 /// is not quoted into it.
 const REFERENCE_PATH_OPENING: &str = "Initial '$' must be followed by '.' or '['";
 
+/// What a REFERENCE PATH's own parse says about a STEP of `path` written outside a
+/// subscript that names more than one node, or `None` when every step it writes names one.
+///
+/// A reference path "can identify only a single node in a JSON structure", so the steps it
+/// writes between its subscripts name ONE member each: the deep scan ([`DESCENDANT`]), which
+/// applies what follows it at every depth, and the wildcard ([`WILDCARD`]), which names
+/// every member of the value it is applied to, each name a LIST instead — text no run could
+/// place a value through. The diagnosis NAMES the step it could not admit, which is the one
+/// variable part of it, and the FIRST such step of the path is the one reported: one field
+/// is one problem to fix.
+///
+/// Read off the path's own text step by step, so a `*` or a `.` inside a QUOTED member name
+/// (`$['a.b']`, `$['*']`) is a character of that name rather than a step, and a subscript is
+/// left to the reading of subscripts ([`reference_path_subscript`], which states which
+/// characters one may open with): the two diagnoses are about different parts of a path, and
+/// this one is about the steps written outside them.
+pub(super) fn reference_path_step(path: &str) -> Option<&'static str> {
+    let mut rest = path.strip_prefix('$')?;
+    while !rest.is_empty() {
+        if rest.starts_with(DESCENDANT) {
+            return Some(DESCENDANT);
+        }
+        if let Some(tail) = rest.strip_prefix('[') {
+            // A subscript nothing closes is no subscript, and says nothing here.
+            let end = closing_bracket(tail)?;
+            rest = &tail[end + 1..];
+            continue;
+        }
+        let Some(tail) = rest.strip_prefix('.') else {
+            // Anything else after the root marker is what the OPENING diagnosis is about.
+            return None;
+        };
+        let end = tail.find(['.', '[']).unwrap_or(tail.len());
+        let (named, after) = tail.split_at(end);
+        if named == WILDCARD {
+            return Some(WILDCARD);
+        }
+        rest = after;
+    }
+    None
+}
+
+/// What the service states about a step of a reference path that names more than one node:
+/// that the step is illegal, and the step itself.
+///
+/// RECORDED text. The step is quoted as the path writes it — it is the subject of the
+/// sentence — and nothing else of the submitted value reaches the caller through it: WHICH
+/// field carried the path is what the diagnostic's own location names.
+pub(super) fn illegal_step_diagnosis(step: &str) -> String {
+    format!("Illegal '{step}'")
+}
+
 /// The member name the subscript `inside` names, read as the quoted string it opens with:
 /// the characters up to the matching quote, with a backslash escape standing for the
 /// character written after it — so a quote, a comma or a wildcard mark inside the string

@@ -346,7 +346,7 @@ async fn a_map_runs_item_counts_count_items_and_not_iterations() {
         let processor = match row.batcher {
             None => ok_or_fail_processor(),
             Some(_) => json!({
-                "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                 "StartAt": "C",
                 "States": {
                     "C": {

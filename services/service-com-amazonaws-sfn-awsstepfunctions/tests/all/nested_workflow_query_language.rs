@@ -41,11 +41,14 @@ use crate::state_machine_lifecycle::{
 /// The diagnostic code every schema problem of a definition is reported under.
 const SCHEMA_VALIDATION_FAILED: &str = "SCHEMA_VALIDATION_FAILED";
 
-/// What a schema diagnostic says about a field the language does not declare where it
-/// was written: RECORDED text, the one sentence this service states such a field by
-/// (`Field 'Retry' is not supported at /` for a definition carrying a state's member).
+/// What a schema diagnostic says about a data-flow field of the OTHER query language,
+/// written on a state this one is in effect for: RECORDED text, which names the language
+/// in effect, the field, and the language that field belongs to.
 fn field_not_supported(field: &str) -> String {
-    format!("Field '{field}' is not supported")
+    format!(
+        "The QueryLanguage is set to 'JSONata', but field '{field}' is only supported for \
+         the 'JSONPath' QueryLanguage"
+    )
 }
 
 /// The whole refusal `CreateStateMachine` answers one such diagnostic with.

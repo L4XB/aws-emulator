@@ -92,7 +92,7 @@ pub(crate) fn passing_processor() -> Value {
 pub(crate) fn passing_processor_for(label: &str) -> Value {
     let passes = format!("P{label}");
     json!({
-        "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+        "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
         "StartAt": passes.as_str(),
         "States": { passes.as_str(): { "Type": "Pass", "End": true } },
     })
@@ -103,7 +103,7 @@ pub(crate) fn passing_processor_for(label: &str) -> Value {
 /// `pub(crate)` for the same reason [`passing_processor`] is.
 pub(crate) fn ok_or_fail_processor() -> Value {
     json!({
-        "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+        "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
         "StartAt": "C",
         "States": {
             "C": {
@@ -858,7 +858,7 @@ async fn a_raised_limit_starts_the_items_the_run_was_holding() {
             json!(parking),
             json!({ "MaxConcurrency": declared }),
             json!({
-                "ProcessorConfig": { "Mode": "DISTRIBUTED" },
+                "ProcessorConfig": { "Mode": "DISTRIBUTED", "ExecutionType": "STANDARD" },
                 "StartAt": "Park",
                 "States": { "Park": { "Type": "Wait", "SecondsPath": "$.park", "End": true } },
             }),

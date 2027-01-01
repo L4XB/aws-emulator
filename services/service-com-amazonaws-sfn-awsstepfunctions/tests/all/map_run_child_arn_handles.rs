@@ -123,9 +123,9 @@ fn rows() -> Vec<Row> {
             items: 3,
         },
         Row {
-            case: "children of a processor naming no ExecutionType",
+            case: "STANDARD children of a Map state declaring a Label of its own",
             label: Some("plain"),
-            execution_type: None,
+            execution_type: Some("STANDARD"),
             express_children: false,
             items: 1,
         },

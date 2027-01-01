@@ -385,24 +385,23 @@ async fn a_selector_over_many_nodes_is_no_reference_path() {
     }
 }
 
-/// A `ResultPath` whose text carries no such subscript is left to the state that APPLIES
-/// it: the definition is created and the state reports the language's own reference-path
-/// failure.
+/// A `ResultPath` whose text carries no such subscript and no illegal STEP is left to the
+/// state that APPLIES it: the definition is created and the state reports the language's
+/// own reference-path failure.
 ///
 /// The counterpart of the rule above, and the reason it is stated over the SUBSCRIPTS: the
 /// diagnosis is about the `[` that could not be read, so a text carrying none — a
-/// subscript nothing closes, the wildcard written in the dot form, the deep scan — says
-/// nothing to the schema and is reported by the run that could not place a result through
-/// it. A text that is no PATH at all is a different rule: every member the language reads
-/// a path at is refused where it is submitted
-/// (`definition_path_root_marker.rs` pins that), so no such row belongs here.
+/// subscript nothing closes, a union of quoted member names — says nothing to the schema
+/// and is reported by the run that could not place a result through it. The two texts that
+/// DO carry an illegal step, the deep scan and the wildcard written in the dot form, are
+/// refused where they are submitted (`definition_reference_path_steps.rs` pins that), and
+/// so is a text that is no PATH at all (`definition_path_root_marker.rs`), so no such row
+/// belongs here.
 #[tokio::test]
 async fn a_result_path_carrying_no_such_subscript_fails_the_state_that_applies_it() {
     // (case, the ResultPath)
     let rows: &[(&str, &str)] = &[
         ("a subscript nothing closes", "$.a[0"),
-        ("the wildcard written in the dot form", "$.items.*"),
-        ("the deep scan", "$..items"),
         // A subscript that OPENS with a quoted name is one a reference path may carry,
         // so what is wrong with a union of them is what the run could not do with it.
         ("a union of quoted member names", "$['items','only']"),

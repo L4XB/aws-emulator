@@ -17,9 +17,11 @@
 //!
 //! 1. a member that belongs to Amazon EC2 capacity alone does not apply to Fargate capacity
 //!    ([`fargate_inapplicable_compute_resource_detail`]);
-//! 2. a launch template override may target only what the resources' own `instanceTypes`
+//! 2. a launch template is named by ONE of its two keys, never by both
+//!    ([`ambiguous_launch_template_reference_detail`]);
+//! 3. a launch template override may target only what the resources' own `instanceTypes`
 //!    covers ([`launch_template_override_targets_detail`]);
-//! 3. and two overrides may not target overlapping types once families are expanded
+//! 4. and two overrides may not target overlapping types once families are expanded
 //!    ([`overlapping_launch_template_overrides_detail`]).
 //!
 //! The LENGTH bounds those values are held to are the model's own, so they are applied by the
@@ -213,6 +215,17 @@ fn instance_type_covers(offered: &str, target: &str) -> bool {
 /// against the service that holds it ([`super::launch_templates`]).
 pub const MAX_LAUNCH_TEMPLATE_OVERRIDES: usize = 10;
 
+/// What AWS Batch answers a compute environment whose launch template reference names the
+/// template by its id AND by its name.
+///
+/// Recorded for `CreateComputeEnvironment` whose `computeResources.launchTemplate` carries both
+/// `launchTemplateId` and `launchTemplateName`, where the identical request naming the template
+/// by its id alone is accepted; the sentence states the rule and carries nothing of the request,
+/// and Batch's frontend wraps it in the envelope it words its own refusals in
+/// ([`super::client_exception_enveloped`]).
+pub const AMBIGUOUS_LAUNCH_TEMPLATE_REFERENCE: &str =
+    "One of LaunchTemplateId and LaunchTemplateName or LaunchTemplate.Overrides is required.";
+
 /// How many targets between those overrides, and how many `instanceTypes` entries, the rules
 /// below weigh.
 ///
@@ -310,6 +323,49 @@ pub fn overlapping_launch_template_overrides_detail(
     None
 }
 
+/// The detail a create whose launch template reference names the template by BOTH of its keys
+/// is refused with, and `None` when every reference it carries names it by at most one.
+///
+/// `LaunchTemplateSpecification` is "an object that represents a launch template that's
+/// associated with a compute resource. You must specify either the launch template ID or launch
+/// template name in the request, but not both", and `LaunchTemplateSpecificationOverride` states
+/// the same of itself — "if you specify the `launchTemplateId` you can't specify the
+/// `launchTemplateName` as well" (`smithy_query(query="shape",
+/// shape="LaunchTemplateSpecification,LaunchTemplateSpecificationOverride")`). A reference
+/// naming both keys names two templates, so the capacity it describes could be launched from
+/// either and Batch resolves neither: the create is refused
+/// ([`AMBIGUOUS_LAUNCH_TEMPLATE_REFERENCE`]) before the reference is resolved against the
+/// service that holds it ([`super::launch_templates`]) and nothing is stored.
+///
+/// Held over EVERY reference the resources carry — their own `launchTemplate` and the template
+/// each override names, bounded by [`MAX_LAUNCH_TEMPLATE_OVERRIDES`] — because the rule is the
+/// reference's rather than that one member's.
+pub fn ambiguous_launch_template_reference_detail(
+    resources: &ComputeResource,
+) -> Option<&'static str> {
+    let template = resources.launch_template.as_ref()?;
+    let named = |id: Option<&String>, name: Option<&String>| {
+        let stated = |value: Option<&String>| value.is_some_and(|value| !value.trim().is_empty());
+        stated(id) && stated(name)
+    };
+    let ambiguous = named(
+        template.launch_template_id.as_ref(),
+        template.launch_template_name.as_ref(),
+    ) || template
+        .overrides
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .take(MAX_LAUNCH_TEMPLATE_OVERRIDES)
+        .any(|stated| {
+            named(
+                stated.launch_template_id.as_ref(),
+                stated.launch_template_name.as_ref(),
+            )
+        });
+    ambiguous.then_some(AMBIGUOUS_LAUNCH_TEMPLATE_REFERENCE)
+}
+
 /// The detail a create whose `computeResources` breaks one of this module's whole-object rules
 /// is refused with, and `None` when it breaks none.
 ///
@@ -320,6 +376,9 @@ pub fn overlapping_launch_template_overrides_detail(
 /// ([`super::launch_templates`]) — and stores nothing.
 pub fn compute_resource_request_detail(resources: &ComputeResource) -> Option<String> {
     fargate_inapplicable_compute_resource_detail(resources)
+        .or_else(|| {
+            ambiguous_launch_template_reference_detail(resources).map(str::to_string)
+        })
         .or_else(|| launch_template_override_targets_detail(resources))
         .or_else(|| overlapping_launch_template_overrides_detail(resources))
 }

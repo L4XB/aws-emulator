@@ -30,6 +30,16 @@ pub const MAX_BULK_JOBS: usize = 50;
 /// there is nothing evictable left.
 pub const MAX_JOBS: usize = 500;
 
+/// How many NODES one multi-node parallel job may have
+/// (`RegisterJobDefinition$nodeProperties.numNodes`).
+///
+/// An EMULATOR bound: the member is a plain `Integer` with no range, and every node of such a
+/// job is a job record of this store ([`super::node_jobs`]), so a registration naming more than
+/// this answers the modelled `ClientException` — and every read that walks a job's nodes is
+/// capped by it, whatever a stored definition names. Sized at the jobs this store holds at
+/// once ([`MAX_JOBS`]): a job whose nodes could not all be held could never be placed.
+pub const MAX_JOB_NODES: usize = MAX_JOBS;
+
 /// Consumable resources kept at once. An EMULATOR-CHOSEN ceiling, not an AWS quota:
 /// `CreateConsumableResource` is a request anyone can repeat, so the store answers the
 /// modelled `ClientException` past this point rather than growing without bound.

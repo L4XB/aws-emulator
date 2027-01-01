@@ -250,7 +250,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // change event renders from that record, so the two projections of one
                     // container cannot disagree.
                     container: job.container.as_ref().map(batch::described_container),
-                    node_details: None,
+                    // "An object that represents the details of a node that's associated with a
+                    // multi-node parallel job" (`JobDetail$nodeDetails`): which NODE of such a
+                    // job this one is, and whether it is the main node — reported for a node and
+                    // for nothing else ([`crate::state::node_jobs`]).
+                    node_details: node_details(job),
                     node_properties: job.node_properties.clone(),
                     // "The array properties of the job, if it's an array job"
                     // (`JobDetail$arrayProperties`): the `size` and the summary its
@@ -325,5 +329,24 @@ fn array_properties(
         status_summary_last_updated_at: None,
         size: None,
         index: Some(index),
+    })
+}
+
+/// `JobDetail$nodeDetails` for one stored job: "An object that represents the details of a node
+/// that's associated with a multi-node parallel job."
+///
+/// A NODE reports its own `nodeIndex` ("the node index for the node. Node index numbering starts
+/// at zero") and whether it `isMainNode` ("specifies whether the current node is the main node for
+/// a multi-node parallel job"), which is the index the job's own `nodeProperties.mainNode` names;
+/// every other job reports no node details at all.
+fn node_details(job: &crate::state::Job) -> Option<NodeDetails> {
+    let index = job.node_index?;
+    let main_node = job
+        .node_properties
+        .as_ref()
+        .map(|properties| properties.main_node);
+    Some(NodeDetails {
+        node_index: Some(index),
+        is_main_node: main_node.map(|main| main == index),
     })
 }

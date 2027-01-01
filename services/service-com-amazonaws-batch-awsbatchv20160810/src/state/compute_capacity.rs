@@ -139,8 +139,11 @@ impl Job {
     /// in `RUNNABLE` until that task exists) — until it reaches a terminal status, after which
     /// it can run nothing more. A job still waiting in its queue has been given nothing, and
     /// an array PARENT runs no container of its own, so it reserves nothing: its children do.
+    /// Neither does a MULTI-NODE job once its nodes exist — but the job is what the scheduler
+    /// admitted onto the capacity, so the job holds it and its NODES do not hold it a second time
+    /// ([`super::node_jobs`]).
     pub fn holds_compute_capacity(&self) -> bool {
-        if is_terminal_status(&self.status) || self.array_size.is_some() {
+        if is_terminal_status(&self.status) || self.array_size.is_some() || self.is_node_child() {
             return false;
         }
         self.status == JOB_STARTING

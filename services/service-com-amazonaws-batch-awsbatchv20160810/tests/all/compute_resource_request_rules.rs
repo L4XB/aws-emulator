@@ -31,6 +31,11 @@
 //!    "`targetInstanceTypes` included within the same launch template override or across launch
 //!    template overrides can't overlap for the same compute environment" (the same doc) — and
 //!    such a create is refused naming the overlapping pair.
+//! 5. **A launch template is named by ONE of its two keys, never by both** — "you must specify
+//!    either the launch template ID or launch template name in the request, but not both"
+//!    (`smithy_query(query="shape", shape="LaunchTemplateSpecification")`), which each override
+//!    states of itself too — so a create (or an update) naming both is refused and nothing is
+//!    written, while the same request naming one key is accepted and reads it back.
 //!
 //! Each rule is asserted over a TABLE whose rows vary what it generalises over: the member and
 //! the compute type for rule 1, the length and where in the list it sits for rule 2, and the
@@ -506,4 +511,149 @@ async fn two_overrides_targeting_overlapping_instance_types_are_refused() {
             }
         }
     }
+}
+
+/// RULE 5: a launch template reference naming the template by BOTH keys is refused, whichever
+/// reference of the compute resources carries it, and no environment is created; the identical
+/// request naming it by ONE of them is accepted and reads that reference back.
+///
+/// `LaunchTemplateSpecification` is "an object that represents a launch template that's
+/// associated with a compute resource. You must specify either the launch template ID or launch
+/// template name in the request, but not both" and each override states the same of itself
+/// (`smithy_query(query="shape",
+/// shape="LaunchTemplateSpecification,LaunchTemplateSpecificationOverride")`).
+///
+/// The rows vary what the rule generalises over: WHICH keys the reference states (the id alone,
+/// the name alone, both, and an empty value beside one), and WHERE the reference sits (the
+/// resources' own `launchTemplate` and the template an override names).
+#[tokio::test]
+async fn a_launch_template_named_by_both_keys_is_refused() {
+    let batch = Batch::new();
+
+    // (case, the launchTemplate the create carries, whether the reference is ambiguous)
+    let rows: Vec<(&str, Value, bool)> = vec![
+        (
+            "the id alone",
+            json!({"launchTemplateId": "lt-0123456789abcdef0"}),
+            false,
+        ),
+        ("the name alone", json!({"launchTemplateName": "lt-one"}), false),
+        (
+            "both keys",
+            json!({
+                "launchTemplateId": "lt-0123456789abcdef0",
+                "launchTemplateName": "lt-one",
+            }),
+            true,
+        ),
+        (
+            "both keys beside a version",
+            json!({
+                "launchTemplateId": "lt-0123456789abcdef0",
+                "launchTemplateName": "lt-one",
+                "version": "$Default",
+            }),
+            true,
+        ),
+        (
+            "the id beside an EMPTY name, which names nothing",
+            json!({"launchTemplateId": "lt-0123456789abcdef0", "launchTemplateName": ""}),
+            false,
+        ),
+        (
+            "an override naming both keys, beside a reference naming one",
+            json!({
+                "launchTemplateName": "lt-one",
+                "overrides": [{
+                    "launchTemplateId": "lt-0123456789abcdef0",
+                    "launchTemplateName": "lt-two",
+                    "targetInstanceTypes": ["c5.large"],
+                }],
+            }),
+            true,
+        ),
+        (
+            "an override naming one key",
+            json!({
+                "launchTemplateName": "lt-one",
+                "overrides": [{
+                    "launchTemplateName": "lt-two",
+                    "targetInstanceTypes": ["c5.large"],
+                }],
+            }),
+            false,
+        ),
+    ];
+
+    for (index, (case, launch_template, ambiguous)) in rows.into_iter().enumerate() {
+        let name = format!("ce-launch-template-keys-{index}");
+        let mut resources = base("EC2");
+        resources["instanceTypes"] = json!(["c5"]);
+        resources["launchTemplate"] = launch_template.clone();
+        let answered = create(&batch, &name, resources).await;
+        if ambiguous {
+            assert_refused(
+                &batch,
+                case,
+                &name,
+                answered,
+                state::AMBIGUOUS_LAUNCH_TEMPLATE_REFERENCE,
+            )
+            .await;
+            continue;
+        }
+        let (status, body) = answered;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the create to be accepted, got {status} with {body}"
+        );
+        let stored = described_resources(&batch, case, &name).await;
+        assert_eq!(
+            stored["launchTemplate"]["launchTemplateId"],
+            launch_template["launchTemplateId"],
+            "case {case}: expected the reference read back, got {stored}"
+        );
+    }
+
+    // The same rule on the UPDATE of an environment created over one key: an update restating
+    // the reference ambiguously is refused too, and the stored reference is left as it was.
+    let name = "ce-launch-template-keys-update";
+    let mut resources = base("EC2");
+    resources["instanceTypes"] = json!(["c5"]);
+    resources["launchTemplate"] = json!({"launchTemplateName": "lt-one"});
+    let (status, body) = create(&batch, name, resources).await;
+    assert_eq!(
+        status, 200,
+        "case the update's environment: expected the create to be accepted, got {status} {body}"
+    );
+    let (status, body) = batch
+        .call(
+            "/v1/updatecomputeenvironment",
+            json!({
+                "computeEnvironment": name,
+                "computeResources": {
+                    "launchTemplate": {
+                        "launchTemplateId": "lt-0123456789abcdef0",
+                        "launchTemplateName": "lt-two",
+                    },
+                },
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case the ambiguous update: expected HTTP 400, got {status} with {body}"
+    );
+    let (stated, _request_id) = enveloped("the ambiguous update", &error_message(&body));
+    assert_eq!(
+        stated,
+        state::AMBIGUOUS_LAUNCH_TEMPLATE_REFERENCE,
+        "case the ambiguous update: expected the envelope to state the rule, got {stated:?}"
+    );
+    let stored = described_resources(&batch, "the ambiguous update", name).await;
+    assert_eq!(
+        stored["launchTemplate"]["launchTemplateName"],
+        json!("lt-one"),
+        "case the ambiguous update: the stored reference is left as it was, got {stored}"
+    );
 }

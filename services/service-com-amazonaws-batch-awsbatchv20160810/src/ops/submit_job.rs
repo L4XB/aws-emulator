@@ -585,6 +585,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 array_size,
                 array_index: None,
                 array_parent_id: None,
+                // And it is no NODE of a multi-node job: the nodes of such a job are brought
+                // into existence by the placement that schedules it to a host, each carrying its
+                // own index (`state::node_jobs`).
+                node_index: None,
+                node_parent_id: None,
                 // And nothing has read how long the work this job declares states it takes:
                 // that is read for a job carrying a `timeout` while it is live
                 // (`state::attempt_work`).

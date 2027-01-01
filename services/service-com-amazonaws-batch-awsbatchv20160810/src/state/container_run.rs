@@ -20,7 +20,9 @@
 //! declares its work as an Amazon ECS task runs the program that task's containers declare
 //! exactly as one carrying `containerProperties` runs its container's — the task's essential
 //! container being the one whose stop ends the task, and so the one whose program is performed
-//! ([`super::task_run_container`]).
+//! ([`super::task_run_container`]) — and every NODE of a multi-node parallel job runs the program
+//! the container of ITS node range declares, each node being a job of its own
+//! ([`super::node_jobs`]).
 //!
 //! # How the program is performed — and what \"performed\" excludes
 //!
@@ -733,6 +735,8 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// ECS task of its own — has no program to perform, so nothing was performed for it either.
     /// A job whose body IS such a task runs the program that task declares
     /// ([`task_run_container`]), so it is answered from the same record a container job's run is.
+    /// A MULTI-NODE job is never asked: its NODES run its program, each of them a job of its own
+    /// carrying the container its range declares ([`super::node_jobs`]).
     pub(super) fn container_run_of(&self, id: &str) -> Option<ContainerRun> {
         let job = self.jobs.get(id)?;
         if job.container.is_none()

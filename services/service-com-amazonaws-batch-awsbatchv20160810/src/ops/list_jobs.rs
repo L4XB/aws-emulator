@@ -286,11 +286,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 (None, Some(parent_id)) => {
                     state.array_children(parent_id).into_iter().cloned().collect()
                 }
-                // A multi-node parent's children, which `SubmitJob` creates none of (it
-                // answers 501 for `nodeOverrides`), so a parent that exists has no
-                // children to list and one that does not exist selects nothing: both are
-                // the same empty page.
-                (None, None) => Vec::new(),
+                // `multiNodeJobId`: "Specifying a multi-node parallel job ID with this
+                // parameter lists all nodes that are associated with the specified job." A
+                // multi-node job this store holds answers with its NODES, in node-index order
+                // (`state::node_jobs`); an id that names no such job — or one whose nodes do not
+                // exist yet, because it has not been placed — selects nothing.
+                (None, None) => match input.multi_node_job_id.as_deref() {
+                    Some(parent_id) => {
+                        state.node_children(parent_id).into_iter().cloned().collect()
+                    }
+                    None => Vec::new(),
+                },
             };
             // The summary of each selected ARRAY PARENT, counted from its children's own
             // records while the store is still held, so a parent's page entry reports the
@@ -404,6 +410,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into_iter()
             .map(|job| {
                 let array_properties = array_properties(&job, &array_summaries);
+                let node_properties = node_properties(&job);
                 JobSummary {
                     job_arn: Some(job.job_arn),
                     job_id: job.job_id,
@@ -421,7 +428,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         reason: container.reason,
                     }),
                     array_properties,
-                    node_properties: None,
+                    // "An object that represents the node properties of a multi-node parallel
+                    // job" (`JobSummary$nodeProperties`): which node of such a job this one is,
+                    // reported for a node and for nothing else (`state::node_jobs`).
+                    node_properties,
                     job_definition: Some(job.job_definition_arn),
                     is_cancelled: Some(job.is_cancelled),
                     is_terminated: Some(job.is_terminated),
@@ -443,6 +453,19 @@ type ArraySummaries = ::std::collections::HashMap<
     String,
     (::std::collections::HashMap<String, i32>, i64),
 >;
+
+/// `JobSummary$nodeProperties` for one listed job: which NODE of a multi-node parallel job it is
+/// — its `nodeIndex`, whether it `isMainNode` and the `numNodes` of the job it belongs to — and
+/// nothing at all for every job that is not a node.
+fn node_properties(job: &crate::state::Job) -> Option<NodePropertiesSummary> {
+    let index = job.node_index?;
+    let properties = job.node_properties.as_ref();
+    Some(NodePropertiesSummary {
+        node_index: Some(index),
+        num_nodes: properties.map(|properties| properties.num_nodes),
+        is_main_node: properties.map(|properties| properties.main_node == index),
+    })
+}
 
 /// `JobSummary$arrayProperties` for one listed job.
 ///

@@ -206,7 +206,12 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// onto. An `UNMANAGED` environment (whose instances the caller registers, of which this
     /// store holds none), a `DISABLED` one (Batch places no job on it) and one still
     /// `CREATING` or `DELETING` offer none, so a queue with only those leaves its jobs
-    /// waiting in `RUNNABLE`. Of the candidates, the queue's own order decides:
+    /// waiting in `RUNNABLE`. A candidate must also be able to LAUNCH the host the job's own
+    /// body demands ([`Self::environment_launches_for_job`]): a job asking for an instance type
+    /// an environment cannot launch could never be scheduled to a host of it, so that
+    /// environment is no candidate for it and a job no environment can launch for waits in
+    /// `RUNNABLE` ([`super::instance_requirements`]). Of the candidates, the queue's own order
+    /// decides:
     /// "compute environments are tried in ascending order ... the compute environment with a
     /// lower order integer value is tried for job placement first"
     /// (`ComputeEnvironmentOrder$order`).
@@ -222,14 +227,14 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             return None;
         }
         let queue = self.job_queue(&job.job_queue_arn)?;
+        let demanded = self.job_demanded_instance_types(id);
         queue
             .compute_environment_order
             .iter()
             .filter_map(|entry| {
                 let environment = self.compute_environment(&entry.compute_environment)?;
-                let offers_capacity = environment.ce_type == CE_TYPE_MANAGED
-                    && environment.state == STATE_ENABLED
-                    && matches!(environment.status.as_str(), STATUS_VALID | STATUS_UPDATING);
+                let offers_capacity = environment.offers_placement_capacity()
+                    && self.environment_launches_for_job(environment, &demanded);
                 offers_capacity.then_some((entry.order, environment))
             })
             .min_by_key(|(order, _)| *order)
@@ -270,6 +275,10 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     ///
     /// A queue with no capacity places nothing, so a job resting in `RUNNABLE` records no
     /// attempt — there has been none.
+    ///
+    /// A MULTI-NODE job is placed as its NODES: the placement brings one job per node into
+    /// existence, each placed as its own task of the same cluster ([`node_jobs`]), because that
+    /// is what the job's work IS — the job itself runs no container.
     pub(super) fn place_job(&mut self, id: &str) -> bool {
         let Some(cluster) = self.placement_environment(id).map(|environment| {
             environment
@@ -287,6 +296,14 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             .and_then(|job| arn_region(&job.job_arn))
             .unwrap_or(DEFAULT_REGION)
             .to_string();
+        if self.jobs.get(id).is_some_and(Job::is_node_parent) {
+            let at = self
+                .jobs
+                .get(id)
+                .and_then(|job| job.next_phase_due_at)
+                .unwrap_or_else(now_millis);
+            return self.materialize_node_jobs(id, &cluster, at);
+        }
         let task_id = self.new_uuid().replace('-', "");
         let task_arn = ecs_task_arn(&region, &cluster, &task_id);
         self.record_placement(id, task_arn, &task_id, &region);
@@ -388,10 +405,12 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     ///
     /// Called from the ONE place a job enters `RUNNABLE`, so the decision is taken once
     /// per entry and from the instant the job entered, never from the instant a reader
-    /// looked.
+    /// looked. Whether what the job waits for is capacity that can never launch the host it
+    /// demands is recorded with it ([`Self::record_resource_requirement_hold`]).
     pub(super) fn arm_placement(&mut self, id: &str, at: i64) {
         let due = self.placement_due_at(id, at);
         self.set_job_due(id, due);
+        self.record_resource_requirement_hold(id);
     }
 
     /// Owe the placement span again to every job resting in `RUNNABLE` whose queue the
@@ -421,9 +440,16 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                     && job.task_dispatch == JobTaskDispatch::Waiting
             })
             .map(|job| job.job_id.clone())
-            .filter(|id| self.job_is_placeable(id))
             .collect();
         for id in resting {
+            // What the capacity published here makes of the host this job demands is recorded
+            // with the placement it arms: an environment that can launch it lifts the hold, and
+            // one that cannot is what the job is reported as waiting on
+            // ([`super::instance_requirements`]).
+            self.record_resource_requirement_hold(&id);
+            if !self.job_is_placeable(&id) {
+                continue;
+            }
             let due = self.resting_placement_due_at(&id, at);
             self.set_job_due(&id, due);
         }

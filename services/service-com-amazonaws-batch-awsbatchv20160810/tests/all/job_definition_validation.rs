@@ -223,6 +223,63 @@ async fn a_multi_node_definition_main_node_must_be_fewer_than_num_nodes() {
     }
 }
 
+/// RULE: every NODE of a multi-node parallel job is a job record of this store, so a
+/// definition naming more nodes than the store holds at once describes a job that could never
+/// be placed and is refused with the quota sentence this service words a store bound in
+/// ([`state::limits::MAX_JOB_NODES`]) with nothing stored — while a count AT the bound, and the
+/// counts a multi-node job really uses, are accepted and read back.
+///
+/// Rows walk the published bound: one node, a handful, the bound itself, one past it and far
+/// past it.
+#[tokio::test]
+async fn a_multi_node_definition_may_not_name_more_nodes_than_the_store_holds() {
+    let batch = Batch::new();
+    let at = i64::try_from(state::limits::MAX_JOB_NODES).unwrap_or(i64::MAX);
+    // (case, numNodes, whether AWS's own bound admits it here)
+    let rows: &[(&str, i64, bool)] = &[
+        ("one node", 1, true),
+        ("a handful of nodes", 8, true),
+        ("exactly the bound", at, true),
+        ("one node past the bound", at + 1, false),
+        ("far past the bound", at * 1_000, false),
+    ];
+
+    for (index, (case, num_nodes, admitted)) in rows.iter().enumerate() {
+        let name = format!("jd-numnodes-{index}");
+        let body = json!({
+            "jobDefinitionName": &name,
+            "type": "multinode",
+            "nodeProperties": {
+                "numNodes": num_nodes,
+                "mainNode": 0,
+                "nodeRangeProperties": [
+                    {"targetNodes": format!("0:{}", num_nodes - 1), "container": container()}
+                ],
+            },
+        });
+        if *admitted {
+            accepted(&batch, case, body).await;
+            let (_, described) = batch
+                .call(
+                    "/v1/describejobdefinitions",
+                    json!({"jobDefinitionName": &name}),
+                )
+                .await;
+            assert_eq!(
+                described["jobDefinitions"][0]["nodeProperties"]["numNodes"].as_i64(),
+                Some(*num_nodes),
+                "case {case:?}: the stored revision reports what was registered, got {described}"
+            );
+        } else {
+            let detail = state::quota_message(
+                "nodes for one multi-node parallel job",
+                state::limits::MAX_JOB_NODES,
+            );
+            refused(&batch, case, &name, body, &detail).await;
+        }
+    }
+}
+
 /// RULE: the sentence a `mainNode`-out-of-range refusal states is FIXED — it names the
 /// index that is out of range and the member it must be below, and carries no member path
 /// and neither submitted value — so every request that breaks the relation is refused with

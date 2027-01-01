@@ -311,7 +311,7 @@ const MAX_INSTANCE_TYPE_CANDIDATES: usize = 256;
 
 /// The types the `instanceTypes` entries `stated` offer, in the order they are read, bounded by
 /// [`MAX_MATCHED_INSTANCE_TYPE_ENTRIES`] and [`MAX_INSTANCE_TYPE_CANDIDATES`].
-fn candidate_instance_types(stated: &[String]) -> Vec<String> {
+pub(super) fn candidate_instance_types(stated: &[String]) -> Vec<String> {
     let mut candidates: Vec<String> = Vec::new();
     for entry in stated.iter().take(MAX_MATCHED_INSTANCE_TYPE_ENTRIES) {
         if candidates.len() >= MAX_INSTANCE_TYPE_CANDIDATES {

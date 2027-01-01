@@ -503,6 +503,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if node_properties.main_node >= node_properties.num_nodes {
                 return Err(client_exception(crate::state::MAIN_NODE_OUT_OF_RANGE));
             }
+            // And how many NODES one such job may have: every node of a multi-node parallel job
+            // is a job record of this store (`state::node_jobs`), and `numNodes` targets a plain
+            // `Integer` with no range, so a body naming more than this store holds describes a
+            // job that could never be placed and is refused with the quota sentence this service
+            // words a store bound in (`state::limits::MAX_JOB_NODES`).
+            if usize::try_from(node_properties.num_nodes)
+                .is_ok_and(|nodes| nodes > crate::state::limits::MAX_JOB_NODES)
+            {
+                return Err(client_exception(&crate::state::quota_message(
+                    "nodes for one multi-node parallel job",
+                    crate::state::limits::MAX_JOB_NODES,
+                )));
+            }
         }
 
         // THE FARGATE RESERVATION: "For jobs that are running on Fargate resources, then

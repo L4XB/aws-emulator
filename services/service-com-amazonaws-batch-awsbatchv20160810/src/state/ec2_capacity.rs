@@ -317,7 +317,11 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// A job needs capacity from the instant it is accepted until it reaches a terminal
     /// status, and a job of a queue that orders this environment is a job this environment may
     /// have to hold. An array PARENT is not counted: it runs no container of its own, so it
-    /// asks for no capacity — its children do ([`Self::advance_array_parents`]).
+    /// asks for no capacity — its children do ([`Self::advance_array_parents`]) — and neither is
+    /// one NODE of a multi-node job, whose capacity the job itself asks for
+    /// ([`super::node_jobs`]). Neither is a job
+    /// demanding a host THIS environment cannot launch ([`Self::environment_launches_for_job`]):
+    /// such a job is never placed on it, so it is no demand of its to scale out for.
     ///
     /// Costs one walk of the queues this store holds ([`limits::MAX_JOB_QUEUES`]), each of
     /// whose orders is bounded ([`limits::MAX_COMPUTE_ENVIRONMENT_ORDER_ENTRIES`]), plus one
@@ -325,6 +329,9 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// bounds ([`limits::MAX_JOBS`]) — so what one request costs is decided by what the store
     /// holds and never by the size of a list the request named.
     fn vcpu_demand_on(&self, environment_arn: &str) -> i32 {
+        let Some(environment) = self.compute_environment(environment_arn) else {
+            return 0;
+        };
         let queues: Vec<&String> = self
             .job_queues
             .values()
@@ -345,6 +352,11 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
                 .flatten()
                 .filter_map(|id| self.jobs.get(id))
                 .filter(|job| job.array_size.is_none() && !is_terminal_status(&job.status))
+                .filter(|job| !job.is_node_child())
+                .filter(|job| {
+                    let demanded = self.job_demanded_instance_types(&job.job_id);
+                    self.environment_launches_for_job(environment, &demanded)
+                })
             {
                 demand = demand.saturating_add(job_vcpus(job));
             }

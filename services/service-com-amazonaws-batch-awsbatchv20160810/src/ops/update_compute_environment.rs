@@ -592,6 +592,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             merge_compute_resources(resource, update).map_err(refuse)?;
             validate_vcpus(resource).map_err(refuse)?;
+            // The launch template the resources REFERENCE is named by one of its two keys
+            // wherever that reference is stated, so an update restating it ambiguously is
+            // refused exactly as a create stating it that way is
+            // (`state::ambiguous_launch_template_reference_detail`), inside the envelope
+            // Batch's frontend words its own refusals in, and nothing is written.
+            if let Some(detail) = batch::ambiguous_launch_template_reference_detail(resource) {
+                return Err(UpdateComputeEnvironmentErrorModeled::ClientException(
+                    batch::client_exception_enveloped(detail),
+                )
+                .into());
+            }
         }
 
         if let Some(requested_state) = input.state {

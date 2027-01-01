@@ -487,13 +487,13 @@ async fn a_page_size_outside_the_published_range_is_refused() {
         );
     }
 
-    // One step past either published bound is refused with HTTP 400 and EC2's own code for a
-    // page size it will not page with, naming the member, the value and the bound that value
-    // missed — the same code and sentence every other paged describe of this crate answers
-    // there.
+    // One step past either published bound is refused with HTTP 400 and the code EC2 answers for
+    // a parameter carrying a value it cannot use, in THIS operation's own recorded sentence: the
+    // member as the MODEL declares it, the value the request sent and the bound that value
+    // missed, which is the sentence its sibling VPC and subnet describes word too.
     for (size, code, bound) in [
-        (MIN_PAGE_SIZE - 1, "InvalidMaxResults", MIN_PAGE_SIZE),
-        (MAX_PAGE_SIZE + 1, "InvalidMaxResults", MAX_PAGE_SIZE),
+        (MIN_PAGE_SIZE - 1, "InvalidParameterValue", MIN_PAGE_SIZE),
+        (MAX_PAGE_SIZE + 1, "InvalidParameterValue", MAX_PAGE_SIZE),
     ] {
         let case = format!("the page size {size}, one step past a published bound");
         let (status, body) = call(
@@ -516,7 +516,7 @@ async fn a_page_size_outside_the_published_range_is_refused() {
         // declares, the value the request sent, and the bound that value missed — all three
         // taken from the request and the model rather than written into the handler.
         let message = error_message(&body);
-        for part in ["maxResults", &size.to_string(), &bound.to_string()] {
+        for part in ["MaxResults", &size.to_string(), &bound.to_string()] {
             assert!(
                 message.contains(part),
                 "case {case:?}: expected the refusal to name {part:?}, got message \

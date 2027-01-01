@@ -14,14 +14,16 @@
 //!
 //! Every row is a distinct input along what the rule generalises over:
 //!
-//! * WHICH READ answers — ten paged reads, each with the code and the sentence recorded for it;
+//! * WHICH READ answers — seventeen paged reads, each with the code and the sentence recorded for
+//!   it;
 //! * WHICH BOUND the value missed, and HOW FAR outside it is — one page past a bound and far
 //!   past it, so the sentence states the bound rather than the distance;
-//! * WHICH SENTENCE that read words — the core validator's, with the comparison worded `less` or
-//!   `smaller` and the member spelled as the model declares it or as the wire spells it; the
-//!   parameter layer's clause, which states no reason at all; the sentences that state the whole
-//!   permitted interval, the one bound the value may not pass, or the smallest page the read
-//!   serves;
+//! * WHICH SENTENCE that read words — the core validator's, with the comparison worded `less`,
+//!   `smaller` or excluding the bound altogether and the member spelled as the model declares it
+//!   or as the wire spells it; the parameter layer's clause, which states no reason at all; AWS's
+//!   own validation clause for the value; the sentences that quote the value and state the whole
+//!   window, state the whole permitted interval or range, the one bound the value may not pass,
+//!   or the smallest page the read serves;
 //! * and the CODE, which differs per read and per bound: the last rows are a paged read whose own
 //!   refusal is NOT recorded, which keeps EC2's own page-size code and the sentence every such
 //!   read answers on either bound — so what the rows above show is each read's own recorded
@@ -74,6 +76,40 @@ fn validator_sentence(value: &str, parameter: &str, comparison: &str, bound: i64
     format!(
         "Value ( {value} ) for parameter {parameter} is invalid. Expecting a value {comparison} \
          than or equal to {bound}."
+    )
+}
+
+/// That same validator sentence with the bound EXCLUDED — "greater than 5" rather than "greater
+/// than or equal to 5" — which is how it reads on the reads recorded answering it that way.
+fn validator_sentence_past_bound(
+    value: &str,
+    parameter: &str,
+    comparison: &str,
+    bound: i64,
+) -> String {
+    format!(
+        "Value ( {value} ) for parameter {parameter} is invalid. Expecting a value {comparison} \
+         than {bound}."
+    )
+}
+
+/// The sentence that QUOTES the value the request sent and then states the whole window of page
+/// sizes the read serves, naming the member twice.
+fn quoted_value_within_range(value: &str, parameter: &str, window: (i64, i64)) -> String {
+    let (minimum, maximum) = window;
+    format!(
+        "Invalid value '{value}' for parameter {parameter}. {parameter} must be between {minimum} \
+         and {maximum}."
+    )
+}
+
+/// AWS's own validation clause for a page size past the largest page a read serves, inside the
+/// envelope AWS states it in: the member as AWS's model layer names it, the value as the request
+/// sent it and the bound it had to stay inside.
+fn validation_clause_past_ceiling(value: &str, parameter: &str, bound: i64) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{parameter}' failed to satisfy \
+         constraint: Member must have value less than or equal to {bound}"
     )
 }
 
@@ -303,6 +339,144 @@ async fn a_page_size_outside_a_reads_range_carries_that_reads_own_code_and_sente
             message: "The maximum number of results per page must be in the range [1:1,000]."
                 .to_string(),
         },
+        // The two application-status reads of a CHECK quote the value and then state the whole
+        // window of page sizes they serve, naming the member as the model declares it, under the
+        // code EC2 answers for a parameter carrying a value it cannot use — each off its own
+        // published range (`DescribeApplicationStatusCheckAssociationsMaxResults` 5..1000,
+        // `DescribeApplicationStatusChecksMaxResults` 5..100), so the numbers a row states are
+        // that read's own.
+        Row {
+            case: "below the check association floor, which quotes the value and its window",
+            action: "DescribeApplicationStatusCheckAssociations",
+            extra: Vec::new(),
+            max_results: "4",
+            code: INVALID_PARAMETER_VALUE,
+            message: quoted_value_within_range("4", "MaxResults", (5, 1000)),
+        },
+        Row {
+            case: "past the check association ceiling, in that same window sentence",
+            action: "DescribeApplicationStatusCheckAssociations",
+            extra: Vec::new(),
+            max_results: "1001",
+            code: INVALID_PARAMETER_VALUE,
+            message: quoted_value_within_range("1001", "MaxResults", (5, 1000)),
+        },
+        Row {
+            case: "below the application status check floor, whose window ends at 100",
+            action: "DescribeApplicationStatusChecks",
+            extra: Vec::new(),
+            max_results: "4",
+            code: INVALID_PARAMETER_VALUE,
+            message: quoted_value_within_range("4", "MaxResults", (5, 100)),
+        },
+        Row {
+            case: "far past the application status check ceiling, in that same window sentence",
+            action: "DescribeApplicationStatusChecks",
+            extra: Vec::new(),
+            max_results: "10000",
+            code: INVALID_PARAMETER_VALUE,
+            message: quoted_value_within_range("10000", "MaxResults", (5, 100)),
+        },
+        // The ClassicLink instance read is refused by the core validator with the bound EXCLUDED,
+        // naming the member in the lowerCamel the wire spells it
+        // (`DescribeClassicLinkInstancesMaxResults`, 5..1000).
+        Row {
+            case: "below the ClassicLink instance floor, stated exclusively",
+            action: "DescribeClassicLinkInstances",
+            extra: Vec::new(),
+            max_results: "4",
+            code: INVALID_PARAMETER_VALUE,
+            message: validator_sentence_past_bound("4", "maxResults", "greater", 5),
+        },
+        Row {
+            case: "past the ClassicLink instance ceiling, stated exclusively",
+            action: "DescribeClassicLinkInstances",
+            extra: Vec::new(),
+            max_results: "1001",
+            code: INVALID_PARAMETER_VALUE,
+            message: validator_sentence_past_bound("1001", "maxResults", "smaller", 1000),
+        },
+        // The aggregated application-status read states the member and the largest page it serves
+        // and nothing of the request (`DescribeApplicationStatusMaxResults`, 1..100). Its words
+        // are the CEILING's, so the floor keeps the code and the sentence every read whose own
+        // refusal is not recorded answers — the two rows below are one read answering each bound
+        // differently.
+        Row {
+            case: "past the application status ceiling, which states the maximum it serves",
+            action: "DescribeApplicationStatus",
+            extra: Vec::new(),
+            max_results: "101",
+            code: INVALID_PARAMETER_VALUE,
+            message: "The value of maxResults exceeds the maximum of 100.".to_string(),
+        },
+        Row {
+            case: "a page of none, below the application status floor, whose words are the \
+                   ceiling's",
+            action: "DescribeApplicationStatus",
+            extra: Vec::new(),
+            max_results: "0",
+            code: INVALID_PARAMETER_VALUE,
+            message: validator_sentence("0", "maxResults", "greater", 1),
+        },
+        // The instance event window read is refused at AWS's MODEL layer, whose clause names the
+        // page size as that layer names it (`ResultRange`, 20..500). A page BELOW its floor is one
+        // this read SERVES, so only the ceiling is refused.
+        Row {
+            case: "past the instance event window ceiling, in AWS's validation clause",
+            action: "DescribeInstanceEventWindows",
+            extra: Vec::new(),
+            max_results: "501",
+            code: INVALID_PARAMETER_VALUE,
+            message: validation_clause_past_ceiling("501", "maxResults", 500),
+        },
+        Row {
+            case: "far past the instance event window ceiling, in that same clause",
+            action: "DescribeInstanceEventWindows",
+            extra: Vec::new(),
+            max_results: "10000",
+            code: INVALID_PARAMETER_VALUE,
+            message: validation_clause_past_ceiling("10000", "maxResults", 500),
+        },
+        // The instance TOPOLOGY read states the whole range of page sizes it serves and nothing of
+        // the request (`DescribeInstanceTopologyMaxResults`, 1..100), whichever end the value fell
+        // outside.
+        Row {
+            case: "a page of none, below the instance topology floor",
+            action: "DescribeInstanceTopology",
+            extra: Vec::new(),
+            max_results: "0",
+            code: INVALID_PARAMETER_VALUE,
+            message: "The maximum number of results per page must be in the range [1:100]."
+                .to_string(),
+        },
+        Row {
+            case: "past the instance topology ceiling, in that same range sentence",
+            action: "DescribeInstanceTopology",
+            extra: Vec::new(),
+            max_results: "101",
+            code: INVALID_PARAMETER_VALUE,
+            message: "The maximum number of results per page must be in the range [1:100]."
+                .to_string(),
+        },
+        // The internet gateway read words the core validator's sentence naming the member as the
+        // MODEL declares it and ADMITTING the bound (`DescribeInternetGatewaysMaxResults`,
+        // 5..1000), with the comparison read off the bound that was missed.
+        Row {
+            case: "below the internet gateway floor, naming the member as the model declares it",
+            action: "DescribeInternetGateways",
+            extra: Vec::new(),
+            max_results: "4",
+            code: INVALID_PARAMETER_VALUE,
+            message: validator_sentence("4", "MaxResults", "greater", 5),
+        },
+        Row {
+            case: "past the internet gateway ceiling, worded `smaller`",
+            action: "DescribeInternetGateways",
+            extra: Vec::new(),
+            max_results: "1001",
+            code: INVALID_PARAMETER_VALUE,
+            message: validator_sentence("1001", "MaxResults", "smaller", 1000),
+        },
         // The control: a paged read whose own refusal is NOT recorded keeps EC2's own page-size
         // code and the sentence every such read answers, on either bound — so what the rows above
         // show is each read's own recorded answer rather than a new default.
@@ -426,6 +600,43 @@ async fn every_published_bound_is_a_page_size_the_read_serves() {
         },
         Served {
             action: "DescribeTransitGatewayConnects",
+            extra: Vec::new(),
+            page_sizes: &["5", "1000"],
+        },
+        // The reads whose own refusals the rows above pin: each published bound is a page size
+        // they serve, so those refusals are about the bound rather than about naming a page size.
+        Served {
+            action: "DescribeApplicationStatusCheckAssociations",
+            extra: Vec::new(),
+            page_sizes: &["5", "1000"],
+        },
+        Served {
+            action: "DescribeApplicationStatusChecks",
+            extra: Vec::new(),
+            page_sizes: &["5", "100"],
+        },
+        Served {
+            action: "DescribeClassicLinkInstances",
+            extra: Vec::new(),
+            page_sizes: &["5", "1000"],
+        },
+        Served {
+            action: "DescribeApplicationStatus",
+            extra: Vec::new(),
+            page_sizes: &["1", "100"],
+        },
+        Served {
+            action: "DescribeInstanceEventWindows",
+            extra: Vec::new(),
+            page_sizes: &["20", "500"],
+        },
+        Served {
+            action: "DescribeInstanceTopology",
+            extra: Vec::new(),
+            page_sizes: &["1", "100"],
+        },
+        Served {
+            action: "DescribeInternetGateways",
             extra: Vec::new(),
             page_sizes: &["5", "1000"],
         },

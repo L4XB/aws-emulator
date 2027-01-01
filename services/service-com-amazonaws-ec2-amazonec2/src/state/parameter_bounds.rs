@@ -1319,9 +1319,13 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
     // it and the largest page it serves, under the parameter-value code
     // (`smithy_query(query="operation",operation="DescribeApplicationStatus")` reports
     // `DescribeApplicationStatusMaxResults`, `@range` 1..100, so the bound it states is its own).
+    // Only that sentence is recorded, so a page size below the floor keeps the sentence every
+    // read whose own floor wording is not recorded answers — under THIS read's own code, because
+    // one validator answers a page size it will not page with at either end of the window and its
+    // code is not this service's page-size one.
     RecordedPageSizeRefusal {
         input_shape: "DescribeApplicationStatusRequest",
-        below_smallest_code: INVALID_MAX_RESULTS,
+        below_smallest_code: INVALID_PARAMETER_VALUE,
         above_largest_code: INVALID_PARAMETER_VALUE,
         wording: PageSizeWording::ValueExceedsMaximum {
             parameter: DEFAULT_PAGE_SIZE_WORDING.0,
@@ -1734,6 +1738,86 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
             parameter: DEFAULT_PAGE_SIZE_WORDING.0,
         },
     },
+    // The ClassicLink instance read is refused by EC2's core parameter validator, which names the
+    // member in the lowerCamel the wire spells it and EXCLUDES the bound it states ("greater than
+    // 5" for the floor of the range its `DescribeClassicLinkInstancesMaxResults` publishes,
+    // `@range` 5..1000 — `smithy_query(query="operation",operation="DescribeClassicLinkInstances")`
+    // — so the bound it names is its own), under the code EC2 answers for a parameter carrying a
+    // value it cannot use rather than this service's own page-size code. Its caller recorded the
+    // FLOOR sentence; the ceiling words that same validator's sentence off its own bound
+    // ("smaller than 1000"), because whether a surface's sentence ADMITS the bound or excludes it
+    // is a property of the words that surface uses and not of the end of the range they state —
+    // which is why the one `clause` covers both ends here, exactly as it does for the security
+    // group describe whose refusals were recorded at either end of its own range.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeClassicLinkInstancesRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameter {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+            clause: "than",
+        },
+    },
+    // The application-status CHECK read quotes the value and then states the whole window of page
+    // sizes it serves, naming the member as the model declares it
+    // (`smithy_query(query="operation",operation="DescribeApplicationStatusChecks")` reports
+    // `DescribeApplicationStatusChecksMaxResults`, `@range` 5..100, so the bounds the sentence
+    // states are its own — [`APPLICATION_STATUS_CHECKS_PAGE_SIZE_RANGE`]), under the code EC2
+    // answers for a parameter carrying a value it cannot use. The sentence names both bounds, so
+    // it is this surface's answer on either one — the same sentence the ASSOCIATION read beside it
+    // words off its own range.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeApplicationStatusChecksRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::InvalidValueWithinRange {
+            parameter: "MaxResults",
+            published: APPLICATION_STATUS_CHECKS_PAGE_SIZE_RANGE,
+        },
+    },
+    // The instance event window read is refused at AWS's MODEL layer: its answer is that layer's
+    // own validation clause for the value, naming the page size in the lowerCamel the wire spells
+    // it (`ResultRange`, `@range` 20..500 —
+    // `smithy_query(query="operation",operation="DescribeInstanceEventWindows")` — so the bound
+    // the clause states is its own), under the code EC2 answers for a parameter carrying a value it
+    // cannot use. Recorded past its CEILING: a page BELOW its published floor is one this read
+    // serves ([`crate::service::PAGE_SIZES_SERVED_OUTSIDE_THE_MODELLED_RANGE`]), so the floor here
+    // is only ever reached by a value that is no page size at all.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeInstanceEventWindowsRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValidationClause {
+            parameter: DEFAULT_PAGE_SIZE_WORDING.0,
+        },
+    },
+    // The instance TOPOLOGY read states the whole range of page sizes it serves and nothing of the
+    // request (`smithy_query(query="operation",operation="DescribeInstanceTopology")` reports
+    // `DescribeInstanceTopologyMaxResults`, `@range` 1..100, so the bounds it states are its own —
+    // [`INSTANCE_TOPOLOGY_PAGE_SIZE_RANGE`]), whichever end the value fell outside, under the code
+    // EC2 answers for a parameter carrying a value it cannot use.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeInstanceTopologyRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ResultsPerPageWithinRange {
+            published: INSTANCE_TOPOLOGY_PAGE_SIZE_RANGE,
+        },
+    },
+    // The internet gateway read is refused by that same core parameter validator naming the member
+    // as the MODEL declares it and ADMITTING the bound it states
+    // (`smithy_query(query="operation",operation="DescribeInternetGateways")` reports
+    // `DescribeInternetGatewaysMaxResults`, `@range` 5..1000, so the bound it names is its own),
+    // under the parameter-value code — the same pair the VPC and subnet describes beside it answer.
+    RecordedPageSizeRefusal {
+        input_shape: "DescribeInternetGatewaysRequest",
+        below_smallest_code: INVALID_PARAMETER_VALUE,
+        above_largest_code: INVALID_PARAMETER_VALUE,
+        wording: PageSizeWording::ValueForParameter {
+            parameter: "MaxResults",
+            clause: DEFAULT_PAGE_SIZE_WORDING.1,
+        },
+    },
 ];
 
 /// The `(minimum, maximum)` page size the INSTANCE CREDIT SPECIFICATION read publishes: the
@@ -1804,6 +1888,22 @@ pub const STORE_IMAGE_TASK_PAGE_SIZE_RANGE: (i32, i32) = (1, 200);
 /// while the constraint walk reports only the bound a value missed — so the bound enforced and
 /// the bounds stated cannot drift apart.
 pub const APPLICATION_STATUS_CHECK_ASSOCIATIONS_PAGE_SIZE_RANGE: (i32, i32) = (5, 1000);
+
+/// The `(minimum, maximum)` page size the application-status CHECK read publishes: the `@range`
+/// of `DescribeApplicationStatusChecksMaxResults`, the shape its `MaxResults` targets
+/// (`smithy_query(query="operation",operation="DescribeApplicationStatusChecks")`).
+///
+/// Named beside the wording that STATES it, because that sentence carries the whole interval
+/// while the constraint walk reports only the bound a value missed — so the bound enforced and
+/// the bounds stated cannot drift apart.
+pub const APPLICATION_STATUS_CHECKS_PAGE_SIZE_RANGE: (i32, i32) = (5, 100);
+
+/// The `(minimum, maximum)` page size the instance TOPOLOGY read publishes: the `@range` of
+/// `DescribeInstanceTopologyMaxResults`, the shape its `MaxResults` targets
+/// (`smithy_query(query="operation",operation="DescribeInstanceTopology")`).
+///
+/// Named beside the wording that STATES it, for the same reason.
+pub const INSTANCE_TOPOLOGY_PAGE_SIZE_RANGE: (i32, i32) = (1, 100);
 
 /// The `(minimum, maximum)` page size the read of a VPC's block-public-access EXCLUSIONS
 /// publishes: the `@range` of `DescribeVpcBlockPublicAccessExclusionsMaxResults`, the shape its

@@ -621,8 +621,10 @@ async fn a_read_reports_the_stored_record_and_changes_nothing() {
 async fn modelled_input_constraints_are_refused() {
     let mgn = emulator_with(&fleet()).await;
 
-    // (case, body) — `maxResults` range 1..1000 and `accountID` length 12 / pattern
-    // [0-9]{12,}, both from the model.
+    // (case, body) — `maxResults` range 1..1000, from the model. A value outside
+    // `accountID`'s own shape is NOT one of these rows: which account a call acts on is part
+    // of the authorization question, which is decided ahead of the body (see
+    // `authorization_precedes_body_validation.rs`).
     for (case, body) in [
         ("maxResults at the minimum", json!({"maxResults": 1})),
         ("maxResults at the maximum", json!({"maxResults": 1000})),
@@ -638,6 +640,19 @@ async fn modelled_input_constraints_are_refused() {
         ("maxResults below the minimum", json!({"maxResults": 0})),
         ("maxResults above the maximum", json!({"maxResults": 1001})),
         ("negative maxResults", json!({"maxResults": -1})),
+    ] {
+        let (status, answer) = mgn.call("DescribeSourceServers", &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a value outside a modelled constraint must be refused with 400, got {status} with {answer:?}"
+        );
+    }
+
+    // `accountID` is the one member whose value the BODY validation does not answer: which
+    // account a call acts on is part of the authorization question, which is decided ahead of
+    // the body, so a value outside its shape is the 403 denial instead
+    // (`authorization_precedes_body_validation.rs` spans that class).
+    for (case, body) in [
         ("accountID that is not 12 digits", json!({"accountID": "1234"})),
         (
             "accountID that is not digits at all",
@@ -646,8 +661,10 @@ async fn modelled_input_constraints_are_refused() {
     ] {
         let (status, answer) = mgn.call("DescribeSourceServers", &body).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: a value outside a modelled constraint must be refused with 400, got {status} with {answer:?}"
+            (status, error_code(&answer)),
+            (403, "AccessDeniedException"),
+            "case {case:?}: an account this service cannot resolve must be denied, got {status} \
+             with {answer:?}"
         );
     }
 }

@@ -48,9 +48,9 @@ const QUOTA_EXCEEDED_CODE: &str = "ServiceQuotaExceededException";
 /// account and no limit.
 const QUOTA_EXCEEDED_MESSAGE: &str = "Max Replication Configuration Templates per Account exceeded";
 
-/// The `resourceType` a replication-configuration-template refusal names: the modelled
-/// shape `com.amazonaws.mgn#ReplicationConfigurationTemplate`.
-const TEMPLATE_RESOURCE_TYPE: &str = "ReplicationConfigurationTemplate";
+/// The `resourceType` a replication-configuration-template refusal names, which is also how
+/// its sentence words the kind: the resource's name as the API spells it out in words.
+const TEMPLATE_RESOURCE_TYPE: &str = "Replication Configuration Template";
 
 /// The service's `serviceCode`, as its model records it
 /// (`smithy_query(query="service_info")` → `awsService.arnNamespace`).

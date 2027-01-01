@@ -786,7 +786,10 @@ async fn modelled_input_constraints_are_refused() {
     mgn.initialize().await;
 
     // (case, operation, body) — `maxResults` range 1..1000, `name` length 1..256,
-    // `applicationID` pattern/length 21, `accountID` length 12, all from the model.
+    // `applicationID` pattern/length 21, all from the model. A value outside `accountID`'s
+    // own shape is NOT one of these rows: which account a call acts on is part of the
+    // authorization question, which is decided ahead of the body (see
+    // `authorization_precedes_body_validation.rs`).
     let accepted: Vec<(&str, &str, Value)> = vec![
         ("maxResults at the minimum", "ListApplications", json!({"maxResults": 1})),
         ("maxResults at the maximum", "ListApplications", json!({"maxResults": 1000})),
@@ -821,17 +824,30 @@ async fn modelled_input_constraints_are_refused() {
             "UpdateApplication",
             json!({"applicationID": "not-an-app-id"}),
         ),
-        (
-            "accountID that is not 12 digits",
-            "ListApplications",
-            json!({"accountID": "1234"}),
-        ),
     ];
     for (case, operation, body) in refused {
         let (status, answer) = mgn.call(operation, &body).await;
         assert_eq!(
             status, 400,
             "case {case:?}: a value outside a modelled constraint must be refused with 400, got {status} with {answer:?}"
+        );
+    }
+
+    // `accountID` is the one member whose value the BODY validation does not answer: which
+    // account a call acts on is part of the authorization question, which is decided ahead of
+    // the body, so a value outside its shape is the 403 denial instead
+    // (`authorization_precedes_body_validation.rs` spans that class).
+    for (case, operation, body) in [(
+        "accountID that is not 12 digits",
+        "ListApplications",
+        json!({"accountID": "1234"}),
+    )] {
+        let (status, answer) = mgn.call(operation, &body).await;
+        assert_eq!(
+            (status, error_code(&answer)),
+            (403, "AccessDeniedException"),
+            "case {case:?}: an account this service cannot resolve must be denied, got {status} \
+             with {answer:?}"
         );
     }
 }

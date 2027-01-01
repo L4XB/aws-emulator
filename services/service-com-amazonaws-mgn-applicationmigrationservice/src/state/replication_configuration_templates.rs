@@ -282,21 +282,14 @@ pub fn replication_configuration_template_not_stored() -> InternalServerExceptio
 pub fn replication_configuration_template_not_found(
     template_id: &str,
 ) -> ResourceNotFoundException {
-    resource_not_found_named(
-        REPLICATION_CONFIGURATION_TEMPLATE_RESOURCE_TYPE,
-        REPLICATION_CONFIGURATION_TEMPLATE_RESOURCE_NAME,
-        template_id,
-    )
+    resource_not_found(REPLICATION_CONFIGURATION_TEMPLATE_RESOURCE_TYPE, template_id)
 }
 
-/// The `resourceType` a replication-configuration-template refusal names: the modelled
-/// shape `com.amazonaws.mgn#ReplicationConfigurationTemplate`, as the API names the kind.
-const REPLICATION_CONFIGURATION_TEMPLATE_RESOURCE_TYPE: &str = "ReplicationConfigurationTemplate";
-
-/// How a refusal's SENTENCE words this kind: the API spells it out in words wherever it
-/// talks about the resource ("Deletes a single Replication Configuration Template by
-/// ID"), and that is the spelling the not-found message carries.
-const REPLICATION_CONFIGURATION_TEMPLATE_RESOURCE_NAME: &str = "Replication Configuration Template";
+/// The `resourceType` a replication-configuration-template refusal names, which is also how
+/// its SENTENCE words the kind: the resource's name as the API spells it out in words
+/// wherever it talks about the resource ("Deletes a single Replication Configuration
+/// Template by ID"), not the shape identifier with the spaces removed.
+const REPLICATION_CONFIGURATION_TEMPLATE_RESOURCE_TYPE: &str = "Replication Configuration Template";
 
 /// The refusal for an account that already holds the
 /// [`REPLICATION_CONFIGURATION_TEMPLATES_PER_ACCOUNT`] templates the service admits it.

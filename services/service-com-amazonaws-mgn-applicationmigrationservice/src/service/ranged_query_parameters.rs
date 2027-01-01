@@ -31,32 +31,22 @@
 //! any handler runs and renders what it refuses through
 //! [`smithy_server_runtime::Service::override_refusal`], which is a code and a message:
 //! it cannot carry the `reason` member this refusal is read through, nor the fully
-//! qualified `__type` this service's error serializer states. [`RangedQueryParameters`]
-//! closes that gap. The operations whose model binds a `@range` member to the query string
-//! are served through it, and a request it finds out of range is answered in the modelled
+//! qualified `__type` this service's error serializer states. [`crate::service::before_the_walk`]
+//! closes that gap, asking [`out_of_range_parameter`] of the violations it has already
+//! collected. The operations whose model binds a `@range` member to the query string are
+//! served through that front, and a request it finds out of range is answered in the modelled
 //! shape; everything else falls through to the generated walk unchanged, so a body
 //! constraint is still the front end's `BadRequestException`.
 //!
 //! The violations come from the tree's shared collector
 //! ([`service_common::validation::refusing_violations`], which drives the protocol's own
-//! deserializer and `constraints::validate` over the built input), so this front cannot
+//! deserializer and `constraints::validate` over the built input), so this decision cannot
 //! refuse a different set of requests than the walk behind it — only state them as the
 //! service does.
 
-use std::marker::PhantomData;
+use smithy_server_runtime::{Violation, ViolationKind};
 
-use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
-use service_common::validation::refusing_violations;
-use smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, Service, Violation, ViolationKind,
-};
-
-use crate::ops::types::{ValidationException, SCHEMA_VALIDATION_EXCEPTION};
-
-/// The HTTP status a `ValidationException` carries: the `@httpError 400` the model
-/// declares on it, restated here because this front serializes the error itself rather
-/// than returning it through an operation's error channel.
-const VALIDATION_STATUS: u16 = 400;
+use crate::ops::types::ValidationException;
 
 /// Whether `path` names a member this operation's model binds to the QUERY STRING with a
 /// `@range` — the class of value this front refuses.
@@ -117,7 +107,7 @@ fn parameter_validation_message(request_shape: &str, member: &str, requirement: 
 ///
 /// `request_shape` is the operation's input shape name, read off its `INPUT_SCHEMA` rather
 /// than spelled out, so the sentence names the shape the model names.
-fn out_of_range_parameter(
+pub(crate) fn out_of_range_parameter(
     operation: &str,
     request_shape: &str,
     violations: &[Violation],
@@ -138,61 +128,6 @@ fn out_of_range_parameter(
             field_list: None,
         })
     })
-}
-
-/// Serves `O` through the modelled `ValidationException` when the request carries a
-/// query-string parameter outside its declared range, and hands every other request to
-/// the generated walk.
-///
-/// Generic over the OPERATION, not over this service: the input shape to read, the schema
-/// to validate against and the shape name the sentence quotes are the operation's own,
-/// read off its `impl Operation` (`O::INPUT_SCHEMA`, `O::NAME`) rather than spelled out
-/// here, so this front validates exactly what the generated walk would and cannot drift
-/// from the model.
-pub(crate) struct RangedQueryParameters<O>(pub(crate) PhantomData<O>);
-
-impl<O: Operation> ErasedOperation for RangedQueryParameters<O> {
-    fn run<'r>(
-        &'r self,
-        svc: &'r dyn Service,
-        req: &'r RtRequest,
-        ctx: &'r OperationContext<'r>,
-    ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The protocol the service answers in — its own `override_protocol`, which
-            // states the `__type` form and the error-type header every failure of this
-            // service carries, falling back to the model's for a service that overrides
-            // none.
-            let protocol = svc
-                .override_protocol()
-                .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-            let violations = refusing_violations::<O>(protocol, req);
-            if let Some(exception) = out_of_range_parameter(
-                O::NAME,
-                O::INPUT_SCHEMA.shape_id().shape_name(),
-                &violations,
-            ) {
-                return protocol
-                    .serialize_error(
-                        &exception,
-                        &SCHEMA_VALIDATION_EXCEPTION,
-                        ValidationException::shape_name(),
-                        VALIDATION_STATUS,
-                    )
-                    .unwrap_or_else(|error| {
-                        svc.definition().framework_error_response(error, req)
-                    });
-            }
-            // Nothing this front states: run the generated deserialize -> validate ->
-            // handle -> serialize walk, which also renders a refusal this front declined
-            // through `override_refusal`. Reached through the routing table rather than
-            // through `override_operation`, which would route straight back here.
-            match svc.definition().routing_table().get(O::NAME) {
-                Some(op) => op.run(svc, req, ctx).await,
-                None => svc.definition().routing_error_response(req),
-            }
-        })
-    }
 }
 
 #[cfg(test)]

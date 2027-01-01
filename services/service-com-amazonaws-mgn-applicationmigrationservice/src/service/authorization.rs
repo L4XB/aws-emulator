@@ -68,6 +68,16 @@
 //! An expired session credential speaks for nobody: it carries no documents and no
 //! principal spelling, so every action it asks for is refused. (A session the
 //! authenticating layer has already refused never reaches a handler at all.)
+//!
+//! ## Before the body is read
+//!
+//! The decision is also taken ahead of the model validation of the request BODY, because AWS
+//! authorizes a request before the service reads it: which account a call acts on is part of
+//! the question, so an `accountID` that is not an AWS account id — a value the body validation
+//! in front of every operation would otherwise refuse as malformed — names no account whose
+//! policies could admit the call and is denied instead
+//! ([`addressing_an_unresolvable_account`], asked by [`crate::service::before_the_walk`],
+//! which stands in front of the framework's own deserialize -> validate -> handle walk).
 
 use std::time::SystemTime;
 
@@ -130,6 +140,53 @@ pub fn authorize<Eng: Send + Sync + 'static>(
             &reason,
         )),
     }
+}
+
+/// The scope a decision is taken against when the request names an account this service
+/// cannot resolve: every resource of this service, in every region and every account.
+///
+/// A request whose `accountID` is not an AWS account id addresses no region, no account and
+/// no resource a decision could resolve, so each segment IAM would match one against is the
+/// wildcard, and the resource portion is the `<type>/<id>` form every ARN of this service
+/// carries — every type and every id of it. The partition is the one every ARN this emulator
+/// mints carries (`::engine::emulator_arn`).
+#[must_use]
+pub fn every_resource_of_this_service() -> String {
+    format!("arn:aws:{}:*:*:*/*", crate::state::ARN_NAMESPACE)
+}
+
+/// The refusal for a request that names an `accountID` which is not an AWS account id.
+///
+/// WHICH account a call acts on is part of the authorization question, and that question is
+/// decided before the request body is validated (the ordering this module exists for, see its
+/// own docs): a value that is not an account id names no account whose policies could admit
+/// the call, so the request is denied rather than reported back as a malformed body — which is
+/// what the recorded wire answers such a request with.
+///
+/// The sentence is IAM's own, as every other refusal of this gate words it: the principal the
+/// credentials name, the `mgn:<OperationName>` action the request asked for, and the scope the
+/// decision was taken against ([`every_resource_of_this_service`], there being no resource to
+/// name). The clause is the one such a refusal states — the resources of the account a request
+/// names are governed by THAT account's policy, so a caller outside it is refused by that
+/// policy rather than by its own — and it is the shared wording of that class
+/// ([`::service_common::iam_authorization::RESOURCE_POLICY_EXPLICIT_DENY`]), so two services
+/// that refuse a caller on those grounds word it alike.
+pub fn addressing_an_unresolvable_account<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+) -> AccessDeniedException {
+    let action = iam::iam_action(crate::state::ARN_NAMESPACE, operation);
+    let resource = every_resource_of_this_service();
+    let caller = caller(engine, ctx);
+    refuse(
+        ctx,
+        operation,
+        &caller.arn,
+        &action,
+        &resource,
+        iam::RESOURCE_POLICY_EXPLICIT_DENY,
+    )
 }
 
 /// Whether the policies in force let this request's caller perform `action` on `resource`,

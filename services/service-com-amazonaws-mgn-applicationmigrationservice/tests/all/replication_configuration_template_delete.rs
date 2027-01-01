@@ -48,9 +48,10 @@ const DESCRIBE: &str = "DescribeReplicationConfigurationTemplates";
 /// The status the delete's modelled `@http(code: 204)` answer carries.
 const NO_CONTENT: u16 = 204;
 
-/// The `resourceType` a replication-configuration-template refusal names: the modelled
-/// shape `com.amazonaws.mgn#ReplicationConfigurationTemplate`.
-const TEMPLATE_RESOURCE_TYPE: &str = "ReplicationConfigurationTemplate";
+/// The `resourceType` a replication-configuration-template refusal names, which is also the
+/// spelling its sentence words the kind with: the resource's name as the API spells it out in
+/// words, rather than the shape identifier with the spaces removed.
+const TEMPLATE_RESOURCE_TYPE: &str = "Replication Configuration Template";
 
 /// The refusal a caller naming an id the account holds no template of must read.
 fn not_found_message(template_id: &str) -> String {

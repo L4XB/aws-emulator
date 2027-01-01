@@ -2105,27 +2105,16 @@ pub fn application_not_found(application_id: &str) -> ResourceNotFoundException 
 /// client branching on the member compares against: the modelled resource shape's own
 /// name for a kind the API words as one word (`Application`,
 /// `NetworkMigrationDefinition`), and the kind written out in words for a kind the API
-/// words that way (`Source server`, `Remote source action`). The ARN path segment
-/// (`application/…`, `network-migration-definition/…`) is a different spelling of the
-/// same kind and belongs in an ARN, not here. The message is composed from that same
-/// spelling and the id the request asked for, so the sentence and the member agree on
-/// what was missing.
+/// words that way (`Source server`, `Replication Configuration Template`). The ARN path
+/// segment (`application/…`, `network-migration-definition/…`) is a different spelling of
+/// the same kind and belongs in an ARN, not here.
+///
+/// ONE spelling per kind: the member and the sentence are built from the same value, so a
+/// refusal cannot name the kind one way in the member a client matches on and another way in
+/// the prose beside it.
 fn resource_not_found(resource_type: &str, resource_id: &str) -> ResourceNotFoundException {
-    resource_not_found_named(resource_type, resource_type, resource_id)
-}
-
-/// [`resource_not_found`] for a kind whose SENTENCE spells the kind differently from the
-/// member: `resource_name` is how the API words the kind in prose (the resource's name
-/// in words, as the documentation and the console spell it), `resource_type` the modelled
-/// shape name the `resourceType` member carries. For a kind the API words as one word
-/// the two coincide, which is what [`resource_not_found`] passes.
-fn resource_not_found_named(
-    resource_type: &str,
-    resource_name: &str,
-    resource_id: &str,
-) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: Some(resource_not_found_message(resource_name, resource_id)),
+        message: Some(resource_not_found_message(resource_type, resource_id)),
         code: None,
         resource_id: Some(resource_id.to_string()),
         resource_type: Some(resource_type.to_string()),

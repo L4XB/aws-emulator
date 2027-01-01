@@ -22,9 +22,11 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly, or serve one through a front that answers ahead of the generated
-//!   walk. THIS SERVICE USES IT: an operation whose model binds a `@range` member
-//!   to the query string is served through [`ranged_query_parameters`], which
-//!   answers a parameter outside that range in the modelled `ValidationException`.
+//!   walk. THIS SERVICE USES IT: every operation that takes a pre-walk decision is
+//!   served through [`before_the_walk`], which authorizes the account a request
+//!   names before the body is validated, answers a query-string parameter outside
+//!   its `@range` in the modelled `ValidationException`, and serves a request past
+//!   the one modelled requirement this service does not apply.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. THIS SERVICE REWORDS IT: a request body whose member
 //!   violates a modelled VALUE constraint is MGN's front-end `BadRequestException`,
@@ -89,6 +91,15 @@
 /// state, so an identity the account's policies do not grant the action to is refused
 /// before the account-initialization gate and before every quota.
 pub mod authorization;
+
+/// The decisions this service takes about a request before the framework's own
+/// deserialize -> validate -> handle -> serialize walk runs, and the front that takes them.
+/// See that module's own docs.
+mod before_the_walk;
+
+/// The one modelled requirement this service does not apply on the wire: the narrower half of
+/// the expression declared on `Cidr`. See that module's own docs.
+mod unapplied_cidr_patterns;
 
 /// How a failure of this service names its error SHAPE: the bare name in the error-type
 /// header a `restJson1` client resolves the shape from, and the fully qualified shape id in
@@ -161,30 +172,9 @@ fn is_value_constraint(violation: &Violation) -> bool {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The front that answers an out-of-range query-string parameter in the modelled
-    /// `ValidationException`, one per operation whose model binds such a member — see
-    /// [`ranged_query_parameters`].
-    ranged_query_front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
-}
-
-/// One [`ranged_query_parameters::RangedQueryParameters`] per operation named, keyed by
-/// the operation's own `Operation::NAME` — the key the router resolves a request to, read
-/// off the operation rather than spelled out, so an operation cannot be registered under a
-/// key the router will not resolve.
-macro_rules! ranged_query_front {
-    ($($op:ty),+ $(,)?) => {{
-        let mut front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>> =
-            std::collections::HashMap::new();
-        $(
-            front.insert(
-                <$op as smithy_server_runtime::Operation>::NAME,
-                Box::new(ranged_query_parameters::RangedQueryParameters::<$op>(
-                    ::std::marker::PhantomData,
-                )) as Box<dyn ErasedOperation>,
-            );
-        )+
-        front
-    }};
+    /// The front that takes this service's pre-walk decisions, one per operation that takes
+    /// any of them — see [`before_the_walk`].
+    front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -192,19 +182,131 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
-        // The one engine every crate that mounts this service names, spelled once so the
-        // operation list below reads as it did when this constructor was generic.
-        type Eng = ::engine::InMemoryEngine;
         Self {
+            front: front(&engine),
             entry: crate::ServiceDefinition::new(engine),
-            // Every operation whose model binds a `@range` member to the query string:
-            // `DescribeVcenterClients`' `maxResults` is the only one this model declares
-            // (see `ranged_query_parameters::is_ranged_query_member`).
-            ranged_query_front: ranged_query_front![
-                crate::ops::describe_vcenter_clients::DescribeVcenterClients<Eng>,
-            ],
         }
     }
+}
+
+/// One [`before_the_walk::BeforeTheWalk`] per operation that takes a pre-walk decision, keyed
+/// by the operation's own `Operation::NAME` — the key the router resolves a request to, read
+/// off the operation rather than spelled out, so an operation cannot be registered under a
+/// key the router will not resolve.
+///
+/// Which operations are listed follows from the decisions themselves
+/// ([`before_the_walk`] states each):
+///
+/// * every operation whose input declares the `accountID` member — the account a call acts on
+///   is what the authorization decision is about, so the decision stands in front of each of
+///   them. `ListImportErrors` and `ListManagedAccounts` are NOT among them: the `accountID`
+///   their shapes carry is a member of what they REPORT, not of what they take
+///   (`smithy_query(query="operation",operation="ListManagedAccounts,ListImportErrors")`);
+/// * `DescribeVcenterClients`, the only operation whose model binds a `@range` member to the
+///   query string (see `ranged_query_parameters::is_ranged_query_member`);
+/// * `CreateNetworkMigrationDefinition` and `UpdateNetworkMigrationDefinition`, the only two
+///   whose input can carry a member targeting `Cidr` — through a target network or a CIDR
+///   mapping — and so the only two that can be asked to serve a request past the one
+///   requirement this service does not apply.
+fn front(
+    engine: &Arc<::engine::InMemoryEngine>,
+) -> std::collections::HashMap<&'static str, Box<dyn ErasedOperation>> {
+    // The one engine every crate that mounts this service names, spelled once so the
+    // operation lists below read as they did when this constructor was generic.
+    type Eng = ::engine::InMemoryEngine;
+    let mut front: std::collections::HashMap<&'static str, Box<dyn ErasedOperation>> =
+        std::collections::HashMap::new();
+    macro_rules! stand_in_front_of {
+        ($($op:ty),+ $(,)?) => {
+            $(
+                front.insert(
+                    <$op as smithy_server_runtime::Operation>::NAME,
+                    Box::new(before_the_walk::BeforeTheWalk::<$op, Eng>::new(
+                        Arc::clone(engine),
+                        None,
+                    )) as Box<dyn ErasedOperation>,
+                );
+            )+
+        };
+    }
+    // The same, for an operation that can also be asked to serve a request PAST the walk: it
+    // carries one instance of itself for that, built from the same shared engine, so the
+    // request is served by the operation's own handler over the one shared store.
+    macro_rules! stand_in_front_of_serving_past_the_walk {
+        ($($op:ty),+ $(,)?) => {
+            $(
+                front.insert(
+                    <$op as smithy_server_runtime::Operation>::NAME,
+                    Box::new(before_the_walk::BeforeTheWalk::<$op, Eng>::new(
+                        Arc::clone(engine),
+                        Some(Box::new(before_the_walk::ServedPastTheWalk(
+                            <$op>::new(Arc::clone(engine)),
+                        ))),
+                    )) as Box<dyn ErasedOperation>,
+                );
+            )+
+        };
+    }
+    stand_in_front_of_serving_past_the_walk![
+        crate::ops::create_network_migration_definition::CreateNetworkMigrationDefinition<Eng>,
+        crate::ops::update_network_migration_definition::UpdateNetworkMigrationDefinition<Eng>,
+    ];
+    stand_in_front_of![
+        crate::ops::archive_application::ArchiveApplication<Eng>,
+        crate::ops::archive_wave::ArchiveWave<Eng>,
+        crate::ops::associate_applications::AssociateApplications<Eng>,
+        crate::ops::associate_source_servers::AssociateSourceServers<Eng>,
+        crate::ops::change_server_life_cycle_state::ChangeServerLifeCycleState<Eng>,
+        crate::ops::create_application::CreateApplication<Eng>,
+        crate::ops::create_remote_source_action::CreateRemoteSourceAction<Eng>,
+        crate::ops::create_wave::CreateWave<Eng>,
+        crate::ops::delete_application::DeleteApplication<Eng>,
+        crate::ops::delete_job::DeleteJob<Eng>,
+        crate::ops::delete_remote_source_action::DeleteRemoteSourceAction<Eng>,
+        crate::ops::delete_source_server::DeleteSourceServer<Eng>,
+        crate::ops::delete_wave::DeleteWave<Eng>,
+        crate::ops::describe_job_log_items::DescribeJobLogItems<Eng>,
+        crate::ops::describe_jobs::DescribeJobs<Eng>,
+        crate::ops::describe_source_servers::DescribeSourceServers<Eng>,
+        crate::ops::describe_vcenter_clients::DescribeVcenterClients<Eng>,
+        crate::ops::disassociate_applications::DisassociateApplications<Eng>,
+        crate::ops::disassociate_source_servers::DisassociateSourceServers<Eng>,
+        crate::ops::disconnect_from_service::DisconnectFromService<Eng>,
+        crate::ops::finalize_cutover::FinalizeCutover<Eng>,
+        crate::ops::get_launch_configuration::GetLaunchConfiguration<Eng>,
+        crate::ops::get_launch_configuration_defaults::GetLaunchConfigurationDefaults<Eng>,
+        crate::ops::get_replication_configuration::GetReplicationConfiguration<Eng>,
+        crate::ops::list_applications::ListApplications<Eng>,
+        crate::ops::list_remote_source_action_invocation_results::ListRemoteSourceActionInvocationResults<Eng>,
+        crate::ops::list_remote_source_action_invocations::ListRemoteSourceActionInvocations<Eng>,
+        crate::ops::list_remote_source_action_jobs::ListRemoteSourceActionJobs<Eng>,
+        crate::ops::list_remote_source_actions::ListRemoteSourceActions<Eng>,
+        crate::ops::list_source_server_actions::ListSourceServerActions<Eng>,
+        crate::ops::list_waves::ListWaves<Eng>,
+        crate::ops::mark_as_archived::MarkAsArchived<Eng>,
+        crate::ops::pause_replication::PauseReplication<Eng>,
+        crate::ops::put_source_server_action::PutSourceServerAction<Eng>,
+        crate::ops::remove_source_server_action::RemoveSourceServerAction<Eng>,
+        crate::ops::resume_replication::ResumeReplication<Eng>,
+        crate::ops::retry_data_replication::RetryDataReplication<Eng>,
+        crate::ops::start_cutover::StartCutover<Eng>,
+        crate::ops::start_remote_source_action_job::StartRemoteSourceActionJob<Eng>,
+        crate::ops::start_replication::StartReplication<Eng>,
+        crate::ops::start_test::StartTest<Eng>,
+        crate::ops::stop_replication::StopReplication<Eng>,
+        crate::ops::terminate_target_instances::TerminateTargetInstances<Eng>,
+        crate::ops::unarchive_application::UnarchiveApplication<Eng>,
+        crate::ops::unarchive_wave::UnarchiveWave<Eng>,
+        crate::ops::update_application::UpdateApplication<Eng>,
+        crate::ops::update_launch_configuration::UpdateLaunchConfiguration<Eng>,
+        crate::ops::update_launch_configuration_defaults::UpdateLaunchConfigurationDefaults<Eng>,
+        crate::ops::update_remote_source_action::UpdateRemoteSourceAction<Eng>,
+        crate::ops::update_replication_configuration::UpdateReplicationConfiguration<Eng>,
+        crate::ops::update_source_server::UpdateSourceServer<Eng>,
+        crate::ops::update_source_server_replication_type::UpdateSourceServerReplicationType<Eng>,
+        crate::ops::update_wave::UpdateWave<Eng>,
+    ];
+    front
 }
 
 /// The status whose answer carries NO content, whatever a renderer wrote for it, and the
@@ -351,15 +453,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // An operation whose model binds a `@range` member to the query string is served
-        // through its `RangedQueryParameters` front, so a parameter outside that range is
-        // refused in this service's own `ValidationException` — with the `reason` a client
-        // reads it through — instead of the framework's generic refusal body, which
-        // carries neither that member nor this service's `__type` form. Every other
-        // request, and every request the front finds nothing to refuse in, resolves
-        // through the generated routing table unchanged.
+        // An operation that takes a decision ahead of the framework's own walk is served
+        // through its front ([`before_the_walk`]): the account a request names is authorized
+        // before the body is validated, a query-string parameter outside its range is refused
+        // in this service's own `ValidationException`, and a request broken only by the one
+        // requirement this service does not apply is served past the walk. Every other
+        // request, and every request the front finds nothing to answer, resolves through the
+        // generated routing table unchanged.
         let routing_key = self.routing_key(req).ok()?;
-        self.ranged_query_front
+        self.front
             .get(routing_key)
             .map(::std::convert::AsRef::as_ref)
     }
@@ -383,8 +485,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // input-constraint failure at all.
         //
         // A value carried in the QUERY STRING is not body validation and does not reach
-        // here: [`ranged_query_parameters`] answers it ahead of the walk, in the modelled
-        // `ValidationException` this renderer cannot carry.
+        // here, and neither does a request whose `accountID` names no account this service
+        // can resolve: [`before_the_walk`] answers both ahead of the walk — the first in the
+        // modelled `ValidationException` this renderer cannot carry, the second in the 403
+        // denial whose status it cannot state.
         match refusal {
             Refusal::Invalid(violations)
                 if !violations.is_empty() && violations.iter().all(is_value_constraint) =>

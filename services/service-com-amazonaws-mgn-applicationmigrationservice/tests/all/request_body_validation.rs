@@ -22,6 +22,11 @@
 //! table below; every other row varies the same rule along a different axis — which
 //! constraint fails, which member, how deep in the body, and which operation.
 //!
+//! Two classes of value are deliberately NOT rows of that table, each with a suite of its
+//! own: a value outside `accountID`'s shape, which the authorization decision answers ahead
+//! of the body (`authorization_precedes_body_validation.rs`), and a CIDR the modelled
+//! expression rejects but the wire serves (`target_network_cidr_bounds.rs`).
+//!
 //! The harness (`Mgn`, `error_code`, the account constant) is the one
 //! `application_lifecycle.rs` defines; `call` takes the operation's modelled URI path.
 
@@ -142,12 +147,6 @@ fn malformed_bodies() -> Vec<(&'static str, &'static str, Value)> {
             json!({"name": " billing-app"}),
         ),
         (
-            // AccountID is @length 12..12.
-            "accountID shorter than the modelled 12..12",
-            CREATE_APPLICATION,
-            json!({"name": "billing-app", "accountID": "12345"}),
-        ),
-        (
             // A map ENTRY's value: TagValue is @length 0..256.
             "a tag value longer than the modelled 256",
             CREATE_APPLICATION,
@@ -179,13 +178,6 @@ fn malformed_bodies() -> Vec<(&'static str, &'static str, Value)> {
             "a prefix length of /29, one above the modelled 28",
             CREATE_DEFINITION,
             definition_with(json!({"topology": "ISOLATED_VPC", "inboundCidr": "10.0.0.0/29"})),
-        ),
-        (
-            // The pattern's first three octets stop at 254 (25[0-4]|…), only the last
-            // reaches 255.
-            "a leading octet of 255, which the modelled pattern stops at 254",
-            CREATE_DEFINITION,
-            definition_with(json!({"topology": "ISOLATED_VPC", "inboundCidr": "255.0.0.1/16"})),
         ),
         (
             // Another member of the same nested structure, the others well formed.
@@ -287,6 +279,15 @@ fn well_formed_bodies() -> Vec<(&'static str, &'static str, Value)> {
             "a trailing octet of 255 and a leading octet of 254",
             CREATE_DEFINITION,
             definition_with(json!({"topology": "HUB_AND_SPOKE", "inboundCidr": "254.0.0.255/16"})),
+        ),
+        (
+            // The expression stops the first three octets at 254, and the recorded wire
+            // SERVES a CIDR past that: acceptance is the CIDR form plus the length bounds
+            // (`unapplied_cidr_patterns` states the rule; the class is spanned by
+            // `target_network_cidr_bounds.rs`).
+            "a leading octet of 255, which the modelled expression stops at 254",
+            CREATE_DEFINITION,
+            definition_with(json!({"topology": "ISOLATED_VPC", "inboundCidr": "255.0.0.1/16"})),
         ),
         (
             "both modelled topologies with no optional CIDRs at all",
@@ -482,6 +483,22 @@ async fn a_refusal_the_operation_makes_keeps_its_modelled_code() {
         (400, VALIDATION),
         "cidrMappings outside USE_EXISTING must stay the modelled {VALIDATION}, got {status} \
          with {answer:?}"
+    );
+
+    // And a value outside `accountID`'s shape is not the front end's refusal either: which
+    // account a call acts on is part of the authorization question, decided ahead of the body
+    // (`authorization_precedes_body_validation.rs` spans that class).
+    let (status, answer) = mgn
+        .call(
+            CREATE_APPLICATION,
+            &json!({"name": "billing-app", "accountID": "12345"}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&answer)),
+        (403, "AccessDeniedException"),
+        "an accountID outside its shape must be the denial rather than {BAD_REQUEST}, got \
+         {status} with {answer:?}"
     );
 }
 

@@ -152,9 +152,9 @@
 use super::types::*;
 use crate::scaffolded::Scaffolded;
 use crate::state as sqs;
-// The two wire codes a batch entry reports are the ones the error channel's parameter
-// variants carry, read from where that channel owns them.
-use crate::scaffolded::{INVALID_PARAMETER_VALUE, MISSING_PARAMETER};
+// The wire code a batch entry reports for a value this operation does not accept is the
+// one the error channel's parameter variant carries, read from where that channel owns it.
+use crate::scaffolded::INVALID_PARAMETER_VALUE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
@@ -749,16 +749,21 @@ impl EntryRefusal {
 
     /// This refusal as the refusal of the whole request, which is how a FIFO queue
     /// answers it. The sentence is the same one; only the channel differs, so the code is
-    /// the request-level spelling of the same condition: the service's two documented
-    /// parameter codes, or the modelled error for a body outside the allowed character
-    /// set. A value that is there but holds nothing is a value the service does not
-    /// accept, which is `InvalidParameterValue`.
+    /// the request-level spelling of the same condition: the parameter-value code, or the
+    /// modelled error for a body outside the allowed character set.
+    ///
+    /// The absent-parameter class is NOT one of them. Every member of a batch entry past the
+    /// two the entry shape requires (`Id`, `MessageBody`) is optional there, so whatever an
+    /// entry failed on — a member it left out for the queue type it addressed, a member
+    /// carrying no text, a value outside the member's published form — the request carried
+    /// the parameter the operation requires (`Entries`) and carried a value inside it that
+    /// the service does not accept: `InvalidParameterValue`. RECORDED: a `SendMessageBatch`
+    /// whose entry names no `MessageGroupId` for a FIFO queue is refused as
+    /// `InvalidParameterValue`, where the single `SendMessage` of the same message — whose
+    /// member IS the request's own parameter — is refused as the absent parameter.
     fn whole_request(&self) -> SendMessageBatchError {
         let message = self.wording.sentence();
         match self.code {
-            MISSING_PARAMETER => Scaffolded::MissingParameter(crate::scaffolded::MissingParameter {
-                message,
-            }),
             INVALID_MESSAGE_CONTENTS => SendMessageBatchErrorModeled::InvalidMessageContents(
                 InvalidMessageContents {
                     message: Some(message),
@@ -846,11 +851,17 @@ fn prepare(
     // character carries it no more than leaving it out did (`sqs::supplied_value`),
     // exactly as `SendMessage` takes it; everywhere else the empty string is a value the
     // entry SUPPLIED, judged by the form the member publishes.
+    //
+    // The refusal is a value-level one: the entry shape requires `Id` and `MessageBody` and
+    // nothing else, so a member a batch entry had to carry for the QUEUE it addresses is not a
+    // parameter the operation itself requires — it is a value the request's `Entries` does not
+    // carry acceptably, which is the invalid-value class, worded with the sentence that names
+    // the member (`sqs::missing_parameter_message`).
     let group_id = entry.message_group_id.clone();
     if fifo && sqs::supplied_value(group_id.clone()).is_none() {
         return Err(refused(
             entry,
-            MISSING_PARAMETER,
+            INVALID_PARAMETER_VALUE,
             sqs::missing_parameter_message("MessageGroupId"),
         ));
     }
@@ -1053,8 +1064,7 @@ fn refused_parameter_verbatim(
 /// (`com.amazonaws.sqs#InvalidMessageContents`), which is what AWS reports in a batch
 /// result entry's `Code`.
 ///
-/// The two parameter-level codes an entry can carry are NOT restated here: a batch entry
-/// reports the same codes a single send does, so it reads them from
-/// [`crate::scaffolded::INVALID_PARAMETER_VALUE`] and
-/// [`crate::scaffolded::MISSING_PARAMETER`] — one spelling of each for the whole crate.
+/// The parameter-level code an entry can carry is NOT restated here: a batch entry reports
+/// the same code a single send does for a value the service will not take, so it reads it
+/// from [`crate::scaffolded::INVALID_PARAMETER_VALUE`] — one spelling for the whole crate.
 const INVALID_MESSAGE_CONTENTS: &str = "InvalidMessageContents";

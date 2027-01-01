@@ -281,7 +281,10 @@ async fn a_fifo_batch_with_an_unacceptable_entry_is_refused_whole() {
             patch: json!({ "MessageGroupId": Value::Null }),
             bad_at: 9,
             status: 400,
-            code: "MissingParameter",
+            // The member belongs to the ENTRY, where the entry shape does not require it, so
+            // the request carried the parameter the operation requires and carried a value
+            // inside it the service does not accept (`batch_entry_refusal_class.rs`).
+            code: "InvalidParameterValue",
             message: "The request must contain the parameter MessageGroupId.".to_string(),
         },
         Row {

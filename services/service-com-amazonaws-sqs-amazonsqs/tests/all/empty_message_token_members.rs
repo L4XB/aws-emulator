@@ -10,7 +10,9 @@
 //!    character carries it no more than leaving it out did — so a FIFO send or batch entry
 //!    whose `MessageGroupId` holds no character is refused for the parameter it did not
 //!    carry ("if you do not provide a MessageGroupId when sending a message to a FIFO
-//!    queue, the action fails");
+//!    queue, the action fails") — as the absent parameter where the member is the REQUEST's
+//!    own, and as a value the request's `Entries` does not carry acceptably where it is one
+//!    batch ENTRY's (`batch_entry_refusal_class.rs` spans that class);
 //! 2. everywhere else the empty string is a value the request SUPPLIED, judged by the form
 //!    the member publishes ("the length of MessageGroupId is 128 characters. Valid values:
 //!    alphanumeric characters and punctuation", and the same 1-to-128 rule for
@@ -141,7 +143,7 @@ fn rows() -> Vec<Row> {
                 ],
             }),
             expected: Expected::Refused {
-                code: "MissingParameter",
+                code: "InvalidParameterValue",
                 message: must_contain("MessageGroupId"),
             },
         },

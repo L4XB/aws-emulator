@@ -22,6 +22,8 @@
 //! * what its `requestParameters` are: this API's control plane performs each schema change by
 //!   running one CQL statement, and its records report that statement BESIDE the members the
 //!   call was dispatched with ([`super::recorded_cql`]);
+//! * the `eventName` it records a call under, which is the CQL statement the control plane ran
+//!   for it rather than the operation that submitted it ([`super::recorded_cql`]);
 //! * that its records report nothing a call ANSWERED (see [`KeyspacesAudit::recorded_answer`]);
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read off
 //!   a request, so it is stated per operation in [`audited_table_in`].
@@ -77,6 +79,20 @@ pub const EVENT_SOURCE: &str = "cassandra.amazonaws.com";
 /// value the caller sent: NONE. This model declares no `@sensitive` member at all, so nothing a
 /// request carries is withheld from its record.
 pub const SENSITIVE_MEMBERS: &[&str] = &[];
+
+/// The name of the exception shape this service answers a caller it has no permission for with
+/// (`crate::ops::types::AccessDeniedException`), as the recorder is handed it.
+const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+
+/// The `errorCode` a record of a call this service's PERMISSION CHECK refused carries.
+///
+/// Such a call is reported under the code a denial itself carries — the one AWS answers an
+/// unauthorized caller of any service under — rather than under the name of the exception shape
+/// the caller was answered with: what the record states is that a principal asked for an action
+/// it may not perform, which is not a fault of this API. A failure a HANDLER of this service
+/// reached of its own keeps that shape's name, whatever its status, because such a call was
+/// dispatched and answered by this API.
+pub const RECORDED_ACCESS_DENIED_CODE: &str = "AccessDenied";
 
 /// The envelope a pre-dispatch failure of one of this service's operations renders in over its
 /// JSON wire: `awsJson1_0` (`smithy_query(query="digest")` reports it first of the two
@@ -141,6 +157,28 @@ impl<Eng: Send + Sync + 'static> AuditedService for KeyspacesAudit<Eng> {
 
     fn event_source(&self) -> &'static str {
         EVENT_SOURCE
+    }
+
+    fn event_name(&self, operation: &'static str) -> String {
+        // The statement the call RAN rather than the operation that submitted it — the one
+        // spelling this Cassandra-compatible control plane's records use
+        // ([`super::recorded_cql::recorded_event_name`]).
+        super::recorded_cql::recorded_event_name(operation).to_string()
+    }
+
+    fn recorded_refusal(
+        &self,
+        refusal: ::service_common::audited_operation::AuditedRefusal<'_>,
+    ) -> (String, String) {
+        // A call this service's PERMISSION CHECK refused is classified as the denial it is
+        // ([`RECORDED_ACCESS_DENIED_CODE`]); every other refusal's CLASS is propagated
+        // unchanged — this control plane hands CloudTrail the fault shape it answered, as
+        // almost every service does. The SENTENCE is the caller's own either way.
+        let code = match refusal.error_code {
+            ACCESS_DENIED_EXCEPTION => RECORDED_ACCESS_DENIED_CODE,
+            stated => stated,
+        };
+        (code.to_string(), refusal.error_message.to_string())
     }
 
     fn region(&self, ctx: &OperationContext<'_>) -> String {
@@ -373,6 +411,9 @@ mod tests {
     struct Audited {
         case: &'static str,
         target: &'static str,
+        /// The `eventName` the record must carry: the CQL statement the call ran, and the
+        /// operation's own name for a call that runs none.
+        event_name: &'static str,
         body: Value,
         status: u16,
         /// The event's `readOnly`: the operation's own property, whatever the call answered.
@@ -405,6 +446,7 @@ mod tests {
             Audited {
                 case: "a keyspace created with tags",
                 target: "CreateKeyspace",
+                event_name: "CreateKeyspace",
                 body: json!({
                     "keyspaceName": "audited",
                     "tags": [{"key": "env", "value": "prod"}],
@@ -422,6 +464,7 @@ mod tests {
             Audited {
                 case: "a create of a keyspace the account already holds, which was refused",
                 target: "CreateKeyspace",
+                event_name: "CreateKeyspace",
                 body: json!({"keyspaceName": "audited"}),
                 status: 400,
                 read_only: false,
@@ -435,6 +478,7 @@ mod tests {
             Audited {
                 case: "a table created in it",
                 target: "CreateTable",
+                event_name: "CreateTable",
                 body: json!({
                     "keyspaceName": "audited",
                     "tableName": "orders",
@@ -466,6 +510,7 @@ mod tests {
             Audited {
                 case: "a read of the keyspace, which runs no statement",
                 target: "GetKeyspace",
+                event_name: "GetKeyspace",
                 body: json!({"keyspaceName": "audited"}),
                 status: 200,
                 read_only: true,
@@ -475,6 +520,7 @@ mod tests {
             Audited {
                 case: "a read of a keyspace the account does not hold",
                 target: "GetKeyspace",
+                event_name: "GetKeyspace",
                 body: json!({"keyspaceName": "never_created"}),
                 status: 400,
                 read_only: true,
@@ -484,6 +530,7 @@ mod tests {
             Audited {
                 case: "a listing that names no resource at all",
                 target: "ListKeyspaces",
+                event_name: "ListKeyspaces",
                 body: json!({}),
                 status: 200,
                 read_only: true,
@@ -493,6 +540,7 @@ mod tests {
             Audited {
                 case: "a tag attached to a resource addressed by its ARN",
                 target: "TagResource",
+                event_name: "TagResource",
                 body: json!({
                     "resourceArn": keyspace_arn,
                     "tags": [{"key": "team", "value": "a"}],
@@ -513,6 +561,7 @@ mod tests {
             Audited {
                 case: "a column added to the table",
                 target: "UpdateTable",
+                event_name: "AlterTable",
                 body: json!({
                     "keyspaceName": "audited",
                     "tableName": "orders",
@@ -532,6 +581,7 @@ mod tests {
             Audited {
                 case: "a table dropped",
                 target: "DeleteTable",
+                event_name: "DropTable",
                 body: json!({"keyspaceName": "audited", "tableName": "orders"}),
                 status: 200,
                 read_only: false,
@@ -608,7 +658,7 @@ mod tests {
             let record = history.last().expect("the record just appended");
             for (member, expected) in [
                 ("eventSource", json!(EVENT_SOURCE)),
-                ("eventName", json!(row.target)),
+                ("eventName", json!(row.event_name)),
                 ("awsRegion", json!(REGION)),
                 ("recipientAccountId", json!(::engine::emulator_account_id())),
                 ("readOnly", json!(row.read_only)),

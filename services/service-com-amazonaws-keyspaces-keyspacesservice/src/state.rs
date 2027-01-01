@@ -3277,6 +3277,10 @@ use ::service_com_amazonaws_applicationautoscaling_anyscalefrontendservice as ap
 /// decision every such operation takes before it serves anything.
 pub mod auto_scaling_authorization;
 
+/// How those same calls are RECORDED once they are made: a call one service makes to another
+/// for the caller it is serving is a management event of the account like any other.
+pub mod auto_scaling_audit;
+
 /// The Application Auto Scaling `ServiceNamespace` Amazon Keyspaces' scalable targets are
 /// registered in (`cassandra`, the same namespace as this service's ARNs).
 pub const AUTO_SCALING_NAMESPACE: &str = ARN_NAMESPACE;
@@ -3436,8 +3440,13 @@ fn managed_target(
 /// `replicaSpecifications.readCapacityAutoScaling` override belongs to another Region's
 /// Application Auto Scaling, which this emulator holds no store for, so it stays with the
 /// table record that reports it.
+///
+/// `parts` is the request of the call being served, because the calls this makes to
+/// Application Auto Scaling are made on ITS caller's behalf and are recorded in the account's
+/// event history as that caller's ([`auto_scaling_audit`]).
 pub fn publish_auto_scaling<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    parts: &::http::request::Parts,
     region: &str,
     keyspace_name: &str,
     table_name: &str,
@@ -3448,30 +3457,33 @@ pub fn publish_auto_scaling<Eng: Send + Sync + 'static>(
             continue;
         };
         let wanted = managed_target(keyspace_name, table_name, capacity, settings);
-        application_auto_scaling::state::apply_managed_target(
+        let key = scalable_target_key(region, keyspace_name, table_name, capacity);
+        let performed = application_auto_scaling::state::apply_managed_target(
             engine,
-            &scalable_target_key(region, keyspace_name, table_name, capacity),
+            &key,
             wanted.as_ref(),
         );
+        auto_scaling_audit::record_performed(engine, parts, &key, wanted.as_ref(), performed);
     }
 }
 
 /// Retire both of a table's scalable targets, with their policies and the alarms those
 /// minted: the table is going away, so the capacities it was scaled on no longer exist.
 ///
-/// Call it with NO store lock held.
+/// Call it with NO store lock held. `parts` is the request of the call being served, for the
+/// reason [`publish_auto_scaling`] takes it.
 pub fn retire_auto_scaling<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    parts: &::http::request::Parts,
     region: &str,
     keyspace_name: &str,
     table_name: &str,
 ) {
     for capacity in TableCapacity::ALL {
-        application_auto_scaling::state::apply_managed_target(
-            engine,
-            &scalable_target_key(region, keyspace_name, table_name, capacity),
-            None,
-        );
+        let key = scalable_target_key(region, keyspace_name, table_name, capacity);
+        let performed =
+            application_auto_scaling::state::apply_managed_target(engine, &key, None);
+        auto_scaling_audit::record_performed(engine, parts, &key, None, performed);
     }
 }
 

@@ -295,6 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for table_name in &deleted_tables {
             crate::state::retire_auto_scaling(
                 &*self.engine,
+                ctx.parts(),
                 &region,
                 &input.keyspace_name,
                 table_name,

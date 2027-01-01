@@ -271,6 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service stores at once.
         crate::state::retire_auto_scaling(
             &*self.engine,
+            ctx.parts(),
             &region,
             &input.keyspace_name,
             &input.table_name,

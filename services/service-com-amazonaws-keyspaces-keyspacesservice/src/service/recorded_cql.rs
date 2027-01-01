@@ -49,6 +49,35 @@ const MULTI_REGION_CLASS: &str = "NetworkTopologyStrategy";
 /// CQL form of a multi-Region keyspace states that factor per Region.
 const REPLICAS_PER_REGION: &str = "3";
 
+/// The `eventName` a record of a call to `operation` carries: the name of the CQL
+/// data-definition statement this control plane RUNS for that call, and the operation's own
+/// modelled name for a call that runs none.
+///
+/// A Cassandra-compatible control plane performs each schema change by running one CQL
+/// statement ([`statement_for`]), and event history names such a call after the statement
+/// rather than after the API operation that submitted it: an update of a table is recorded as
+/// the `ALTER TABLE` it ran, a delete as the `DROP`. So the name is the statement's own leading
+/// keywords in CloudTrail's PascalCase — one row per arm of [`statement_for`], whose rendering
+/// each name is read off — and a call that runs no statement (a read of what the account holds,
+/// and the two tag operations, which address a resource by ARN rather than by a CQL identifier)
+/// keeps the operation's modelled name.
+#[must_use]
+pub fn recorded_event_name(operation: &str) -> &str {
+    match operation {
+        // `CREATE KEYSPACE`, `ALTER KEYSPACE`, `DROP KEYSPACE`.
+        "UpdateKeyspace" => "AlterKeyspace",
+        "DeleteKeyspace" => "DropKeyspace",
+        // `CREATE TABLE`, `ALTER TABLE`, `DROP TABLE`, `RESTORE TABLE`.
+        "UpdateTable" => "AlterTable",
+        "DeleteTable" => "DropTable",
+        // `CREATE TYPE`, `DROP TYPE`.
+        "DeleteType" => "DropType",
+        // `CreateKeyspace`, `CreateTable`, `RestoreTable` and `CreateType` run a statement
+        // whose name is already the operation's, and every other call runs none.
+        named => named,
+    }
+}
+
 /// The statement the call to `operation` ran, rendered from `parameters` — the document the
 /// record would otherwise carry — or `None` for a call this service serves without running a
 /// data-definition statement.

@@ -746,6 +746,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(specification) = auto_scaling_specification.as_ref() {
             crate::state::publish_auto_scaling(
                 &*self.engine,
+                ctx.parts(),
                 &region,
                 &input.target_keyspace_name,
                 &input.target_table_name,

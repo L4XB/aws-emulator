@@ -4134,6 +4134,27 @@ pub struct ManagedTarget {
     pub target_tracking: TargetTrackingScalingPolicyConfiguration,
 }
 
+/// Which of this service's own API calls a write through [`apply_managed_target`] amounted
+/// to.
+///
+/// The owning service reaches this service's resources through the store rather than over the
+/// wire, but the writes it asks for ARE those calls — which is what the owning service's
+/// documentation names as the permissions its caller must hold, and what the account's event
+/// history records them as. So a write answers which of them it performed, and a write that
+/// performed none (a dimension that carried no target to retire, a registration past the
+/// store's bound) answers none: a call nothing made is not a call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ManagedTargetWrites {
+    /// A scalable target was registered for the dimension, whether newly or as an update of
+    /// the one already there — `RegisterScalableTarget`.
+    pub registered: bool,
+    /// Its target-tracking policy was written — `PutScalingPolicy`.
+    pub policy_written: bool,
+    /// The dimension's scalable target was retired, taking its policies, scheduled actions
+    /// and alarms with it — `DeregisterScalableTarget`.
+    pub deregistered: bool,
+}
+
 /// Materialise, for the service that owns the resource, the scalable target and the
 /// target-tracking policy one of its capacity dimensions is scaled by — or retire both
 /// when that dimension is no longer scaled (`wanted` is `None`).
@@ -4154,13 +4175,18 @@ pub struct ManagedTarget {
 /// materialised, and retiring the target cascades into its policies, its scheduled
 /// actions and those alarms. Call it with NO store lock of either service held; it does
 /// nothing when this service's store is not reachable from `engine`.
+///
+/// Answers which of this service's own calls the write amounted to
+/// ([`ManagedTargetWrites`]), so the owning service can record what it performed on its
+/// caller's behalf.
 pub fn apply_managed_target<Eng: Send + Sync + 'static>(
     engine: &Eng,
     key: &TargetKey,
     wanted: Option<&ManagedTarget>,
-) {
+) -> ManagedTargetWrites {
+    let mut performed = ManagedTargetWrites::default();
     let Some(state) = service_state(engine) else {
-        return;
+        return performed;
     };
     let now = SystemTime::now();
     // What the CloudWatch side owes once this service's lock is released: whether the
@@ -4177,6 +4203,7 @@ pub fn apply_managed_target<Eng: Send + Sync + 'static>(
             // this is the same resource going away.
             None => {
                 if let Some(removed) = store.targets.remove(key) {
+                    performed.deregistered = true;
                     store.retire_target_arn(&removed.arn);
                     retired = store
                         .policies
@@ -4258,6 +4285,7 @@ pub fn apply_managed_target<Eng: Send + Sync + 'static>(
                 // The policy exists only against a registered target, so it is written
                 // only where one is.
                 if store.targets.contains_key(key) {
+                    performed.registered = true;
                     let policy_key = PolicyKey {
                         target: key.clone(),
                         policy_name: wanted.policy_name.clone(),
@@ -4287,6 +4315,7 @@ pub fn apply_managed_target<Eng: Send + Sync + 'static>(
                         })
                         .unwrap_or_default();
                     if let Some((policy_arn, creation_time)) = identity {
+                        performed.policy_written = true;
                         store.policies.insert(
                             policy_key,
                             ScalingPolicyRecord {
@@ -4319,6 +4348,7 @@ pub fn apply_managed_target<Eng: Send + Sync + 'static>(
         sync_target_alarms(engine, &state, key, None);
     }
     retire_policies_alarms(engine, &state, &retired);
+    performed
 }
 
 /// The capacity window and the target-tracking configuration this service holds for

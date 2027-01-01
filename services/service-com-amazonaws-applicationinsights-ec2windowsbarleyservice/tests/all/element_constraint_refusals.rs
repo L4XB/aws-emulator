@@ -14,9 +14,11 @@
 //! validator produces — one about a scalar member, one about the collection's own
 //! `@length` — keeps its own member path, which the last two tests pin so the rewording
 //! cannot leak past the elements it is about. NO clause reads the submitted value back,
-//! and a clause about a scalar member quotes the expression the endpoint publishes (the
-//! model's `@pattern` without the pair of anchors written around it), while the nested
-//! set a grouped clause states quotes each requirement as the element shape declares it.
+//! and a clause about a scalar member quotes the expression the endpoint publishes for that
+//! member's SHAPE — the model's `@pattern` without the pair of anchors written around it,
+//! or the model's text as written for the shapes `src/service.rs` names as published that
+//! way — while the nested set a grouped clause states quotes each requirement as the
+//! element shape declares it.
 
 use std::sync::Arc;
 
@@ -271,7 +273,7 @@ async fn a_scalar_members_clause_keeps_its_own_path_and_states_no_value() {
                 "ResourceList": [INSTANCE_ARN],
             }),
             "Value at 'componentName' failed to satisfy constraint: \
-             Member must satisfy regular expression pattern: [\\d\\w\\-_\\.+]*",
+             Member must satisfy regular expression pattern: ^[\\d\\w\\-_\\.+]*$",
         ),
         (
             "a resource group name the pattern rejects",
@@ -336,7 +338,7 @@ async fn a_scalar_clause_and_an_element_clause_share_one_envelope() {
     stated.sort_unstable();
     let mut expected = vec![
         "Value at 'componentName' failed to satisfy constraint: \
-         Member must satisfy regular expression pattern: [\\d\\w\\-_\\.+]*",
+         Member must satisfy regular expression pattern: ^[\\d\\w\\-_\\.+]*$",
         element_clause.as_str(),
     ];
     expected.sort_unstable();
@@ -573,6 +575,182 @@ async fn a_tags_constraint_is_reported_without_the_rejected_value() {
             );
         }
     }
+}
+
+/// The ARN expression `OpsItemSNSTopicArn`, `SNSNotificationArn`, `ResourceARN` and
+/// `AmazonResourceName` all declare, as this endpoint publishes it — the model's text,
+/// anchors included (`smithy_query(query="shape",shape="ResourceARN")`).
+const ARN_EXPRESSION: &str = "^arn:aws(-\\w+)*:[\\w\\d-]+:([\\w\\d-]*)?:[\\w\\d_-]*([:/].+)*$";
+
+/// The expression `TagKey` and `TagValue` both declare, as this endpoint publishes it — the
+/// model's text, anchors included (`smithy_query(query="shape",shape="TagKey")`).
+const TAG_EXPRESSION: &str = "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$";
+
+/// The expression `ComponentName` declares, as this endpoint publishes it: that model text
+/// is an expression whose own branches are anchored with a whole-value pair written AROUND
+/// it (`smithy_query(query="shape",shape="ComponentName")`), so what is published is the
+/// expression inside that pair.
+const COMPONENT_NAME_EXPRESSION: &str = "(?:^[\\d\\w\\-_\\.+]*$)|\
+     (?:^arn:aws(-\\w+)*:[\\w\\d-]+:([\\w\\d-]*)?:[\\w\\d_-]*([:/].+)*$)";
+
+/// RULE: a `@pattern` clause quotes the expression this endpoint PUBLISHES for the member's
+/// shape — the model's text as written for the shapes `src/service.rs` lists as published
+/// that way, and for every other shape the expression inside the whole-value `^`…`$` pair
+/// the model wrote around it — whichever member, operation and binding carried the value,
+/// and never a copy of the value itself.
+///
+/// The rows span what the rule generalises over: both renderings; several shapes of each
+/// rendering (a character class, an ARN grammar, a tag grammar, an any-character class, a
+/// dotted-id grammar, an alternation whose own branches are anchored); the same expression
+/// reached through different members and operations (the ARN one through
+/// `UpdateApplication$OpsItemSNSTopicArn` and `CreateApplication$SNSNotificationArn`, the tag
+/// one through a tag's value and a tag's key on two operations); a member nested in a
+/// structure and one nested in a list of structures; and how many clauses one request
+/// earns.
+#[tokio::test]
+async fn a_pattern_clause_quotes_the_expression_the_endpoint_publishes() {
+    let router = router();
+
+    // 38 characters, `ObservationId`'s declared length, with non-hexadecimal digits where the
+    // expression demands them — so what this breaks is the `@pattern` alone.
+    let malformed_observation = "o-zzzzzzzz-0000-0000-0000-000000000000";
+    assert_eq!(
+        malformed_observation.len(),
+        38,
+        "the malformed observation id is the declared length"
+    );
+
+    // (case, operation, the request, the clauses the refusal states, in order)
+    let cases: Vec<(&str, &str, Value, Vec<String>)> = vec![
+        (
+            "a renamed component whose name the pattern rejects",
+            "UpdateComponent",
+            json!({
+                "ResourceGroupName": "rg",
+                "ComponentName": "web-tier",
+                "NewComponentName": "web tier",
+            }),
+            vec![clause("newComponentName", "^[\\d\\w\\-_\\.+]*$")],
+        ),
+        (
+            "an OpsItem topic that is not ARN-shaped",
+            "UpdateApplication",
+            json!({
+                "ResourceGroupName": "rg",
+                "OpsItemSNSTopicArn": "sns-topic-without-an-arn-form",
+            }),
+            vec![clause("opsItemSNSTopicArn", ARN_EXPRESSION)],
+        ),
+        (
+            "a notification topic that is not ARN-shaped, on another operation",
+            "CreateApplication",
+            json!({
+                "ResourceGroupName": "rg",
+                "SNSNotificationArn": "notification-topic-no-arn",
+            }),
+            vec![clause("sNSNotificationArn", ARN_EXPRESSION)],
+        ),
+        (
+            "a tag value carrying a character the tag grammar excludes",
+            "CreateApplication",
+            json!({
+                "ResourceGroupName": "rg",
+                "Tags": [{ "Key": "owner", "Value": "team%platform" }],
+            }),
+            vec![clause("tags.1.member.value", TAG_EXPRESSION)],
+        ),
+        (
+            "a tag key carrying that character, on a tag write",
+            "TagResource",
+            json!({
+                "ResourceARN": INSTANCE_ARN,
+                "Tags": [{ "Key": "owner%team", "Value": "platform" }],
+            }),
+            vec![clause("tags.1.member.key", TAG_EXPRESSION)],
+        ),
+        (
+            "a pagination token the any-character expression rejects",
+            "ListComponents",
+            json!({ "ResourceGroupName": "rg", "NextToken": "\n" }),
+            vec![clause("nextToken", ".+")],
+        ),
+        (
+            "a component configuration with no text at all",
+            "UpdateComponentConfiguration",
+            json!({
+                "ResourceGroupName": "rg",
+                "ComponentName": "web-tier",
+                "ComponentConfiguration": "",
+            }),
+            vec![
+                "Value at 'componentConfiguration' failed to satisfy constraint: \
+                 Member must have length greater than or equal to 1"
+                    .to_string(),
+                clause("componentConfiguration", "[\\S\\s]+"),
+            ],
+        ),
+        (
+            "an observation id of the right length the expression rejects",
+            "DescribeObservation",
+            json!({ "ObservationId": malformed_observation }),
+            vec![clause(
+                "observationId",
+                "o-[0-9a-fA-F]{8}\\-[0-9a-fA-F]{4}\\-[0-9a-fA-F]{4}\\-\
+                 [0-9a-fA-F]{4}\\-[0-9a-fA-F]{12}",
+            )],
+        ),
+        (
+            "a resource group name the pattern rejects",
+            "ListComponents",
+            json!({ "ResourceGroupName": "rg/slash" }),
+            vec![clause("resourceGroupName", "[a-zA-Z0-9\\.\\-_]*")],
+        ),
+        (
+            "a workload name the pattern rejects",
+            "DescribeComponentConfigurationRecommendation",
+            json!({
+                "ResourceGroupName": "rg",
+                "ComponentName": "web-tier",
+                "Tier": "DEFAULT",
+                "WorkloadName": "bad name",
+            }),
+            vec![clause("workloadName", "[a-zA-Z0-9\\.\\-_]*")],
+        ),
+        (
+            "a component name whose shape anchors its own branches",
+            "AddWorkload",
+            json!({
+                "ResourceGroupName": "rg",
+                "ComponentName": "web tier",
+                "WorkloadConfiguration": {
+                    "WorkloadName": "payments",
+                    "Tier": "DEFAULT",
+                    "Configuration": "{}",
+                },
+            }),
+            vec![clause("componentName", COMPONENT_NAME_EXPRESSION)],
+        ),
+    ];
+
+    for (case, operation, request, clauses) in cases {
+        let (status, body) = call(&router, operation, request).await;
+        let count = clauses.len();
+        let plural = if count == 1 { "error" } else { "errors" };
+        let expected = format!(
+            "{count} validation {plural} detected: {}",
+            clauses.join("; ")
+        );
+        assert_refused(case, status, &body, &expected);
+    }
+}
+
+/// The clause this endpoint states for a value its member's `@pattern` rejected:
+/// `expression` is the expression the endpoint publishes for that member's shape.
+fn clause(member: &str, expression: &str) -> String {
+    format!(
+        "Value at '{member}' failed to satisfy constraint: \
+         Member must satisfy regular expression pattern: {expression}"
+    )
 }
 
 /// RULE: a clause names the member and the requirement it broke and reads NONE of the

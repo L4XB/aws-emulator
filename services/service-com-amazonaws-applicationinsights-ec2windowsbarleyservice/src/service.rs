@@ -95,10 +95,49 @@ const INPUT_SCHEMAS: &[&::aws_smithy_schema::Schema] = &[
     crate::ops::types::UPDATE_WORKLOAD_INPUT_SCHEMA,
 ];
 
+/// The expressions this endpoint PUBLISHES exactly as its model declares them — anchors
+/// included — keyed by the expression, since what is published belongs to the SHAPE and so
+/// holds for every member targeting it, in any operation.
+///
+/// What this is: a `@pattern` clause quotes the expression the endpoint publishes for the
+/// member's shape, which for most of this API's shapes is the text inside the whole-value
+/// `^`…`$` pair its model writes around it, and for the shapes below is the model's text as
+/// written. Which of the two a shape takes cannot be read off that text, because both are
+/// spelled `^…$` in the model, so it is reference data about the shape — these are the
+/// expressions this endpoint is recorded quoting with their anchors:
+///
+/// * `CustomComponentName` (`smithy_query(query="shape",shape="CustomComponentName")`), the
+///   shape `CreateComponent$ComponentName`, `UpdateComponent$ComponentName` and
+///   `UpdateComponent$NewComponentName` target;
+/// * the ARN expression (`smithy_query(query="shape",shape="ResourceARN")`), which
+///   `OpsItemSNSTopicArn`, `SNSNotificationArn`, `ResourceARN` and `AmazonResourceName` all
+///   declare;
+/// * the tag expression (`smithy_query(query="shape",shape="TagKey")`), declared by both
+///   `TagKey` and `TagValue`.
+const PUBLISHED_AS_DECLARED: &[&str] = &[
+    r"^[\d\w\-_\.+]*$",
+    r"^arn:aws(-\w+)*:[\w\d-]+:([\w\d-]*)?:[\w\d_-]*([:/].+)*$",
+    r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$",
+];
+
+/// The expression a `@pattern` clause of this endpoint quotes for `regex`, the pattern a
+/// member's shape declares: the model's own text for an expression [`PUBLISHED_AS_DECLARED`]
+/// names, and the text inside the pair the model wrote at the two ends for every other —
+/// whatever that text itself holds, since this model wraps expressions that were already
+/// whole-value ones (`ComponentName`, declared `^(?:^…$)|(?:^arn:…$)$`) and what such a
+/// wrapping publishes is the expression inside it.
+fn published_expression(regex: &str) -> String {
+    ::service_common::validation::unanchored_dropping_the_pair_unless_published_as_declared(
+        regex,
+        PUBLISHED_AS_DECLARED,
+    )
+}
+
 /// The requirement a grouped clause nests for a constraint the ELEMENTS of `collection`
 /// broke: every requirement the element shape declares, each stated as that shape
-/// declares it — a `@pattern` with the anchors the model writes included, unlike the
-/// expression a clause about a scalar member quotes.
+/// declares it — a `@pattern` with the anchors the model writes included, which is how a
+/// clause about a scalar member quotes the expressions [`PUBLISHED_AS_DECLARED`] names and
+/// how it differs from the one it quotes for every other shape.
 ///
 /// `None` for a member the input shapes declare no single element constraint set for,
 /// which leaves that violation the clause every other one gets.
@@ -194,12 +233,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the error code stay the framework's, and `ValidationException` is also the
         // code this awsJson1_1 service already answers a constraint refusal with.
         //
-        // A clause about a SCALAR member quotes the expression the endpoint PUBLISHES
-        // for that member — the model's `@pattern` without the pair of anchors the model
-        // writes a whole-value expression inside — while the requirement set a grouped
-        // clause nests states each requirement as the ELEMENT SHAPE declares it, anchors
-        // and all. The two renderings are what this endpoint is recorded answering, and
-        // the CHECK itself always runs the model's pattern as written either way.
+        // A clause about a SCALAR member quotes the expression the endpoint PUBLISHES for
+        // that member's SHAPE — for most shapes the model's `@pattern` without the pair of
+        // anchors the model writes a whole-value expression inside, and for the shapes
+        // `PUBLISHED_AS_DECLARED` names the model's text as written — while the requirement
+        // set a grouped clause nests states each requirement as the ELEMENT SHAPE declares
+        // it, anchors and all, which is the same text for both element shapes this model
+        // constrains, each of their expressions being published as declared. Both renderings
+        // are what this endpoint is recorded answering, and the CHECK itself always runs the
+        // model's pattern as written either way.
         //
         // A clause about the SUBMITTED VALUE states none of it: this endpoint names the
         // member and the requirement it broke and never reads the value back to the
@@ -211,7 +253,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // status, and nothing about it is this service's to word.
         ::service_common::validation_message::aws_validation_refusal_over_elements_stating_withholding(
             refusal,
-            ::service_common::validation::unanchored,
+            published_expression,
             |_| true,
             element_requirement_set,
         )

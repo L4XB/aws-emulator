@@ -155,10 +155,11 @@
 //!   [`unanchored_keeping_a_pair_the_expression_needs`] for the services that quote the
 //!   model's own text wherever the expression inside the pair would state no requirement
 //!   without it,
-//!   [`unanchored_unless_published_as_declared`] and
-//!   [`unanchored_grouping_alternation_unless_published_as_declared`] for the services that
+//!   [`unanchored_unless_published_as_declared`],
+//!   [`unanchored_grouping_alternation_unless_published_as_declared`] and
+//!   [`unanchored_dropping_the_pair_unless_published_as_declared`] for the services that
 //!   publish SOME of their expressions as the model declares them and name those in a list of
-//!   their own, over each of the two drops,
+//!   their own, over each of the three drops,
 //!   [`unanchored_wrapping_an_anchored_expression`] for the services whose refusals quote
 //!   the expression inside the pair only where what the pair encloses carries an anchor of
 //!   its own,
@@ -4821,9 +4822,9 @@ mod tests;
 /// The walk that re-reads a request's own values ([`submitted_values`]).
 mod submitted_values;
 use submitted_values::*;
-/// The rendering that takes a service's own list of the expressions it publishes as the
-/// model declares them, over the drop that keeps a top-level alternation grouped
-/// ([`published_expressions`]).
+/// The renderings that take a service's own list of the expressions it publishes as the
+/// model declares them, over the drop that keeps a top-level alternation grouped and over
+/// the plain positional drop ([`published_expressions`]).
 mod published_expressions;
 /// How each ECHO MODE this module offers is applied to one request's violations
 /// ([`Echoes`]), which is the one place every mode's own reading lives.

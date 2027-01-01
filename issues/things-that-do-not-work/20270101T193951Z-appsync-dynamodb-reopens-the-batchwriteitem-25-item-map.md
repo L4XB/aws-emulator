@@ -1,0 +1,73 @@
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: appsync__dynamodb.appsync-js-batch-delete-over-25-keys-rejected appsync__dynamodb.appsync-js-batch-put-over-25-items-rejected-and-writes-nothing appsync__dynamodb.event-api-onpublish-batch-put-over-25-items-rejected appsync__dynamodb.vtl-batch-delete-item-of-26-keys-rejected-and-table-unchanged
+Issue-Key: appsync__dynamodb.appsync-js-batch-delete-over-25-keys-rejected|run#37|AssertionError|assert got == want, f"the 26-key refusal was {got!r}, expected {want!r}"
+Issue-Key: appsync__dynamodb.appsync-js-batch-put-over-25-items-rejected-and-writes-nothing|run#20|AssertionError|assert got == ("DynamoDB:DynamoDbException", f"{VALUE_HEAD}{{{table}=[", LENGTH_CLAUSE, "DynamoDb, Status Code: 400"), (
+Issue-Key: appsync__dynamodb.event-api-onpublish-batch-put-over-25-items-rejected|run#14|AssertionError|assert _reported(body) == [
+Issue-Key: appsync__dynamodb.vtl-batch-delete-item-of-26-keys-rejected-and-table-unchanged|run#35|AssertionError|assert got == want, f"the 26-key refusal was {got!r}, expected {want!r}"
+Issue-Finder-Service: com.amazonaws.dynamodb#DynamoDB_20120810
+Issue-Trace-Services: com.amazonaws.appsync#AWSDeepdishControlPlaneService com.amazonaws.dynamodb#DynamoDB_20120810
+Issue-Commit: ec13e46cf3093ca532fb7600175fe7c33c8d6497
+
+# appsync__dynamodb: REOPENS — the BatchWriteItem 25-item map-value refusal again names a per-table member path and only the maximum clause instead of AWS's request-model echo and Map-value clause pair, breaking all four AppSync 26-entry batch checks
+
+> _Note: this issue was identified against the code base at commit `ec13e46cf3093ca532fb7600175fe7c33c8d6497`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+BatchWriteItem
+
+## Description
+REOPENS 20261225T144844Z-appsync-dynamodb-the-batchwriteitem-25-item-map-value.md: that issue is marked fixed, but the refusal it covers is again worded with the per-table member path and only the maximum clause, so all four of its checks fail again. This is not a new defect; it is the same renderer reverting to the form that issue was filed against.
+
+THIS BUNDLE CONTAINS 1 CAUSE. It must be closed before submitting.
+
+Cause 1 of 1: every AppSync path that asks DynamoDB to write or delete more than 25 entries in one batch — the APPSYNC_JS ddb.batchPut/ddb.batchDelete helpers, an Event API onPublish CODE handler using ddb.batchPut, and a VTL BatchDeleteItem mapping template — is correctly REFUSED and correctly leaves the table unchanged, but the DynamoDB ValidationException message AppSync surfaces to the resolver (as ctx.error.message, type 'DynamoDB:DynamoDbException') is a different sentence from the recorded one. Failing checks: appsync__dynamodb.appsync-js-batch-delete-over-25-keys-rejected, appsync__dynamodb.appsync-js-batch-put-over-25-items-rejected-and-writes-nothing, appsync__dynamodb.event-api-onpublish-batch-put-over-25-items-rejected, appsync__dynamodb.vtl-batch-delete-item-of-26-keys-rejected-and-table-unchanged. None is marked ALREADY FILED or OWNED in the replay report.
+
+AWS: Smithy (services/service-com-amazonaws-dynamodb-dynamodb-20120810/smithy-model/com-amazonaws-dynamodb-dynamodb-20120810.json): BatchWriteItem.RequestItems -> BatchWriteItemRequestMap, @length min 1 max 25, key -> TableArn, VALUE -> WriteRequests, a list with @length min 1 max 25. A 26-entry per-table list breaks the bound on the map VALUE, and AWS words that refusal as the map-value constraint form with a value echo. FIXED text: "1 validation error detected: Value '" <echo> "' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]" — member path spelled lower-camel 'requestItems', the bracketed clause pair in that order and holding BOTH bounds. VARIABLE part: the <echo>, which is AWS's rendering of the deserialized request model of RequestItems — {<tableName>=[WriteRequest(putRequest=PutRequest(item={...}, workloadProfileName=null), deleteRequest=null), ...]} with one tuple per submitted entry and unset members spelled '=null' (for batchDelete the deleteRequest arm is populated and putRequest is null). The table name and the keys/items inside the echo come from the request; the bounds 25 and 1 come from the model. When an SDK surfaces it, the tail " (Service: DynamoDb, Status Code: 400, Request ID: <id>) (SDK Attempt Count: <n>)" is appended — the id and count are per-run values the checks normalise. The error type 'DynamoDB:DynamoDbException' and the 400 status are already correct.
+
+Emulator: for the same 26-entry batches it answers type 'DynamoDB:DynamoDbException' with, verbatim from the replay output, "1 validation error detected: Value at 'RequestItems.<table>.member' failed to satisfy constraint: Member must have length less than or equal to 25 (Service: DynamoDb, Status Code: 400, Request ID: <id>) (SDK Attempt Count: 1)". Divergences: (a) no "Value '<request-model echo>' at " frame, just a bare "Value at "; (b) member path 'RequestItems.<table>.member' (PascalCase per-table element path) instead of 'requestItems'; (c) only the maximum clause, instead of the bracketed Map-value clause pair carrying both <=25 and >=1. On the Event API path the handler cuts the message at "' at '", so the emulator's missing frame makes the published event carry "ERR DynamoDB:DynamoDbException | 1 validation error detected: Value at 'RequestItems.<table>.member' failed to satisfy constraint: Member must have length less than or equal to 25" where AWS's text would carry only the constraint clause after the path.
+
+Why: AppSync hands the DynamoDB message straight to resolver code (ctx.error.message) and to Event API publishers as the per-event error text. A resolver or a publisher that inspects, splits or matches that sentence — which is exactly what these recordings show real integrations doing — sees a foreign string: it cannot find the 'requestItems' map-member segment, cannot read the rejected request out of the echo, and is told only half the constraint. The refusal itself and the unchanged table are already right.
+
+Fix: the DynamoDB request-constraint validation-message renderer in the dynamodb service crate — the clause builder used by BatchWriteItem input validation for the 25-entry cap on RequestItems/WriteRequests, which AppSync's DynamoDB data source calls through. It must emit the value-echo / 'requestItems' Map-value sentence for this violation site. IMPORTANT: do NOT fix this by flipping the renderer wholesale, which is what re-broke it — the Step Functions aws-sdk:dynamodb:batchWriteItem path records the element-path, no-echo form (open issue 20261230T081851Z-dynamodb-stepfunctions-dynamodb-the-batchwriteitem-over-25-requests-validationexception-message.md) and its check passes in this run. Both forms are recorded AWS behaviour and the renderer needs both clause shapes keyed to their own validation sites. The direct-DynamoDB arm of the same regression is filed separately under the dynamodb service heading (check dynamodb.batch-write-over-25-rejected) because an issue carries one service token; fixing the renderer closes both, but both must be re-replayed. Regression guards that pass today and must stay passing: each refused 26-entry batch must still leave the table unchanged (no key written, none deleted), the 25-entry control arms must still succeed, and the error type must stay 'DynamoDB:DynamoDbException' with status 400.
+
+Traces: the four failing check ids above are examples of the one renderer defect; the table names, key values, request ids and SDK attempt counts in the quoted texts are those runs' values filling the template.
+
+## Evidence
+Behavioral suite replay (simparity-behavioral-aws-v1) against the emulator built from this checkout: 2875/2943 checks passed (97.7%), 61 mismatched, 7 errored, bootstrap_signal false — both appsync and dynamodb answer, so this is a fidelity defect, not a service that is down. Per-service line: appsync__dynamodb 232/236 (98%) 4 failed — exactly the four checks below.
+
+[mismatch] appsync__dynamodb.appsync-js-batch-delete-over-25-keys-rejected, at check line 217:
+  assert got == want, f"the 26-key refusal was {got!r}, expected {want!r}"
+  AssertionError: the 26-key refusal was ('DynamoDB:DynamoDbException', "1 validation error detected: Value at 'RequestItems.<table>.member' failed to satisfy constraint: Member must have length less than or equal to 25 (Service: DynamoDb, Status Code: 400, Request ID: <id>) (SDK Attempt Count: 1)", '', ''), expected ('DynamoDB:DynamoDbException', '1 validation error detected: ', "requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]", 'DynamoDb, Status Code: 400')
+
+[mismatch] appsync__dynamodb.appsync-js-batch-put-over-25-items-rejected-and-writes-nothing, at check line 97:
+  assert got == ("DynamoDB:DynamoDbException", f"{VALUE_HEAD}{{{table}=[", LENGTH_CLAUSE, "DynamoDb, Status Code: 400")
+  AssertionError: a 26-row batchPut answered ('DynamoDB:DynamoDbException', "1 validation error detected: Value at 'RequestItems.<table>", '', '')
+  where the check defines VALUE_HEAD = "1 validation error detected: Value '" and LENGTH_CLAUSE = " failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]".
+
+[mismatch] appsync__dynamodb.event-api-onpublish-batch-put-over-25-items-rejected, at check line 240:
+  assert _reported(body) == [...]
+  AssertionError: a 26-item batchPut was not refused by the 25-item BatchWriteItem limit: {'failed': [{'identifier': '<uuid>', 'index': 0, 'code': 'CustomError', 'message': "ERR DynamoDB:DynamoDbException | 1 validation error detected: Value at 'RequestItems.<table>.member' failed to satisfy constraint: Member must have length less than or equal to 25"}], 'successful': []}
+
+[mismatch] appsync__dynamodb.vtl-batch-delete-item-of-26-keys-rejected-and-table-unchanged, at check line 227:
+  assert got == want, f"the 26-key refusal was {got!r}, expected {want!r}"
+  AssertionError: the 26-key refusal was ('DynamoDB:DynamoDbException', "1 validation error detected: Value at 'RequestItems.<table>.member' failed to satisfy constraint: Member must have length less than or equal to 25 (Service: DynamoDb, Status Code: 400, Request ID: <id>) (SDK Attempt Count: 1)"), expected ('DynamoDB:DynamoDbException', "1 validation error detected: Value '<keys>' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1] (Service: DynamoDb, Status Code: 400, Request ID: <id>) (SDK Attempt Count: 1)")
+
+All four reach their message assertion, i.e. the API was created, the resolver/handler ran, the batch was refused with the right error type and the table was left unchanged — only the message text diverges, identically, on all four paths.
+
+Model used (smithy_query, query=shape): BatchWriteItemRequestMap — type map, @length min 1 max 25, key -> TableArn (@length 1..1024), value -> WriteRequests (list, @length min 1 max 25).
+
+History: 20261225T144844Z-appsync-dynamodb-the-batchwriteitem-25-item-map-value.md is marked FIXED and named this exact divergence for these exact paths; 20261230T081851Z-... (open) then recorded the opposite, element-path form for the Step Functions path and explicitly warned that flipping the renderer wholesale would re-break these four. The Step Functions check passes in this run and these four fail, which is the flipped state that warning predicted.
+
+## Steps to Reproduce
+0. Clone the repo, build and boot the emulator from this checkout, then replay the behavioural suite (simparity-behavioral-aws-v1) and read the appsync__dynamodb section.
+1. CreateTable(TableName=<t>, BillingMode='PAY_PER_REQUEST') with the key schema each check uses, and wait for it to be ACTIVE.
+2. Create a GraphQL API with a DynamoDB data source over <t> and a service role allowing dynamodb:BatchWriteItem on the table ARN.
+3. APPSYNC_JS arm: attach a resolver whose request() returns ddb.batchPut({tables: {<t>: <26 items>}}) (or ddb.batchDelete({tables: {<t>: <26 keys>}})), whose response() calls util.error(ctx.error.message, ctx.error.type). Run the mutation with 26 ids.
+4. VTL arm: attach a request template with {"version":"2018-05-29","operation":"BatchDeleteItem","tables":{"<t>":[<26 typed keys>]}} and a response template that re-raises $ctx.error.message/$ctx.error.type. Run the mutation with 26 skus.
+5. Event API arm: create an Event API with an API_KEY auth provider and a channel namespace whose onPublish CODE handler returns ddb.batchPut({tables: {<t>: <26 items>}}) and, on ctx.error, sets each event's error to ctx.error.type + ' | ' + the part of ctx.error.message after the last "' at '". Publish one event carrying 26 ids.
+6. In every arm expect the surfaced message to be "1 validation error detected: Value '{<t>=[WriteRequest(putRequest=PutRequest(item={...}, workloadProfileName=null), deleteRequest=null), ... one tuple per submitted entry ...]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]" (plus the SDK tail " (Service: DynamoDb, Status Code: 400, Request ID: <id>) (SDK Attempt Count: <n>)" where the SDK appends it). Observe instead "1 validation error detected: Value at 'RequestItems.<t>.member' failed to satisfy constraint: Member must have length less than or equal to 25".
+7. Equivalently and with no AppSync in the path: BatchWriteItem(RequestItems={<t>: [26 PutRequest entries]}) directly against the dynamodb endpoint shows the same message, minus the SDK tail.
+8. Regression guards: each refused 26-entry batch must still leave the table exactly as it was (no item written by the batchPut arms, none removed by the batchDelete arms); the 25-entry control arms must still succeed; the error type must stay 'DynamoDB:DynamoDbException'; and dynamodb__stepfunctions.sdk-batch-write-item-task-with-26-requests-rejected-while-25-are-written, which records the element-path form and passes today, must keep passing.
+9. Re-replay all four check ids listed in trace_ids; they must pass before closing.

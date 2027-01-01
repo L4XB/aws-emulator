@@ -13770,6 +13770,7 @@ dependencies = [
  "service-com-amazonaws-organizations-awsorganizationsv20161128",
  "service-com-amazonaws-partnercentralbenefits-partnercentralbenefitsservice",
  "service-com-amazonaws-ram-amazonresourcesharing",
+ "service-com-amazonaws-route53domains-route53domains-v20140515",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",
  "service-com-amazonaws-support-awssupport-20130415",
  "service-common",
@@ -19455,6 +19456,7 @@ dependencies = [
 name = "service-com-amazonaws-keyspaces-keyspacesservice"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",

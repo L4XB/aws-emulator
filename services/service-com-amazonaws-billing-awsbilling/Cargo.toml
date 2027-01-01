@@ -73,6 +73,10 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The registrar whose priced operations charge the fees this crate's bill reports:
+# `tests/all/support_spend_follows_domain_charges.rs` mounts that service beside this one
+# on a router of its own, which is where that suite's two services meet.
+service-com-amazonaws-route53domains-route53domains-v20140515 = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so a new suite is picked up by
 # adding the file alone.
 automod = { workspace = true }

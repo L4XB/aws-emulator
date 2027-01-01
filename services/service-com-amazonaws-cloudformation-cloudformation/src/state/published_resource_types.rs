@@ -222,11 +222,11 @@ pub const PUBLISHED_RESOURCE_TYPES: &[&str] = &[
     "AWS::DataZone::SubscriptionTarget",
     "AWS::DataZone::UserProfile",
     // AWS Deadline Cloud: the render farm and everything a job is scheduled through in one.
+    // (The LICENCE ENDPOINT and the METERED PRODUCT of one are not here: the template catalogue
+    // carries them, because this emulator creates each in that service itself.)
     "AWS::Deadline::Farm",
     "AWS::Deadline::Fleet",
-    "AWS::Deadline::LicenseEndpoint",
     "AWS::Deadline::Limit",
-    "AWS::Deadline::MeteredProduct",
     "AWS::Deadline::Monitor",
     "AWS::Deadline::Queue",
     "AWS::Deadline::QueueEnvironment",

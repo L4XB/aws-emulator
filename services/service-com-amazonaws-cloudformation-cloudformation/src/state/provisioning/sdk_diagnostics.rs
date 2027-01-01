@@ -557,6 +557,22 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // HandlerErrorCode: AccessDenied)`). The one resource type this emulator provisions over
     // this signing name is that service's ([`provisioner::dlm_lifecycle_policies`]).
     ("dlm", "Dlm", SdkDiagnostic::Attempts),
+    // AWS Deadline Cloud's SDK names it `Deadline` — that model's own `sdkId` (`deadline`,
+    // `smithy_query(query="service_info")` on that service's model) with a capital initial, which
+    // is also the `cloudFormationName` the type names of its resources carry. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::Deadline::MeteredProduct` declared with a product id that service's published catalog
+    // holds no row for carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__deadline__ec2.deploy-deadline-metered-product-unsupported-product-id-\
+    // rejected-and-rolled-back`, whose reason reads `<the service's sentence> (Service: Deadline,
+    // Status Code: 400, Request ID: …) (SDK Attempt Count: …)`). Both resource types this
+    // emulator provisions over this signing name are that service's
+    // ([`crate::state::provisioner::deadline_resources`]).
+    (
+        crate::state::provisioner::deadline_resources::DEADLINE_SIGNING_NAME,
+        "Deadline",
+        SdkDiagnostic::Attempts,
+    ),
     // The Amazon Web Services DevOps Agent control plane's SDK names it `DevOpsAgent` — that
     // model's own `sdkId` (`DevOps Agent`, `smithy_query(query="service_info")` on that
     // service's model) written as one word, which is neither its signing name (`aidevops`) nor

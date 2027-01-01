@@ -3098,6 +3098,20 @@ pub(super) enum Provisioner {
     /// declaration is travels with the variant, the three sharing one set of arms
     /// ([`license_manager::Resource`]).
     LicenseManagerResource(license_manager::Resource),
+    /// One of the two `AWS::Deadline::*` types [`deadline_resources`] creates in AWS Deadline
+    /// Cloud's usage-based licensing plane: the LICENCE ENDPOINT, which `CreateLicenseEndpoint`
+    /// stands up in the VPC the declaration names and `DeleteLicenseEndpoint` takes away, and
+    /// the METERED PRODUCT, which `PutMeteredProduct` binds to one such endpoint and
+    /// `DeleteMeteredProduct` unbinds. That service MINTS the endpoint's `licenseEndpointId` —
+    /// what that type's `Ref` returns and the label every later call on an endpoint binds — so
+    /// the id it answered is the resource's physical id, while a metered product is identified
+    /// by the PAIR its own declaration states, neither of its calls taking or minting an
+    /// identifier. The endpoint's create answers it `CREATE_IN_PROGRESS`, so the resource is
+    /// held open until that service reports it `READY`, and its delete leaves it
+    /// `DELETE_IN_PROGRESS` until the take-down is through. Which of the two the declaration is
+    /// travels with the variant, the two sharing one set of arms
+    /// ([`deadline_resources::Resource`]).
+    DeadlineResource(deadline_resources::Resource),
 }
 
 // ---------------------------------------------------------------------------
@@ -4031,6 +4045,18 @@ use bcm_dashboards::*;
 use application_signals::*;
 use cleanrooms_ml_training_datasets::*;
 use detective_graphs::*;
+/// The AWS DEADLINE CLOUD LICENSING arms: the licence endpoint an
+/// `AWS::Deadline::LicenseEndpoint` declares and the metered product an
+/// `AWS::Deadline::MeteredProduct` declares, each created in the service that owns it so a
+/// client's own `GetLicenseEndpoint`, `ListLicenseEndpoints` and `ListMeteredProducts` resolve
+/// what the stack publishes. Visible to the rest of this service's state because the catalogue
+/// of declarable types, the return-value catalogue, the naming rules and the primary-identifier
+/// table each key an entry for the types these arms provision.
+pub(in crate::state) mod deadline_resources;
+use deadline_resources::{
+    create_deadline_resource, delete_deadline_resource, describe_deadline_resource,
+    license_endpoint_readiness, license_endpoint_ready_attributes, license_endpoint_removal,
+};
 use global_accelerator::{
     create_global_accelerator_resource, delete_global_accelerator_resource,
     describe_global_accelerator_resource,

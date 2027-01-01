@@ -574,6 +574,18 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // takes. The type declares no name at all: an account administers one graph per
         // Region, and the ARN is the only handle to it.
         DETECTIVE_GRAPH => DETECTIVE_GRAPH_ARN_ATTRIBUTE,
+        // An AWS Deadline Cloud licence endpoint, identified by the ARN that service holds it
+        // under ("Ref returns the Arn") — the value the type publishes as its own `Arn`
+        // attribute, built around the id that service minted. The type declares no name at all:
+        // the endpoint is named by what that service assigned. A METERED PRODUCT of one is
+        // identified by the ARN of the binding, which that type publishes as its `Arn` too, the
+        // pair it binds being what the ARN is composed out of.
+        crate::state::provisioner::deadline_resources::DEADLINE_LICENSE_ENDPOINT => {
+            crate::state::provisioner::deadline_resources::LICENSE_ENDPOINT_ARN_ATTRIBUTE
+        }
+        crate::state::provisioner::deadline_resources::DEADLINE_METERED_PRODUCT => {
+            crate::state::provisioner::deadline_resources::METERED_PRODUCT_ARN_ATTRIBUTE
+        }
         // An AWS Chatbot custom action, identified by the ARN that service names it by ("Ref
         // returns the CustomActionArn") — the `CustomActionArn` every call on an action takes,
         // which this type publishes as its one read-only attribute. Its own `ActionName` is

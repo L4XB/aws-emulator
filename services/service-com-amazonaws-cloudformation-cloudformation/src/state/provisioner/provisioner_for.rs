@@ -553,6 +553,11 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         SYNTHETICS_CANARY => Some(Provisioner::SyntheticsCanary),
         SYNTHETICS_GROUP => Some(Provisioner::SyntheticsGroup),
         DETECTIVE_GRAPH => Some(Provisioner::DetectiveGraph),
+        // The two AWS Deadline Cloud licensing types, which share one set of arms: the variant
+        // carries which of them the declaration is.
+        other if deadline_resources::resource_of(other).is_some() => {
+            deadline_resources::resource_of(other).map(Provisioner::DeadlineResource)
+        }
         // The four AWS Global Accelerator types, which share one set of arms: the variant
         // carries which of them the declaration is.
         other if global_accelerator::resource_of(other).is_some() => {

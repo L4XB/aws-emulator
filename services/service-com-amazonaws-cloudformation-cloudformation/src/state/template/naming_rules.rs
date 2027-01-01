@@ -1532,7 +1532,7 @@ const MAX_REPLACEMENT_NAME_CHARS: usize = 255;
 /// `<stack name>-<logical id>-<unique id>` name is not such an identifier, so a resource
 /// of one of those types reports an identifier of ITS form instead — see
 /// [`derived_digits`] for why it is stable.
-pub(super) fn generated_service_id(prefix: &str, name: &str, digits: usize) -> String {
+pub(in crate::state) fn generated_service_id(prefix: &str, name: &str, digits: usize) -> String {
     format!(
         "{prefix}-{}",
         derived_digits(prefix, name, digits, Alphabet::Lower)

@@ -1764,6 +1764,13 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 delete_detective_graph(ctx, region, physical_resource_id).await
             }
+            // A licence endpoint is addressed by the id AWS Deadline Cloud minted for it, which
+            // is this resource's physical id; a metered product by the PAIR its declaration
+            // states, which is why the whole record travels to this arm. Boxed, as the arms that
+            // reach a service through another of this emulator's own are.
+            Self::DeadlineResource(resource_kind) => {
+                Box::pin(delete_deadline_resource(ctx, region, resource_kind, resource)).await
+            }
             // Each Global Accelerator resource is addressed by the ARN that service minted for
             // it, which is this resource's physical id; an accelerator is disabled before it is
             // removed, which is what makes it deletable at all.

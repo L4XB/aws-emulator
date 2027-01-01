@@ -120,6 +120,10 @@ pub use license_endpoints::*;
 mod license_endpoint_dns;
 pub use license_endpoint_dns::*;
 
+/// WHICH published products a license endpoint meters licences for.
+mod license_endpoint_products;
+pub use license_endpoint_products::*;
+
 /// Matching, ordering and paging the records one SEARCH of this service's resources reports.
 mod search;
 pub use search::*;
@@ -3096,6 +3100,29 @@ pub fn field_validation_failed_message(message: &str) -> crate::ops::types::Vali
         field_list: None,
         context: None,
     }
+}
+
+/// The modelled 400 this service answers a request whose values a documented rule refuses, as
+/// the list of PROBLEMS it found with them.
+///
+/// AWS words such a refusal as one envelope around a list: the fixed text `The request contains
+/// the following problems: ` and then, inside square brackets, each problem it found in single
+/// quotes, separated by `, `. Only the problems are variable; the envelope is not, and it states
+/// no member at fault — a problem is a sentence about the request, so it carries no `fieldList`
+/// for a client to walk, which is what holds this apart from [`field_validation_failed`].
+pub fn request_problems(problems: &[String]) -> crate::ops::types::ValidationException {
+    let mut stated = String::new();
+    for problem in problems {
+        if !stated.is_empty() {
+            stated.push_str(", ");
+        }
+        stated.push('\'');
+        stated.push_str(problem);
+        stated.push('\'');
+    }
+    field_validation_failed_message(&format!(
+        "The request contains the following problems: [{stated}]"
+    ))
 }
 
 /// The refusal a request earns when a member another member makes required is absent.

@@ -2125,6 +2125,21 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 create_detective_graph(ctx, region, resource, propagated).await
             }
+            // `AWS::Deadline::LicenseEndpoint` publishes `Tags`, which `CreateLicenseEndpoint`
+            // takes as its own tag MAP, so a licence endpoint a stack creates carries the tags
+            // CloudFormation gives it beside the ones its declaration asks for; a metered
+            // product is a binding whose two halves are the labels of its own call, which takes
+            // no tag member at all.
+            Self::DeadlineResource(resource_kind) => {
+                Box::pin(create_deadline_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // Each `AWS::GlobalAccelerator::*` type's properties are its create's own members,
             // named identically on both sides; the two taggable ones publish `Tags` as the
             // `[{Key, Value}]` list `CreateAccelerator` and `CreateCrossAccountAttachment`

@@ -1018,6 +1018,20 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // An Amazon Detective behavior graph publishes the one value its own "Return values"
         // section names: the ARN Detective drew for it, which is also what its `Ref` returns.
         DETECTIVE_GRAPH => DETECTIVE_GRAPH_ATTRIBUTES,
+        // A licence endpoint of AWS Deadline Cloud publishes the ARN that service holds it
+        // under, the DNS name it announces the licence plane at, the id it minted, and the
+        // status and status message it reports for the endpoint; a metered product of one
+        // publishes the family, the port and the vendor that service's catalogue publishes for
+        // the product. The catalogue lives beside the arms that read those values off that
+        // service's own answers
+        // ([`crate::state::provisioner::deadline_resources`]), so the two cannot name the same
+        // attribute differently.
+        deadline_resources::DEADLINE_LICENSE_ENDPOINT => {
+            deadline_resources::LICENSE_ENDPOINT_ATTRIBUTE_NAMES
+        }
+        deadline_resources::DEADLINE_METERED_PRODUCT => {
+            deadline_resources::METERED_PRODUCT_ATTRIBUTE_NAMES
+        }
         // An IAM Identity Center identity-store group publishes the `GroupId` the store minted
         // for it, and a membership of one the `MembershipId` it minted for the membership — in
         // each case the single value the type's own "Return values" section names beside the

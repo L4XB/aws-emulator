@@ -28,9 +28,11 @@
 //! whether or not anybody called.
 //!
 //! WHERE such an endpoint is announced — the `dnsName` a read reports — is the one concern
-//! beside the record, and it lives in [`super::license_endpoint_dns`].
+//! beside the record, and it lives in [`super::license_endpoint_dns`]; WHICH published
+//! products it meters licences for is the other, and it lives in
+//! [`super::license_endpoint_products`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::ComAmazonawsDeadlineDeadlineState;
@@ -88,6 +90,12 @@ pub struct LicenseEndpoint {
     pub security_group_ids: Vec<String>,
     pub status: String,
     pub tags: HashMap<String, String>,
+    /// The published products this endpoint meters licences for, each named by the
+    /// `productId` of a row of this service's own catalog. Stored as a SET because
+    /// `PutMeteredProduct` is `@idempotent` — metering a product the endpoint already meters
+    /// changes nothing — and reported in the catalog's published order
+    /// ([`super::LicenseEndpoint::metered_product_ids`]).
+    pub metered_products: BTreeSet<String>,
     /// When the endpoint was created. Nothing in the model reports it; it is what orders the
     /// listing (oldest first), so a page token names one place in a stable sequence.
     pub created_at: SystemTime,
@@ -117,6 +125,7 @@ impl LicenseEndpoint {
             security_group_ids,
             status: LICENSE_ENDPOINT_STATUS_CREATE_IN_PROGRESS.to_string(),
             tags,
+            metered_products: BTreeSet::new(),
             created_at: SystemTime::now(),
             ready_due_at: Some(Instant::now() + LICENSE_ENDPOINT_READY_AFTER),
             removed_due_at: None,

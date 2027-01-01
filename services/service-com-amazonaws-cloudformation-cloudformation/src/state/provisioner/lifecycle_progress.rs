@@ -501,6 +501,14 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateLicenseEndpoint` answers the endpoint `CREATE_IN_PROGRESS` — the status AWS
+            // Deadline Cloud reports it in while it stands the endpoint up, in which it serves no
+            // licence — so the resource is held open until that service reports it `READY`
+            // ([`deadline_resources::license_endpoint_readiness`]). A metered product needs no
+            // arm: `PutMeteredProduct` answers once the binding is in force.
+            Self::DeadlineResource(deadline_resources::Resource::LicenseEndpoint) => {
+                Box::pin(license_endpoint_readiness(ctx, region, physical_resource_id)).await
+            }
             // `CreateDatastore` answers a HealthImaging data store `CREATING` — a status in
             // which that service serves no import into the store and refuses its delete — so
             // the resource is held open until it reports the store `ACTIVE`
@@ -1159,6 +1167,18 @@ impl Provisioner {
             // read off the monitor again once it reports it settled.
             Self::InternetMonitorMonitor => {
                 Box::pin(internetmonitor_monitor_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            // A licence endpoint's `Status` is the one its create answered
+            // (`CREATE_IN_PROGRESS`) and the DNS name it is announced at is that service's to
+            // decide, so the type's attributes are read off the endpoint again once it reports
+            // it `READY`.
+            Self::DeadlineResource(deadline_resources::Resource::LicenseEndpoint) => {
+                Box::pin(license_endpoint_ready_attributes(
                     ctx,
                     region,
                     physical_resource_id,
@@ -2038,6 +2058,14 @@ impl Provisioner {
             // the fallback below.)
             Self::AgentRegistryRegistry => {
                 Box::pin(agent_registry_removal(ctx, region, physical_resource_id)).await
+            }
+            // `DeleteLicenseEndpoint` answers the endpoint `DELETE_IN_PROGRESS` and AWS Deadline
+            // Cloud takes it away after, so the deletion is finished once it no longer holds the
+            // endpoint — which is what keeps a teardown from deleting the VPC and the subnets the
+            // endpoint is still placed in. (A metered product's unbinding is in force when its
+            // delete answers, so that type answers `Gone` through the fallback below.)
+            Self::DeadlineResource(deadline_resources::Resource::LicenseEndpoint) => {
+                Box::pin(license_endpoint_removal(ctx, region, physical_resource_id)).await
             }
             // `DeletePrivateConnection` answers the connection `DELETE_IN_PROGRESS` and that
             // service removes it after, so the deletion is finished once it no longer holds the

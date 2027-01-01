@@ -272,6 +272,17 @@ pub fn available_metered_product(product_id: &str) -> Option<AvailableMeteredPro
     None
 }
 
+/// What this service states about a `productId` its published catalog holds no row for: one
+/// problem of the request, quoting the id the request carried.
+///
+/// A product id outside the catalog names no application whose licences this service could
+/// meter, which is a refusal of the REQUEST rather than a resource that cannot be found — so it
+/// travels as one problem inside the envelope every such refusal of this service carries
+/// (`super::request_problems`). The id is the only variable part of the sentence.
+pub fn unsupported_metered_product(product_id: &str) -> String {
+    format!("Product id \"{product_id}\" does not correspond to a supported product")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

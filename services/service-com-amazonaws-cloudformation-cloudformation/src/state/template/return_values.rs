@@ -75,6 +75,11 @@ pub(in crate::state) use crate::state::provisioner::resiliencehubv2;
 // ([`crate::state::provisioner::securityhub_v2`]), for the same reason.
 pub(in crate::state) use crate::state::provisioner::securityhub_v2;
 
+// The two AWS Deadline Cloud licensing types: their own NAMES, the attributes each publishes
+// and the parts of the metered product's composite identity live beside the arms that provision
+// them ([`crate::state::provisioner::deadline_resources`]), for the same reason.
+pub(in crate::state) use crate::state::provisioner::deadline_resources;
+
 // The Amazon AppFlow connector profile: its own NAME and the attributes it publishes live
 // beside the arms that provision it
 // ([`crate::state::provisioner::appflow_connector_profiles`]), for the same reason.
@@ -1534,6 +1539,18 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // later call on a graph takes as its `GraphArn`, and no name CloudFormation decides is
         // such an ARN, so the identity in force is the one that service answered.
         || resource_type == DETECTIVE_GRAPH
+        // An AWS DEADLINE CLOUD LICENCE ENDPOINT is one more: `CreateLicenseEndpoint` takes the
+        // VPC, the subnets and the security groups the endpoint is placed in and no identifier
+        // at all, and answers the `licenseEndpointId` that service minted
+        // (`^le-[0-9a-f]{32}$`) with the `license-endpoint/<id>` ARN built around it. That ARN
+        // is what the type's `Ref` returns and what its own `Arn` attribute carries, and the
+        // type declares no name a rule could compute an identifier from, so the identity in
+        // force is the one that service answered.
+        || resource_type == deadline_resources::DEADLINE_LICENSE_ENDPOINT
+        // ...and so is the METERED PRODUCT of one: the type's `Ref` returns the ARN the binding
+        // is addressed by, which carries the licence endpoint's own minted id, so no name
+        // CloudFormation decides is that ARN either.
+        || resource_type == deadline_resources::DEADLINE_METERED_PRODUCT
         // The two IAM IDENTITY CENTER identity-store types are two more: `CreateGroup` takes
         // the group's display name and `CreateGroupMembership` the group and the member it
         // binds, neither takes an identifier, and each answers the `ResourceId` the store drew

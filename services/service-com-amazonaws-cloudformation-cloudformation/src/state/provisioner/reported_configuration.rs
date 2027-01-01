@@ -1728,6 +1728,20 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 describe_detective_graph(ctx, region, physical_resource_id).await
             }
+            // AWS Deadline Cloud's own read of the resource: `GetLicenseEndpoint` for a licence
+            // endpoint, by the id that is this resource's physical id, and its own listing of an
+            // endpoint's products for a metered product, which is addressed by the pair its
+            // declaration states. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::DeadlineResource(resource_kind) => {
+                Box::pin(describe_deadline_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                ))
+                .await
+            }
             // Global Accelerator's own read of each resource, by the ARN that service minted
             // for it.
             Self::GlobalAccelerator(resource_kind) => {

@@ -219,6 +219,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // The Amazon Detective behavior graph, publishing the one value its type returns: the ARN
     // Detective draws for it, which is also what its `Ref` resolves to.
     DETECTIVE_GRAPH,
+    // The AWS Deadline Cloud LICENCE ENDPOINT, publishing the ARN that service holds it under,
+    // the DNS name it announces the licence plane at, the id it minted — what its `Ref`
+    // resolves to — and the status and status message it reports; and the METERED PRODUCT of
+    // one, publishing the family, the port and the vendor that service's catalogue publishes for
+    // the product.
+    crate::state::provisioner::deadline_resources::DEADLINE_LICENSE_ENDPOINT,
+    crate::state::provisioner::deadline_resources::DEADLINE_METERED_PRODUCT,
     // The four AWS Global Accelerator types, each publishing the ARN that service mints for it
     // — what its `Ref` resolves to as well — and the accelerator publishing the DNS name it
     // announces beside the second one a dual-stack accelerator also has.

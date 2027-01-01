@@ -3899,6 +3899,16 @@ pub(crate) fn return_values(
         internetmonitor_monitors::INTERNETMONITOR_MONITOR => {
             internetmonitor_monitors::row(region, name, attributes)
         }
+        // AWS Deadline Cloud's own licensing plane: the licence endpoint an
+        // `AWS::Deadline::LicenseEndpoint` declares and the metered product an
+        // `AWS::Deadline::MeteredProduct` declares, whose rows live beside the arms that
+        // provision them ([`deadline_resources`]) rather than inline here.
+        deadline_resources::DEADLINE_LICENSE_ENDPOINT => {
+            deadline_resources::license_endpoint_row(region, name, attributes)
+        }
+        deadline_resources::DEADLINE_METERED_PRODUCT => {
+            deadline_resources::metered_product_row(region, name, properties, attributes)
+        }
         // Amazon AppIntegrations' own control plane: the data integration an
         // `AWS::AppIntegrations::DataIntegration` declares. "Ref returns the DataIntegration Id"
         // — the type's primary identifier — and `Fn::GetAtt` reads the ARN built around that id

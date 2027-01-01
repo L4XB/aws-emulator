@@ -84,6 +84,24 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // new value for, through that service's own tagging calls
         // ([`crate::state::provisioner::codedeploy_in_place`]).
         CODEDEPLOY_APPLICATION => &["ComputePlatform"],
+        // An AWS Deadline Cloud LICENCE ENDPOINT keeps the network it was stood up in: that
+        // service publishes no call that edits one at all — `CreateLicenseEndpoint`,
+        // `GetLicenseEndpoint`, `ListLicenseEndpoints` and `DeleteLicenseEndpoint` are the whole
+        // of what it offers for one (`smithy_query(query="list_operations")` names no
+        // `UpdateLicenseEndpoint`) — so a declaration restating the VPC, the subnets or the
+        // security groups asks for an endpoint this stack can only make by creating it again.
+        // Its `Tags` are the one property an endpoint that exists takes a new value for, through
+        // that service's own tagging calls.
+        crate::state::provisioner::deadline_resources::DEADLINE_LICENSE_ENDPOINT => {
+            &["SecurityGroupIds", "SubnetIds", "VpcId"]
+        }
+        // A METERED PRODUCT keeps both halves of the binding it IS: `PutMeteredProduct` binds one
+        // published product to one licence endpoint and `DeleteMeteredProduct` unbinds it, that
+        // service publishing no call that re-points either side, so a declaration restating the
+        // endpoint or the product asks for a DIFFERENT metered product.
+        crate::state::provisioner::deadline_resources::DEADLINE_METERED_PRODUCT => {
+            crate::state::provisioner::deadline_resources::METERED_PRODUCT_IDENTITY
+        }
         // A DEPLOYMENT GROUP keeps the APPLICATION it belongs to: that pair is what identifies
         // one, every call of that service on a group takes the application beside the group's
         // name, and `UpdateDeploymentGroup` takes the application only to ADDRESS the group —

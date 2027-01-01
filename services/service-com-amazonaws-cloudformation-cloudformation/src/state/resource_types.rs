@@ -117,6 +117,11 @@ use super::provisioner::kinesisanalyticsv2_applications::{
     KINESISANALYTICSV2_APPLICATION, KINESISANALYTICSV2_SNAPSHOT,
 };
 use super::provisioner::fis_target_account_configurations::FIS_TARGET_ACCOUNT_CONFIGURATION;
+// The two AWS Deadline Cloud licensing type names, under the module they live in beside the
+// arms that provision each resource.
+use super::provisioner::deadline_resources::{
+    DEADLINE_LICENSE_ENDPOINT, DEADLINE_METERED_PRODUCT,
+};
 use super::provisioner::inspectorv2_resources::{
     INSPECTORV2_CODE_SECURITY_SCAN_CONFIGURATION, INSPECTORV2_FILTER,
 };
@@ -903,6 +908,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::DAX::Cluster",
     "AWS::DAX::ParameterGroup",
     "AWS::DAX::SubnetGroup",
+    // AWS Deadline Cloud. The LICENCE ENDPOINT and the METERED PRODUCT of one are created in
+    // the owning service (`super::provisioner::deadline_resources`): `CreateLicenseEndpoint`
+    // stands the endpoint up and `PutMeteredProduct` binds one published product to it.
+    DEADLINE_LICENSE_ENDPOINT,
+    DEADLINE_METERED_PRODUCT,
     // Amazon Detective. The behavior graph itself is created in the owning service
     // (`super::provisioner::detective_graphs`): Detective's own `CreateGraph` makes it and
     // draws the ARN the stack publishes.

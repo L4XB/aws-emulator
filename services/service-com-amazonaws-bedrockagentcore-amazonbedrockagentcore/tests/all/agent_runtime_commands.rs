@@ -69,6 +69,13 @@ const PYTHON_RUNTIME: &str = "PYTHON_3_12";
 /// The role every created runtime carries, inside `RoleArn`'s own pattern.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/AgentRuntimeRole";
 
+/// The most bytes of one stream ONE `contentDelta` of an answer carries.
+///
+/// The runtime hands a command's output on as it is produced, in pieces of this bound, so a
+/// command writing more than one piece's worth is answered with several increments in order
+/// rather than with a single event holding all of it.
+const MAX_DELTA_BYTES: usize = 32_768;
+
 /// The emulator: the runtime DATA plane under test plus the CONTROL plane that owns agent
 /// runtimes, over one shared engine, exactly as the router mounts them.
 fn emulator() -> MultiServiceRouter {
@@ -1420,36 +1427,27 @@ async fn a_command_runs_the_interpreter_its_runtimes_container_provides() {
 /// The rows span the sizes the rule generalises over: a block of a few bytes, one past the
 /// longest line a log of this emulator carries, and one past the block a read of a character
 /// device would otherwise have stopped at. A command that wrote NOTHING carries no increment at
-/// all, which is the row that keeps the rule from being "always send one".
+/// all, which is the row that keeps the rule from being "always send one". Output past what one
+/// increment carries arrives as several of them, so each row's events are the opening, one
+/// increment per bounded piece of its output, and the close.
 #[tokio::test]
 async fn a_commands_whole_output_travels_on_the_stream() {
     let router = emulator();
     let runtime = create_runtime(&router, "outputSizeProbe", code_artifact()).await;
 
-    // (case, how many bytes the command writes, the chunk events the answer carries)
-    let rows: [(&str, usize, &[&str]); 4] = [
-        (
-            "nothing at all",
-            0,
-            &["contentStart", "contentStop"],
-        ),
-        (
-            "a few bytes",
-            64,
-            &["contentStart", "contentDelta", "contentStop"],
-        ),
-        (
-            "a block past the longest line a log carries",
-            512 * 1024,
-            &["contentStart", "contentDelta", "contentStop"],
-        ),
-        (
-            "a block past one device read",
-            1_000_000,
-            &["contentStart", "contentDelta", "contentStop"],
-        ),
+    // (case, how many bytes the command writes)
+    let rows: [(&str, usize); 4] = [
+        ("nothing at all", 0),
+        ("a few bytes", 64),
+        ("a block past the longest line a log carries", 512 * 1024),
+        ("a block past one device read", 1_000_000),
     ];
-    for (index, (case, bytes, events)) in rows.into_iter().enumerate() {
+    for (index, (case, bytes)) in rows.into_iter().enumerate() {
+        // The opening, one increment per bounded piece of the output, and the close.
+        let events: Vec<&str> = ::std::iter::once("contentStart")
+            .chain((0..bytes.div_ceil(MAX_DELTA_BYTES)).map(|_| "contentDelta"))
+            .chain(::std::iter::once("contentStop"))
+            .collect();
         // One session per row, so what a row is answered is its own command's doing.
         let session = format!("command-output-size-session-{index:0>10}");
         let call = invoke_command(
@@ -1482,6 +1480,190 @@ async fn a_commands_whole_output_travels_on_the_stream() {
         assert_eq!(
             carried, events,
             "case {case:?}: expected the chunk events {events:?}, got {carried:?}"
+        );
+    }
+}
+
+/// The increments of one served answer, per stream: the text each `contentDelta` carried for
+/// standard output and for standard error, in the order the frames arrived.
+fn increments_of(case: &str, call: &Call) -> (Vec<String>, Vec<String>) {
+    let mut stdout: Vec<String> = Vec::new();
+    let mut stderr: Vec<String> = Vec::new();
+    for (_, payload) in decode_frames(case, &call.body) {
+        let Some(delta) = payload.get("contentDelta") else {
+            continue;
+        };
+        if let Some(text) = delta.get("stdout").and_then(Value::as_str) {
+            stdout.push(text.to_string());
+        }
+        if let Some(text) = delta.get("stderr").and_then(Value::as_str) {
+            stderr.push(text.to_string());
+        }
+    }
+    (stdout, stderr)
+}
+
+/// RULE: a command's output arrives in BOUNDED increments. The runtime hands on what the
+/// program writes as it is produced, so each `contentDelta` carries at most one piece of one
+/// stream — output past one piece's worth arrives as several increments, in order, and the
+/// pieces of a stream concatenated are exactly what the command wrote to it.
+///
+/// The rows span what the rule generalises over: the size of the output against the bound one
+/// increment carries (inside it, exactly it, one byte past it, several pieces' worth), and which
+/// streams the command wrote to, since each stream is pieced up on its own.
+#[tokio::test]
+async fn a_commands_output_arrives_in_bounded_increments() {
+    let router = emulator();
+    let runtime = create_runtime(&router, "outputDeltaProbe", code_artifact()).await;
+
+    // (case, bytes written to standard output, bytes written to standard error)
+    let rows: [(&str, usize, usize); 5] = [
+        ("one byte inside what an increment carries", MAX_DELTA_BYTES - 1, 0),
+        ("exactly what an increment carries", MAX_DELTA_BYTES, 0),
+        ("one byte past what an increment carries", MAX_DELTA_BYTES + 1, 0),
+        ("four increments' worth", 4 * MAX_DELTA_BYTES, 0),
+        ("both streams, each past one increment", 3 * MAX_DELTA_BYTES, 2 * MAX_DELTA_BYTES),
+    ];
+
+    for (index, (case, out_bytes, err_bytes)) in rows.into_iter().enumerate() {
+        // One session per row, so what a row is answered is its own command's doing.
+        let session = format!("command-delta-bound-session-{index:0>10}");
+        let line = format!(
+            "/bin/sh -c 'head -c {out_bytes} /dev/zero | tr \"\\0\" a; head -c {err_bytes} \
+             /dev/zero | tr \"\\0\" b >&2'"
+        );
+        let call = invoke_command(
+            &router,
+            &runtime,
+            None,
+            Some(&session),
+            json!({"command": line, "timeout": 600}),
+        )
+        .await;
+        let answered = served(case, &call);
+        assert_eq!(
+            (answered.stdout.len(), answered.stderr.len()),
+            (out_bytes, err_bytes),
+            "case {case:?}: expected {out_bytes} bytes of output and {err_bytes} of errors, got \
+             {} and {}",
+            answered.stdout.len(),
+            answered.stderr.len()
+        );
+
+        let (out_pieces, err_pieces) = increments_of(case, &call);
+        for (stream, pieces, total) in [
+            ("stdout", &out_pieces, out_bytes),
+            ("stderr", &err_pieces, err_bytes),
+        ] {
+            assert_eq!(
+                pieces.len(),
+                total.div_ceil(MAX_DELTA_BYTES),
+                "case {case:?}: expected {total} bytes of {stream} to arrive in {} increments, \
+                 got {} with sizes {:?}",
+                total.div_ceil(MAX_DELTA_BYTES),
+                pieces.len(),
+                pieces.iter().map(String::len).collect::<Vec<_>>()
+            );
+            for (at, piece) in pieces.iter().enumerate() {
+                assert!(
+                    !piece.is_empty() && piece.len() <= MAX_DELTA_BYTES,
+                    "case {case:?}: increment {at} of {stream} carries {} bytes, outside \
+                     1..={MAX_DELTA_BYTES}",
+                    piece.len()
+                );
+            }
+        }
+        assert_eq!(
+            (out_pieces.concat(), err_pieces.concat()),
+            ("a".repeat(out_bytes), "b".repeat(err_bytes)),
+            "case {case:?}: expected the increments of each stream to concatenate to what the \
+             command wrote to it"
+        );
+    }
+}
+
+/// RULE: every byte a command wrote travels on the stream, WHATEVER the line produced it with.
+/// What one command may produce is the run's own byte allowance — a run past what the answer may
+/// carry is refused on its total ([`agentcore::state::response_past_the_cap_message`]) rather
+/// than answered with a clipped stream — so no step between the program and the stream holds a
+/// narrower ceiling of its own that would silently drop the rest of the output.
+///
+/// The rows span the ways a line produces output, which is what the rule generalises over: a
+/// counted read of a character device, the interpreter the container provides writing one block,
+/// that interpreter writing a short line at a time, a value the line EXPANDS, and a substitution
+/// written straight out. Every row produces the same total, so what a row says is about the way
+/// the bytes were produced and not about how many there were.
+#[tokio::test]
+async fn a_commands_whole_output_travels_however_the_line_produced_it() {
+    let router = emulator();
+    let runtime = create_runtime(&router, "outputFormProbe", code_artifact()).await;
+    // Several increments' worth, so each row also says the output arrives in bounded pieces.
+    let total = 8 * MAX_DELTA_BYTES;
+
+    let forms: [(&str, String); 5] = [
+        (
+            "a counted read of a character device",
+            format!("/bin/sh -c 'head -c {total} /dev/zero | tr \"\\0\" a'"),
+        ),
+        (
+            "the container's interpreter writing one block",
+            format!("python3 -c 'import sys; sys.stdout.write(\"a\" * {total})'"),
+        ),
+        (
+            "the container's interpreter writing a short line at a time",
+            format!(
+                "python3 -c 'import sys
+for _ in range({}):
+    sys.stdout.write(\"a\" * 31 + chr(10))'",
+                total / 32
+            ),
+        ),
+        (
+            "a value the line expands",
+            format!(
+                "/bin/sh -c 'v=$(head -c {total} /dev/zero | tr \"\\0\" a); printf \"%s\" \"$v\"'"
+            ),
+        ),
+        (
+            "a substitution written straight out",
+            format!("/bin/sh -c 'printf \"%s\" \"$(head -c {total} /dev/zero | tr \"\\0\" a)\"'"),
+        ),
+    ];
+
+    for (index, (case, command)) in forms.into_iter().enumerate() {
+        // One session per row, so what a row is answered is its own command's doing.
+        let session = format!("output-form-session-{index:0>13}");
+        let call = invoke_command(
+            &router,
+            &runtime,
+            None,
+            Some(&session),
+            json!({"command": command, "timeout": 600}),
+        )
+        .await;
+        let answered = served(case, &call);
+        assert_eq!(
+            (answered.stdout.len(), answered.exit_code),
+            (total, 0),
+            "case {case:?}: expected the {total} bytes the command wrote and a success, got {} \
+             bytes / exit {} with {:?}",
+            answered.stdout.len(),
+            answered.exit_code,
+            answered.stderr
+        );
+        assert!(
+            answered.stdout.bytes().all(|byte| byte == b'a' || byte == b'\n'),
+            "case {case:?}: expected the stream to carry the bytes the command wrote"
+        );
+        let (pieces, _) = increments_of(case, &call);
+        assert_eq!(
+            pieces.len(),
+            total.div_ceil(MAX_DELTA_BYTES),
+            "case {case:?}: expected {total} bytes to arrive in {} increments, got {} with sizes \
+             {:?}",
+            total.div_ceil(MAX_DELTA_BYTES),
+            pieces.len(),
+            pieces.iter().map(String::len).collect::<Vec<_>>()
         );
     }
 }

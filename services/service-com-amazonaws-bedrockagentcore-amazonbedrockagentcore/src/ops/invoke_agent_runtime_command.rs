@@ -557,9 +557,13 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
         self.answer(protocol, &input, &session_id, &run)
     }
 
-    /// The response one performed command is: the `contentStart` that opens the stream, one
-    /// `contentDelta` per stream the command wrote to, and the `contentStop` carrying the
-    /// status it ended in and the code it exited with.
+    /// The response one performed command is: the `contentStart` that opens the stream, the
+    /// bounded increments of each stream the command wrote to, and the `contentStop` carrying
+    /// the status it ended in and the code it exited with.
+    ///
+    /// A stream's output travels in the pieces [`crate::state::output_deltas`] takes it in
+    /// rather than as one event holding all of it, so a command writing more than one piece's
+    /// worth is answered with several `contentDelta` events in order.
     fn answer(
         &self,
         protocol: &dyn ServerHttpProtocol,
@@ -571,22 +575,22 @@ impl<Eng: Send + Sync + 'static> InvokeAgentRuntimeCommand<Eng> {
             content_start: Some(ContentStartEvent {}),
             ..ResponseChunk::default()
         }];
-        // One increment per stream the command really wrote to: a stream it wrote nothing on
-        // carries no event rather than an empty one.
-        if !run.stdout.is_empty() {
+        // One increment per bounded piece of each stream the command really wrote to: a
+        // stream it wrote nothing on carries no event rather than an empty one.
+        for piece in crate::state::output_deltas(&run.stdout) {
             chunks.push(ResponseChunk {
                 content_delta: Some(ContentDeltaEvent {
-                    stdout: Some(run.stdout.clone()),
+                    stdout: Some(piece.to_string()),
                     stderr: None,
                 }),
                 ..ResponseChunk::default()
             });
         }
-        if !run.stderr.is_empty() {
+        for piece in crate::state::output_deltas(&run.stderr) {
             chunks.push(ResponseChunk {
                 content_delta: Some(ContentDeltaEvent {
                     stdout: None,
-                    stderr: Some(run.stderr.clone()),
+                    stderr: Some(piece.to_string()),
                 }),
                 ..ResponseChunk::default()
             });

@@ -29,10 +29,6 @@ const REGION: &str = "us-east-1";
 const DEFAULT_LIFECYCLE: fn() -> Value =
     || json!({"idleRuntimeSessionTimeout": 900, "maxLifetime": 28_800});
 
-/// The settle span `src/state.rs` gives the `CREATING`/`UPDATING` -> `READY`
-/// transition, plus slack, so a test can wait the clock out.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
-
 /// How long a poll loop waits for a clock-owed change before giving up, and how long it
 /// waits between two looks.
 ///
@@ -841,7 +837,7 @@ async fn deleting_the_latest_version_falls_back_without_re_using_its_number() {
 }
 
 #[tokio::test]
-async fn a_created_runtime_becomes_ready_once_the_clock_owes_it() {
+async fn a_created_runtime_is_ready_from_its_first_read() {
     let router = router();
     let (_, created) = create(
         &router,
@@ -853,12 +849,21 @@ async fn a_created_runtime_becomes_ready_once_the_clock_owes_it() {
     )
     .await;
     let id = created["agentRuntimeId"].as_str().expect("an id").to_string();
+    // The create ANSWERS with the status it entered; the provisioning it started is
+    // complete with that answer, so the runtime is READY from the first read onward
+    // (`tests/all/agent_runtime_creation_completes_with_the_call.rs` spans that rule).
+    assert_eq!(
+        created["status"],
+        json!("CREATING"),
+        "expected the create to answer with the status it entered, got {}",
+        created["status"]
+    );
 
     let (_, before) = get(&router, &id).await;
     assert_eq!(
         before["status"],
-        json!("CREATING"),
-        "expected a caller acting straight after create to see CREATING, got {}",
+        json!("READY"),
+        "expected the first read of a created runtime to report READY, got {}",
         before["status"]
     );
     // Two reads in a row report the same thing: a read changes nothing.
@@ -868,15 +873,6 @@ async fn a_created_runtime_becomes_ready_once_the_clock_owes_it() {
         "expected a second read to report the same runtime, got {again}"
     );
 
-    tokio::time::sleep(PAST_SETTLE).await;
-
-    let (_, after) = get(&router, &id).await;
-    assert_eq!(
-        after["status"],
-        json!("READY"),
-        "expected the runtime to be READY once the transition came due, got {}",
-        after["status"]
-    );
     let (_, listed) = list(&router, "").await;
     assert_eq!(
         listed["agentRuntimes"][0]["status"],

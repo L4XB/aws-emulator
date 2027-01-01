@@ -81,9 +81,56 @@ pub const MAX_COMMAND_TIMEOUT_SECONDS: i64 = 3_600;
 /// ([`MAX_PRODUCED_OUTPUT_BYTES`]), because a command whose output is one block of bytes
 /// (`head -c <n> /dev/zero`) writes it as one line with no newline in it at all — and that
 /// allowance, not this ceiling, is what bounds the run.
-const MAX_OUTPUT_LINES: usize = 2_048;
+///
+/// The COUNT is what the per-line bookkeeping costs rather than what the output comes to, so it
+/// is set far above the lines a run's own byte allowance can pay for at any ordinary line
+/// length: every byte a command wrote travels on the stream, and a run that produces more than
+/// the plane may deliver is REFUSED on its total ([`response_past_the_cap_message`]) rather than
+/// answered with a silently clipped stream, which a count low enough to bind before that
+/// allowance would have made of a command that writes its output a short line at a time.
+const MAX_OUTPUT_LINES: usize = 1_048_576;
 /// See [`MAX_OUTPUT_LINES`].
 const MAX_OUTPUT_LINE_BYTES: usize = MAX_PRODUCED_OUTPUT_BYTES;
+
+/// The most bytes of one stream ONE `contentDelta` of an answer carries.
+///
+/// RECORDED: a command's output does not arrive as a single event holding the lot — the runtime
+/// reads what the program writes as it is produced and hands each bounded piece on, so output
+/// past one piece arrives as SEVERAL increments in order, and a client reading the stream sees
+/// the output grow rather than waiting for all of it. The pieces of one stream concatenated are
+/// exactly what the command wrote.
+pub const MAX_DELTA_BYTES: usize = 32_768;
+
+/// One stream's output as the bounded pieces it travels in: each piece carries at most
+/// [`MAX_DELTA_BYTES`] and the pieces concatenated are `text` exactly.
+///
+/// A stream the command wrote nothing on has no piece at all, so it carries no increment
+/// rather than an empty one. A piece ends on a character boundary: an increment is a text
+/// member of the event, so half a character can never be put on one.
+#[must_use]
+pub fn output_deltas(text: &str) -> Vec<&str> {
+    let mut pieces: Vec<&str> = Vec::new();
+    let mut rest = text;
+    while rest.len() > MAX_DELTA_BYTES {
+        // The last character boundary at or below the bound.
+        let mut at = MAX_DELTA_BYTES;
+        while at > 0 && !rest.is_char_boundary(at) {
+            at -= 1;
+        }
+        if at == 0 {
+            // Nothing could be taken without splitting a character, which no UTF-8 text
+            // reaches (a character is four bytes at most): the remainder travels whole.
+            break;
+        }
+        let (piece, tail) = rest.split_at(at);
+        pieces.push(piece);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        pieces.push(rest);
+    }
+    pieces
+}
 
 /// The most bytes one invocation's ANSWER may carry, both streams together.
 ///
@@ -431,6 +478,13 @@ pub fn run_runtime_command(
                 // of the live captures, however many a line opens, is the run's own allowance
                 // ([`MAX_PRODUCED_OUTPUT_BYTES`], applied below).
                 substitution_bytes: MAX_PRODUCED_OUTPUT_BYTES,
+                // What one EXPANSION of the line, and one line of expansions, may come to, for
+                // the same reason: a value a command's own line expands — the text a variable
+                // holds, what a `for` walks over — travels into the output the answer carries,
+                // so an expansion inside the run's allowance is one this runtime performs
+                // rather than one clipped to a separate, smaller figure.
+                expansion_bytes: MAX_PRODUCED_OUTPUT_BYTES,
+                line_expansion_bytes: MAX_PRODUCED_OUTPUT_BYTES,
                 ..Bounds::default()
             },
             output: Some(OutputLimits {

@@ -400,7 +400,16 @@ const MAX_SCRATCH_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RECURSION: usize = 2_000;
 
 /// How much of what one program WROTE this emulator holds while the run is in flight.
-const MAX_LOG_BYTES: usize = 64 * 1024;
+///
+/// CHOSEN, of the same order as the scratch directory above because both are held in this
+/// process's memory, and deliberately NOT the narrower bound on what a program's output comes
+/// to: what a CALLER is told is cut by the published maximum of the plane that asked for the
+/// run — Run Command reports the first 24,000 characters a plugin wrote
+/// (`super::commands::truncated_plugin_output`), and a plane that carries a command's whole
+/// stream refuses a run past its own response cap instead — so a smaller ceiling here would cut
+/// a program's output short of what the asking plane publishes, with nothing saying it had been
+/// cut. This is the memory guard behind those, not a reporting limit.
+const MAX_LOG_BYTES: usize = 64 * 1024 * 1024;
 
 /// How large the answer one run may hand back is: the two streams the kernel reports, the
 /// status, and the files the program LEFT on the machine's storage, which cross back in that

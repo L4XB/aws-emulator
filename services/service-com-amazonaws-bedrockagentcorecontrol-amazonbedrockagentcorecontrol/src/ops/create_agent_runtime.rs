@@ -2,9 +2,11 @@
 
 //! @op CreateAgentRuntime
 //!
-//! Mints an agent runtime and PERSISTS it in [`crate::state`]: version `1`, the
-//! configuration the caller supplied, and the `CREATING` -> `READY` transition the
-//! clock owes it. Every later read of the runtime comes from that record.
+//! Mints an agent runtime and PERSISTS it in [`crate::state`]: version `1` and the
+//! configuration the caller supplied. Every later read of the runtime comes from that
+//! record, and reports it `READY` from the first one: the provisioning this call starts
+//! is complete when it answers, so the answer reports the `CREATING` it ENTERED and owes
+//! the stored record no later transition.
 //!
 //! The runtime RUNS the artifact the caller names, so a `codeConfiguration` artifact's
 //! object-storage location is resolved FIRST — a request naming an object that is not
@@ -221,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Decided under its own guard, which is DROPPED before the cross-service
         // call below: a lock is not held across an await.
         if let Some(replayed) =
-            replayed_output(&state.lock(), Self::NAME, input.client_token.as_deref(), now)
+            replayed_output(&state.lock(), Self::NAME, input.client_token.as_deref())
         {
             return Ok(replayed);
         }
@@ -315,7 +317,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the call in between, so two requests carrying one token could both have
             // got past it, and only this read is serialized with the insert.
             if let Some(replayed) =
-                replayed_output(&store, Self::NAME, input.client_token.as_deref(), now)
+                replayed_output(&store, Self::NAME, input.client_token.as_deref())
             {
                 return Ok(replayed);
             }
@@ -349,11 +351,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let agent_runtime_arn = crate::state::runtime_arn(&region, &agent_runtime_id);
             let version = crate::state::AgentRuntimeVersionRecord {
                 version: 1,
-                // A new runtime is created, not ready: the transition to READY is
-                // owed by the clock, not by this call.
+                // The provisioning this create starts is COMPLETE when the call
+                // answers: the artifact has been resolved, the execution role
+                // admitted and the default endpoint established, so the record
+                // this create writes owes the clock no later transition and the
+                // first read of the runtime — with no poll and no second look —
+                // reports `READY`. The status the create itself answers with is
+                // the one it ENTERED (`status_entered` below), which is what the
+                // 202 on `CreateAgentRuntime` reports.
                 transient_status: crate::state::STATUS_CREATING.to_string(),
                 settled_status: crate::state::STATUS_READY.to_string(),
-                settles_at: now + crate::state::RUNTIME_SETTLE_DELAY,
+                settles_at: now,
                 last_updated_at: now,
                 role_arn: input.role_arn,
                 description: input.description,
@@ -401,7 +409,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 agent_runtime_id: agent_runtime_id.clone(),
                 agent_runtime_version: version.version_string(),
                 created_at: crate::state::timestamp(now),
-                status: version.status_at(now).to_string(),
+                // What this call STARTED, rather than what the runtime is from the
+                // next read onwards: the create is accepted in `CREATING`.
+                status: version.status_entered().to_string(),
             };
             // The runtime is invocable from this answer onward and an invocation is
             // addressed to an endpoint, so the create establishes the service's own:
@@ -485,7 +495,6 @@ fn replayed_output(
     store: &crate::state::ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState,
     operation: &str,
     client_token: Option<&str>,
-    now: ::std::time::SystemTime,
 ) -> Option<CreateAgentRuntimeOutput> {
     let (id, version) = store.replayed_result(operation, client_token)?;
     let record = store.agent_runtimes.get(&id)?;
@@ -497,6 +506,8 @@ fn replayed_output(
         agent_runtime_id: record.agent_runtime_id.clone(),
         agent_runtime_version: stored.version_string(),
         created_at: crate::state::timestamp(record.created_at),
-        status: stored.status_at(now).to_string(),
+        // The answer that token first produced, which reported the status the
+        // create it replays ENTERED.
+        status: stored.status_entered().to_string(),
     })
 }

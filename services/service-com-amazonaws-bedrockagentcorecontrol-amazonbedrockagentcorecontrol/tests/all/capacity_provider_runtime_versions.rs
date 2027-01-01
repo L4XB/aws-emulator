@@ -25,7 +25,7 @@
 //! and at each published length bound and past it).
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -44,9 +44,13 @@ const ACCOUNT: &str = "000000000000";
 /// `control_plane_preconditions.rs`).
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/AgentCoreRole";
 
-/// The settle span `src/state.rs` gives the `CREATING`/`UPDATING` -> `READY` transition,
-/// plus slack.
-const PAST_SETTLE: Duration = Duration::from_millis(900);
+/// How long a row waits for a clock-owed transition at the most, and how long it pauses
+/// between two looks.
+///
+/// The wait is for the CONDITION, so a host slower than this one only looks again instead of
+/// failing, and the deadline only catches a transition that never comes.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -255,23 +259,46 @@ async fn the_listing_reports_exactly_the_versions_associated_with_the_provider()
         );
         for entry in body["agentRuntimes"].as_array().cloned().unwrap_or_default() {
             let status = text(&entry, "status");
-            // Each version is still in the transient status its own write started:
-            // `CREATING` for a created version, `UPDATING` for one an update published.
-            assert!(
-                status == "CREATING" || status == "UPDATING",
-                "case {case:?}: a version just written is still in its transient status, got \
-                 {status:?}"
+            // A version a CREATE published is ready with the call that published it; one an
+            // UPDATE published is still in the transient status that update started, until
+            // the transition the clock owes it comes due.
+            let expected = if text(&entry, "agentRuntimeVersion") == "1" {
+                "READY"
+            } else {
+                "UPDATING"
+            };
+            assert_eq!(
+                status, expected,
+                "case {case:?}: expected version {} to report {expected:?}, got {status:?}",
+                text(&entry, "agentRuntimeVersion")
             );
         }
     }
 
-    // The clock-owed transition is reported by this listing too: the same rows, now READY.
-    tokio::time::sleep(PAST_SETTLE).await;
-    let (status, settled) = list_by_provider(&router, first, "").await;
-    assert_eq!(
-        status, 200,
-        "case \"a settled provider listing\": expected HTTP 200, got {status} ({settled})"
-    );
+    // The clock-owed transition is reported by this listing too: the same rows, now READY. The
+    // transition is the clock's, so this LOOKS AGAIN until every row reports it rather than
+    // waiting a fixed span.
+    let started = Instant::now();
+    let settled = loop {
+        let (status, listed) = list_by_provider(&router, first, "").await;
+        assert_eq!(
+            status, 200,
+            "case \"a settled provider listing\": expected HTTP 200, got {status} ({listed})"
+        );
+        let rows = listed["agentRuntimes"].as_array().cloned().unwrap_or_default();
+        if rows
+            .iter()
+            .all(|entry| text(entry, "status") == "READY")
+        {
+            break listed;
+        }
+        assert!(
+            started.elapsed() <= SETTLE_DEADLINE,
+            "case \"a settled provider listing\": the versions never all reached READY, last \
+             answer {listed}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     for entry in settled["agentRuntimes"]
         .as_array()
         .cloned()

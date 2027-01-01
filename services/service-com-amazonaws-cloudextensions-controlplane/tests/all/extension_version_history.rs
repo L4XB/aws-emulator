@@ -552,13 +552,13 @@ async fn a_member_outside_its_modelled_bound_is_refused() {
             case: "a page size below the modelled minimum",
             query: "maxResults=0",
             field: "maxResults",
-            constraint: "range(1,100)",
+            constraint: "between(1,100)",
         },
         FieldCase {
             case: "a page size past the modelled maximum",
             query: "maxResults=101",
             field: "maxResults",
-            constraint: "range(1,100)",
+            constraint: "between(1,100)",
         },
         FieldCase {
             case: "a token outside the token alphabet",

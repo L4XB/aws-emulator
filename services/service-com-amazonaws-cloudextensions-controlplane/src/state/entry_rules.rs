@@ -54,9 +54,17 @@ pub const SETTINGS_NULL_IN_ARRAY_CONSTRAINT: &str = "must not carry a null insid
 // How a refusal writes the requirement a DECLARED setting's value broke. The published
 // definition states the value's type and its bounds ("The type and constraints for this
 // setting's value"), and a refusal states the one the value broke in the same notation this
-// service writes a modelled bound in (`crate::state::input_fields`): `len(min,max)` for a
-// length, `range(min,max)` for a numeric interval, `regexp(expression)` for a pattern, and a
-// one-sided interval or a declared value set where the definition states only one of them.
+// service writes a modelled bound in (`crate::state::input_fields`):
+// `len(min,max)` for a length, `between(min,max)` for a numeric interval
+// ([`super::INTERVAL_NOTATION`]), `regexp(expression)` for a pattern, and a one-sided
+// interval or a declared value set where the definition states only one of them.
+//
+// Beside the requirement, each refusal carries "The value the constraint evaluated: the
+// field's value, or its length when the constraint is len" (`FieldConstraint$value`), so a
+// caller reading the refusal can tell WHICH value of a multi-key settings document was
+// rejected. `Settings` is `@sensitive` — "Setting values are sensitive, so they are redacted
+// from logs" — which governs what is LOGGED and not what the refusal the caller asked for
+// reports back about the value it just sent.
 
 /// The JSON type each kind of setting definition admits, as a refusal names it.
 fn declared_type(definition: &SettingDefinition) -> &'static str {
@@ -157,7 +165,7 @@ fn value_violation(
     let wrong_type = || {
         Some(super::constraint_violation(
             &path,
-            None,
+            evaluated_value(value).as_deref(),
             &format!("must be {}", declared_type(definition)),
         ))
     };
@@ -167,16 +175,23 @@ fn value_violation(
             _ => wrong_type(),
         },
         SettingDefinition::Integer(spec) => match whole_number(value) {
-            Some(number) => interval_violation(
+            Some(whole) => interval_violation(
                 spec.min.map(|min| min as f64),
                 spec.max.map(|max| max as f64),
-                number as f64,
+                whole as f64,
                 &path,
+                evaluated_value(value).as_deref(),
             ),
             None => wrong_type(),
         },
         SettingDefinition::Float(spec) => match number(value) {
-            Some(value) => interval_violation(spec.min, spec.max, value, &path),
+            Some(number) => interval_violation(
+                spec.min,
+                spec.max,
+                number,
+                &path,
+                evaluated_value(value).as_deref(),
+            ),
             None => wrong_type(),
         },
         SettingDefinition::Boolean(_) => match value {
@@ -214,7 +229,7 @@ fn string_violation(spec: &StringSetting, text: &str, path: &str) -> Option<Fiel
         if ::regex::Regex::new(pattern).is_ok_and(|compiled| !compiled.is_match(text)) {
             return Some(super::constraint_violation(
                 path,
-                None,
+                Some(text),
                 &format!("regexp({pattern})"),
             ));
         }
@@ -224,10 +239,27 @@ fn string_violation(spec: &StringSetting, text: &str, path: &str) -> Option<Fiel
         Some(allowed) if !allowed.iter().any(|value| value == text) => {
             Some(super::constraint_violation(
                 path,
-                None,
+                Some(text),
                 &format!("enum({})", allowed.join(",")),
             ))
         }
+        _ => None,
+    }
+}
+
+/// "The value the constraint evaluated" for `value`, as the request wrote it: a scalar
+/// renders as itself, and a composite value renders as nothing — an object or an array is no
+/// single value, so a refusal about its TYPE names the member and the type it must have and
+/// carries no value of its own. (A null is never refused: it asks for the setting's default.)
+fn evaluated_value(value: &::aws_smithy_types::Document) -> Option<String> {
+    match value {
+        ::aws_smithy_types::Document::String(text) => Some(text.clone()),
+        ::aws_smithy_types::Document::Bool(value) => Some(value.to_string()),
+        ::aws_smithy_types::Document::Number(number) => Some(match number {
+            ::aws_smithy_types::Number::PosInt(number) => number.to_string(),
+            ::aws_smithy_types::Number::NegInt(number) => number.to_string(),
+            ::aws_smithy_types::Number::Float(number) => rendered_number(*number),
+        }),
         _ => None,
     }
 }
@@ -272,57 +304,56 @@ fn length_violation(
         max.map(|max| max as f64),
         counted as f64,
         path,
-        "len",
-        &counted.to_string(),
+        super::LENGTH_NOTATION,
+        Some(&counted.to_string()),
     )
 }
 
 /// The violation `value` commits against the interval `min`..`max`, either end of which the
 /// definition may leave out.
+///
+/// `evaluated` is the value as the REQUEST wrote it, which is what the interval judged; a
+/// value with no scalar rendering ([`evaluated_value`]) is no number and never reaches here.
 fn interval_violation(
     min: Option<f64>,
     max: Option<f64>,
     value: f64,
     path: &str,
+    evaluated: Option<&str>,
 ) -> Option<FieldConstraint> {
-    bound_violation(min, max, value, path, "range", "")
+    bound_violation(min, max, value, path, super::INTERVAL_NOTATION, evaluated)
 }
 
 /// The requirement `value` broke, written in `notation` with the ends the definition
 /// declares: both of them, or the one it declares where it declares one.
 ///
-/// `counted` is the length a `len` refusal reports, since that is what the check counted and
-/// not the value itself ("The value the constraint evaluated: the field's value, or its
-/// length when the constraint is len"); a numeric interval reports no value, because the
-/// value IS the setting's own and `Settings` is `@sensitive`.
+/// `evaluated` is "The value the constraint evaluated: the field's value, or its length when
+/// the constraint is len" — the length for a `len` refusal, since that is what the check
+/// counted, and the value itself for a numeric interval.
 fn bound_violation(
     min: Option<f64>,
     max: Option<f64>,
     value: f64,
     path: &str,
     notation: &str,
-    counted: &str,
+    evaluated: Option<&str>,
 ) -> Option<FieldConstraint> {
     let under = min.is_some_and(|min| value < min);
     let over = max.is_some_and(|max| value > max);
     if !under && !over {
         return None;
     }
-    let number = |bound: f64| match bound.fract() == 0.0 {
-        true => format!("{bound:.0}"),
-        false => bound.to_string(),
-    };
     let constraint = match (min, max) {
-        (Some(min), Some(max)) => format!("{notation}({},{})", number(min), number(max)),
-        (Some(min), None) => format!("min({})", number(min)),
-        (None, Some(max)) => format!("max({})", number(max)),
+        (Some(min), Some(max)) => format!(
+            "{notation}({},{})",
+            rendered_number(min),
+            rendered_number(max)
+        ),
+        (Some(min), None) => format!("min({})", rendered_number(min)),
+        (None, Some(max)) => format!("max({})", rendered_number(max)),
         (None, None) => return None,
     };
-    Some(super::constraint_violation(
-        path,
-        (!counted.is_empty()).then_some(counted),
-        &constraint,
-    ))
+    Some(super::constraint_violation(path, evaluated, &constraint))
 }
 
 /// `value` as the whole number an integer setting declares, or `None` for a document that is
@@ -343,6 +374,16 @@ fn whole_number(value: &::aws_smithy_types::Document) -> Option<i64> {
             Some(*number as i64)
         }
         _ => None,
+    }
+}
+
+/// A number as a refusal writes it: a whole value without a fractional part, so a bound the
+/// definition declares as a whole number and a value the request sent as one both read back
+/// the way they were written.
+fn rendered_number(value: f64) -> String {
+    match value.fract() == 0.0 {
+        true => format!("{value:.0}"),
+        false => value.to_string(),
     }
 }
 
@@ -712,5 +753,272 @@ mod tests {
             settings_null_inside_array(None).is_none(),
             "a request that carries no patch carries no null"
         );
+    }
+
+    /// One setting as a release declares it, named by its id.
+    fn setting(id: &str, definition: SettingDefinition) -> Setting {
+        Setting {
+            id: id.to_string(),
+            display_name: id.to_string(),
+            description: format!("The {id} setting."),
+            required: Some(false),
+            active_when: None,
+            definition,
+        }
+    }
+
+    /// A string definition with no bound at all, which the rows below narrow.
+    fn string_setting() -> StringSetting {
+        StringSetting {
+            default: None,
+            format: None,
+            pattern: None,
+            r#enum: None,
+            min_length: None,
+            max_length: None,
+        }
+    }
+
+    /// A release declaring one setting per constraint KIND a definition can state: a
+    /// two-ended interval on a whole number and on a fractional one, each one-sided interval,
+    /// a length, a pattern, a declared value set, an array with its own item definition, and a
+    /// group holding a setting of its own.
+    ///
+    /// Built here rather than taken from the seeded catalog: what the catalog publishes today
+    /// is one set of bounds, and the rule holds for whatever a release declares.
+    fn release_declaring_every_constraint_kind() -> ExtensionVersion {
+        ExtensionVersion {
+            version: "1.0.0".to_string(),
+            overview: None,
+            documentation_link: None,
+            release_notes: None,
+            released_at_millis: 0,
+            configuration: Some(ExtensionConfiguration {
+                settings: Some(vec![
+                    setting(
+                        "idleSeconds",
+                        SettingDefinition::Integer(IntegerSetting {
+                            default: None,
+                            min: Some(0),
+                            max: Some(900),
+                        }),
+                    ),
+                    setting(
+                        "sampleRate",
+                        SettingDefinition::Float(FloatSetting {
+                            default: None,
+                            min: Some(0.5),
+                            max: Some(2.5),
+                        }),
+                    ),
+                    setting(
+                        "retryCount",
+                        SettingDefinition::Integer(IntegerSetting {
+                            default: None,
+                            min: Some(1),
+                            max: None,
+                        }),
+                    ),
+                    setting(
+                        "budgetUnits",
+                        SettingDefinition::Integer(IntegerSetting {
+                            default: None,
+                            min: None,
+                            max: Some(100),
+                        }),
+                    ),
+                    setting(
+                        "labelText",
+                        SettingDefinition::String(StringSetting {
+                            pattern: Some("^[a-z]+$".to_string()),
+                            min_length: Some(2),
+                            max_length: Some(8),
+                            ..string_setting()
+                        }),
+                    ),
+                    setting(
+                        "modeName",
+                        SettingDefinition::String(StringSetting {
+                            r#enum: Some(vec!["fast".to_string(), "slow".to_string()]),
+                            ..string_setting()
+                        }),
+                    ),
+                    setting(
+                        "hostNames",
+                        SettingDefinition::Array(Box::new(ArraySetting {
+                            min_length: Some(1),
+                            max_length: Some(2),
+                            item_definition: Box::new(SettingDefinition::String(StringSetting {
+                                min_length: Some(1),
+                                max_length: Some(4),
+                                ..string_setting()
+                            })),
+                        })),
+                    ),
+                    setting(
+                        "groupBlock",
+                        SettingDefinition::Group(GroupSetting {
+                            settings: vec![setting(
+                                "innerCount",
+                                SettingDefinition::Integer(IntegerSetting {
+                                    default: None,
+                                    min: Some(0),
+                                    max: Some(10),
+                                }),
+                            )],
+                            capabilities: None,
+                        }),
+                    ),
+                ]),
+                capabilities: None,
+                interfaces: None,
+            }),
+        }
+    }
+
+    /// What one refusal reports about the value it refused.
+    #[derive(Debug, PartialEq, Eq)]
+    struct Reported {
+        /// "The path of the field that failed validation, with nested members joined by
+        /// dots."
+        field: Option<String>,
+        /// "The reason why the field's value is invalid."
+        constraint: Option<String>,
+        /// "The value the constraint evaluated."
+        value: Option<String>,
+    }
+
+    /// The one `fieldConstraint` `refusal` reports.
+    fn reported(refusal: &ValidationException) -> Reported {
+        match refusal.errors.as_deref() {
+            Some([ValidationError::fieldConstraint(reported)]) => Reported {
+                field: reported.field.clone(),
+                constraint: reported.constraint.clone(),
+                value: reported.value.clone(),
+            },
+            other => panic!("expected one fieldConstraint, got {other:?}"),
+        }
+    }
+
+    /// The refusal a row expects, written as a caller reads it.
+    fn refused(field: &str, constraint: &str, value: Option<&str>) -> Option<Reported> {
+        Some(Reported {
+            field: Some(field.to_string()),
+            constraint: Some(constraint.to_string()),
+            value: value.map(str::to_string),
+        })
+    }
+
+    /// A submitted setting value that breaks its published definition is refused naming the
+    /// setting's dotted path, the requirement it broke, and "The value the constraint
+    /// evaluated: the field's value, or its length when the constraint is len" — with a
+    /// bounded numeric interval written `between(min,max)`.
+    #[test]
+    fn a_refused_setting_reports_its_constraint_and_the_value_it_evaluated() {
+        let release = release_declaring_every_constraint_kind();
+        // (case, the settings the request carries, what the refusal reports about the value)
+        let rows = [
+            ("a whole number at the declared maximum", r#"{"idleSeconds":900}"#, None),
+            ("a whole number at the declared minimum", r#"{"idleSeconds":0}"#, None),
+            (
+                "a whole number one past the declared maximum",
+                r#"{"idleSeconds":901}"#,
+                refused("settings.idleSeconds", "between(0,900)", Some("901")),
+            ),
+            (
+                "a whole number one below the declared minimum",
+                r#"{"idleSeconds":-1}"#,
+                refused("settings.idleSeconds", "between(0,900)", Some("-1")),
+            ),
+            ("a fraction at the declared minimum", r#"{"sampleRate":0.5}"#, None),
+            (
+                "a fraction past the declared maximum",
+                r#"{"sampleRate":2.75}"#,
+                refused("settings.sampleRate", "between(0.5,2.5)", Some("2.75")),
+            ),
+            (
+                "a value below a one-sided minimum",
+                r#"{"retryCount":0}"#,
+                refused("settings.retryCount", "min(1)", Some("0")),
+            ),
+            (
+                "a value past a one-sided maximum",
+                r#"{"budgetUnits":101}"#,
+                refused("settings.budgetUnits", "max(100)", Some("101")),
+            ),
+            (
+                "a string past its declared length, which reports the length it counted",
+                r#"{"labelText":"abcdefghi"}"#,
+                refused("settings.labelText", "len(2,8)", Some("9")),
+            ),
+            (
+                "a string outside its declared pattern",
+                r#"{"labelText":"ABCD"}"#,
+                refused("settings.labelText", "regexp(^[a-z]+$)", Some("ABCD")),
+            ),
+            (
+                "a value outside the declared value set",
+                r#"{"modeName":"slower"}"#,
+                refused("settings.modeName", "enum(fast,slow)", Some("slower")),
+            ),
+            (
+                "a string where a whole number is declared",
+                r#"{"idleSeconds":"none"}"#,
+                refused("settings.idleSeconds", "must be a whole number", Some("none")),
+            ),
+            (
+                "a boolean where a whole number is declared",
+                r#"{"idleSeconds":true}"#,
+                refused("settings.idleSeconds", "must be a whole number", Some("true")),
+            ),
+            (
+                // An object is no single value, so there is none for the refusal to report.
+                "an object where a string is declared",
+                r#"{"labelText":{"inner":"value"}}"#,
+                refused("settings.labelText", "must be a string", None),
+            ),
+            (
+                "an array holding more items than declared",
+                r#"{"hostNames":["a","b","c"]}"#,
+                refused("settings.hostNames", "len(1,2)", Some("3")),
+            ),
+            (
+                "an item outside the item definition's length",
+                r#"{"hostNames":["abcde"]}"#,
+                refused("settings.hostNames[0]", "len(1,4)", Some("5")),
+            ),
+            (
+                "a group member outside its own interval",
+                r#"{"groupBlock":{"innerCount":11}}"#,
+                refused("settings.groupBlock.innerCount", "between(0,10)", Some("11")),
+            ),
+            (
+                "a null, which asks for the setting's default",
+                r#"{"idleSeconds":null}"#,
+                None,
+            ),
+            (
+                "values every declared definition admits",
+                r#"{"idleSeconds":60,"sampleRate":1.25,"retryCount":3,"budgetUnits":0,
+                    "labelText":"ok","modeName":"slow","hostNames":["a"],
+                    "groupBlock":{"innerCount":10}}"#,
+                None,
+            ),
+        ];
+        for (case, settings, expected) in rows {
+            let refusal = setting_value_refusal(&release, Some(&document(settings)));
+            match expected {
+                None => assert!(
+                    refusal.is_none(),
+                    "case {case:?}: expected the value to be admitted, got {refusal:?}"
+                ),
+                Some(expected) => {
+                    let refusal = refusal
+                        .unwrap_or_else(|| panic!("case {case:?}: expected a refusal, got none"));
+                    let actual = reported(&refusal);
+                    assert_eq!(actual, expected, "case {case:?}: got {actual:?}");
+                }
+            }
+        }
     }
 }

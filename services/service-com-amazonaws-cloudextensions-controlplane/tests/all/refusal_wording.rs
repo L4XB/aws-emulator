@@ -353,7 +353,7 @@ async fn a_named_members_constraint_is_the_modelled_validation_exception() {
             uri: "/profiles?maxResults=0".to_string(),
             body: None,
             field: "maxResults",
-            constraint: "range(1,100)".to_string(),
+            constraint: "between(1,100)".to_string(),
             value: Some("0".to_string()),
         },
         FieldCase {
@@ -362,7 +362,7 @@ async fn a_named_members_constraint_is_the_modelled_validation_exception() {
             uri: "/extensions?maxResults=101".to_string(),
             body: None,
             field: "maxResults",
-            constraint: "range(1,100)".to_string(),
+            constraint: "between(1,100)".to_string(),
             value: Some("101".to_string()),
         },
         FieldCase {

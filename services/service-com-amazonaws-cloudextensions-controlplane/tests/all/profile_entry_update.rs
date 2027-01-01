@@ -396,9 +396,10 @@ struct SettingValueCase {
     case: &'static str,
     /// The `settings` the request carries.
     settings: Value,
-    /// The `(field, constraint)` the refusal reports, or `None` for a value every
-    /// definition admits.
-    refusal: Option<(&'static str, String)>,
+    /// The `(field, constraint, value)` the refusal reports, or `None` for a value every
+    /// definition admits. `value` is "The value the constraint evaluated: the field's value,
+    /// or its length when the constraint is len".
+    refusal: Option<(&'static str, String, Option<String>)>,
 }
 
 /// The settings submitted for an entry "are validated against the extension's settings
@@ -417,7 +418,7 @@ async fn a_submitted_setting_is_validated_against_its_published_definition() {
     let (entry_id, _) = starting_entry(&router, "settings-rules").await;
     let patch_uri = format!("/profiles/settings-rules/entries/{entry_id}");
     let whole_number = "must be a whole number".to_string();
-    let integer_range = "range(0,3600)".to_string();
+    let integer_range = "between(0,3600)".to_string();
     let secret_length = "len(1,2048)".to_string();
 
     let rows = [
@@ -434,27 +435,47 @@ async fn a_submitted_setting_is_validated_against_its_published_definition() {
         SettingValueCase {
             case: "one past the published maximum",
             settings: json!({ "cacheTtlSeconds": 3601 }),
-            refusal: Some(("settings.cacheTtlSeconds", integer_range.clone())),
+            refusal: Some((
+                "settings.cacheTtlSeconds",
+                integer_range.clone(),
+                Some("3601".to_string()),
+            )),
         },
         SettingValueCase {
             case: "one below the published minimum",
             settings: json!({ "cacheTtlSeconds": -1 }),
-            refusal: Some(("settings.cacheTtlSeconds", integer_range.clone())),
+            refusal: Some((
+                "settings.cacheTtlSeconds",
+                integer_range.clone(),
+                Some("-1".to_string()),
+            )),
         },
         SettingValueCase {
             case: "a string where a whole number is declared",
             settings: json!({ "cacheTtlSeconds": "many" }),
-            refusal: Some(("settings.cacheTtlSeconds", whole_number.clone())),
+            refusal: Some((
+                "settings.cacheTtlSeconds",
+                whole_number.clone(),
+                Some("many".to_string()),
+            )),
         },
         SettingValueCase {
             case: "a number with a fractional part",
             settings: json!({ "cacheTtlSeconds": 1.5 }),
-            refusal: Some(("settings.cacheTtlSeconds", whole_number.clone())),
+            refusal: Some((
+                "settings.cacheTtlSeconds",
+                whole_number.clone(),
+                Some("1.5".to_string()),
+            )),
         },
         SettingValueCase {
             case: "a string where a boolean is declared",
             settings: json!({ "refreshOnStart": "yes" }),
-            refusal: Some(("settings.refreshOnStart", "must be true or false".to_string())),
+            refusal: Some((
+                "settings.refreshOnStart",
+                "must be true or false".to_string(),
+                Some("yes".to_string()),
+            )),
         },
         SettingValueCase {
             case: "a string at the published maximum length",
@@ -464,12 +485,20 @@ async fn a_submitted_setting_is_validated_against_its_published_definition() {
         SettingValueCase {
             case: "a string one character past the published maximum length",
             settings: json!({ "secretId": "s".repeat(2049) }),
-            refusal: Some(("settings.secretId", secret_length.clone())),
+            refusal: Some((
+                "settings.secretId",
+                secret_length.clone(),
+                Some("2049".to_string()),
+            )),
         },
         SettingValueCase {
             case: "a string one character short of the published minimum length",
             settings: json!({ "secretId": "" }),
-            refusal: Some(("settings.secretId", secret_length.clone())),
+            refusal: Some((
+                "settings.secretId",
+                secret_length.clone(),
+                Some("0".to_string()),
+            )),
         },
         SettingValueCase {
             case: "a scalar where a group of settings is declared",
@@ -477,12 +506,17 @@ async fn a_submitted_setting_is_validated_against_its_published_definition() {
             refusal: Some((
                 "settings.security",
                 "must be an object of the group's settings".to_string(),
+                Some("locked".to_string()),
             )),
         },
         SettingValueCase {
             case: "a number where the group's own string setting is declared",
             settings: json!({ "security": { "ssrfToken": 7 } }),
-            refusal: Some(("settings.security.ssrfToken", "must be a string".to_string())),
+            refusal: Some((
+                "settings.security.ssrfToken",
+                "must be a string".to_string(),
+                Some("7".to_string()),
+            )),
         },
         SettingValueCase {
             case: "values every published definition admits",
@@ -517,7 +551,7 @@ async fn a_submitted_setting_is_validated_against_its_published_definition() {
         .await;
 
         match &refusal {
-            Some((field, constraint)) => {
+            Some((field, constraint, value)) => {
                 for (path, status, body) in [
                     ("an update", status, &answered),
                     ("a create", created, &from_create),
@@ -536,22 +570,12 @@ async fn a_submitted_setting_is_validated_against_its_published_definition() {
                         Some(((*field).to_string(), constraint.clone())),
                         "case {case:?} on {path}: got {body}"
                     );
-                    // `Settings` is `@sensitive`, so a refusal about a setting's value names
-                    // the setting and the requirement and echoes no value of its own.
+                    // "The value the constraint evaluated: the field's value, or its length
+                    // when the constraint is len" — the rejected value as the request sent
+                    // it, so a caller can tell which value of the document was refused.
                     assert_eq!(
                         body["errors"][0]["fieldConstraint"]["value"],
-                        match constraint.starts_with("len(") {
-                            // "or its length when the constraint is len"
-                            true => json!(
-                                settings[field.rsplit('.').next().unwrap_or_default()]
-                                    .as_str()
-                                    .unwrap_or_default()
-                                    .chars()
-                                    .count()
-                                    .to_string()
-                            ),
-                            false => Value::Null,
-                        },
+                        value.as_ref().map_or(Value::Null, |value| json!(value)),
                         "case {case:?} on {path}: got {body}"
                     );
                 }

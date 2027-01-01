@@ -11,7 +11,7 @@
 //!   service's own to judge, and it states the modelled `ValidationException` for it: the
 //!   constant summary, the `reason` the shape requires, and one `fieldConstraint` per
 //!   constraint the value broke, naming the member's dotted path, the bound as this service
-//!   writes it ([`LENGTH_NOTATION`], [`PATTERN_NOTATION`], [`RANGE_NOTATION`],
+//!   writes it ([`LENGTH_NOTATION`], [`PATTERN_NOTATION`], [`INTERVAL_NOTATION`],
 //!   [`CHARACTER_CONSTRAINT`]) and the value the constraint evaluated. Each such member
 //!   therefore carries `skip_validation` on its input shape in `crate::ops::types`, which
 //!   takes the centralized request walk off it, and the operation applies the rule below
@@ -38,16 +38,22 @@ use super::{constraint_violation, validation_failure};
 
 /// How a refusal writes a `@length` bound: `len(<min>,<max>)`, with the minimum a `@length`
 /// without one declares (`0`, the smallest length Smithy's `@length` can bound).
-const LENGTH_NOTATION: &str = "len";
+pub const LENGTH_NOTATION: &str = "len";
 
 /// How a refusal writes a `@pattern`: `regexp(<expression>)`, the expression exactly as the
 /// model declares it, anchors included — a client that lifts it out of the refusal
 /// re-validates against the expression the check itself used.
 const PATTERN_NOTATION: &str = "regexp";
 
-/// How a refusal writes a `@range` bound: `range(<min>,<max>)`, the counterpart of
-/// [`LENGTH_NOTATION`] for a numeric member.
-const RANGE_NOTATION: &str = "range";
+/// How a refusal writes a bounded numeric interval: `between(<min>,<max>)`, both ends
+/// inclusive — the counterpart of [`LENGTH_NOTATION`] for a numeric value.
+///
+/// The ONE token this service writes such an interval with, whether the interval is a
+/// `@range` the model declares on a member a request names or the interval a published
+/// extension declares for one of its settings
+/// ([`super::entry_rules`]): a caller branching on the token matches one spelling for the
+/// whole API.
+pub const INTERVAL_NOTATION: &str = "between";
 
 /// How a refusal names the character class of an ENCODED value — a pagination token — whose
 /// characters are outside the alphabet its encoding writes.
@@ -294,7 +300,7 @@ impl RangeRule {
         vec![constraint_violation(
             self.field,
             Some(&value.to_string()),
-            &format!("{RANGE_NOTATION}({},{})", self.min, self.max),
+            &format!("{INTERVAL_NOTATION}({},{})", self.min, self.max),
         )]
     }
 }

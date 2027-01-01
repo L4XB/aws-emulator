@@ -25,7 +25,9 @@
 //! finds the stream not active, a tag is taken). A client reaches the settled state the way
 //! the documentation tells it to — "To check the state of a Firehose stream, use
 //! DescribeDeliveryStream" — by looking again, not by this service collapsing the window
-//! before its first read.
+//! before its first read, and not by a read of its own moving a status: how long the span is
+//! is the one thing about it a client cannot plan for, because AWS publishes no value for it,
+//! and [`TRANSITION_DELAY`] says what this emulator does with that.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -56,7 +58,7 @@ use crate::ops::types::{
     VpcConfiguration, KEY_TYPE_VALUES,
 };
 
-/// How long after the starting call a clock-owed stream transition
+/// How long after the call that starts it a clock-owed stream transition
 /// (`CREATING` -> `ACTIVE`, `DELETING` -> removed, `ENABLING` -> `ENABLED`,
 /// `DISABLING` -> `DISABLED`) comes due.
 ///

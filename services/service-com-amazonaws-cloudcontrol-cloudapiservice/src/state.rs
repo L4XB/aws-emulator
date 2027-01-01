@@ -64,7 +64,7 @@ pub use request_listing::{
 };
 pub use role_authorization::{
     failed_authorization, names_a_role, reads_as_a_single_line, reads_as_an_arn,
-    resolved_by_the_authorization_step, ROLE_ARN_PATTERN,
+    resolved_by_the_authorization_step, unassumable_role, ROLE_ARN_PATTERN,
 };
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

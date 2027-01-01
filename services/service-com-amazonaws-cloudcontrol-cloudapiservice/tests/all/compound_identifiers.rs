@@ -257,19 +257,30 @@ async fn a_compound_identifier_cannot_be_half_named_or_patched() {
     }
 
     // Every property the identifier is made of addresses the resource, so a patch of ANY of
-    // them is refused as the create-only property it is, naming the one it touched.
+    // them is refused as the create-only property it is, naming the one it touched. The rows
+    // are of a compound-identifier type whose provider DOES declare an update handler, because
+    // that is the refusal a patch of such a type reaches: a type whose provider declares no
+    // update handler is refused on its handler block before any patch is read, which is the
+    // stream below.
+    let entry = emulator
+        .provision(
+            ACCESS_ENTRY,
+            &json!({
+                "ClusterName": "patched-fleet",
+                "PrincipalArn": "arn:aws:iam::000000000000:role/operator",
+            }),
+        )
+        .await;
     for (case, path, pointer) in [
-        ("the first segment", "/LogGroupName", "/properties/LogGroupName"),
+        ("the first segment", "/ClusterName", "/properties/ClusterName"),
         (
             "the second segment",
-            "/LogStreamName",
-            "/properties/LogStreamName",
+            "/PrincipalArn",
+            "/properties/PrincipalArn",
         ),
     ] {
         let patch = json!([{ "op": "replace", "path": path, "value": "moved" }]);
-        let (status, body) = emulator
-            .update(LOG_STREAM, &identifier, &patch, None)
-            .await;
+        let (status, body) = emulator.update(ACCESS_ENTRY, &entry, &patch, None).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with body {body:?}"
@@ -282,6 +293,32 @@ async fn a_compound_identifier_cannot_be_half_named_or_patched() {
         assert_eq!(
             message(&body),
             format!("Invalid patch update: createOnlyProperties [{pointer}] cannot be updated"),
+            "case {case:?}: unexpected wording"
+        );
+    }
+
+    // The stream's own segments are create-only too, and its provider declares NO update
+    // handler at all — `CreateLogStream` and `DeleteLogStream` are the whole family — so a
+    // patch of either segment is refused as the action the type does not support, decided from
+    // that handler block before the patch is read.
+    for (case, path) in [
+        ("the first segment", "/LogGroupName"),
+        ("the second segment", "/LogStreamName"),
+    ] {
+        let patch = json!([{ "op": "replace", "path": path, "value": "moved" }]);
+        let (status, body) = emulator.update(LOG_STREAM, &identifier, &patch, None).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body:?}"
+        );
+        assert_eq!(
+            code(&body),
+            "UnsupportedActionException",
+            "case {case:?}: unexpected error code in {body:?}"
+        );
+        assert_eq!(
+            message(&body),
+            format!("Resource type {LOG_STREAM} does not support UPDATE action"),
             "case {case:?}: unexpected wording"
         );
     }

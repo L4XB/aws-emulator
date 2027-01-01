@@ -105,13 +105,36 @@ pub const ALL_HANDLERS: &[&str] = &[
     handler::LIST,
 ];
 
-/// The handler block of a type whose provider answers for every event — the row most
-/// catalogued types carry, written once so the five names are not repeated per row.
-const EVERY_HANDLER: &[&str] = ALL_HANDLERS;
+/// ONE event a resource provider answers, as the `handlers` block of its definition schema
+/// declares it: the handler's name and the `permissions` that handler needs to run.
+///
+/// The two halves belong to one statement, so they are recorded as one: a handler a type
+/// declares without the permissions it requires is a block a client cannot build a role from.
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredHandler {
+    /// The event the provider answers, one of [`ALL_HANDLERS`].
+    pub handler: &'static str,
+    /// The permissions that handler requires, in the order the schema lists them.
+    pub permissions: &'static [&'static str],
+}
+
+/// One row's statement that the type's provider answers `handler`, and what that handler needs
+/// to run — written as a function so a row reads as the schema's own block does.
+const fn answers(handler: &'static str, permissions: &'static [&'static str]) -> DeclaredHandler {
+    DeclaredHandler {
+        handler,
+        permissions,
+    }
+}
 
 /// The handlers the resource provider of each catalogued type declares, keyed by `TypeName`
 /// — the keys of that type's published resource provider definition schema's `handlers`
-/// object, in the order [`ALL_HANDLERS`] lists them.
+/// object, in the order [`ALL_HANDLERS`] lists them, each with the `permissions` that handler
+/// declares.
+///
+/// A handler's permissions are the IAM actions of the calls it MAKES: a handler acts on the
+/// resource through the OWNING service's own API, so each call it makes needs the grant that
+/// call needs, `<service prefix>:<operation name>`.
 ///
 /// Catalog source: the `handlers` block of each type's resource provider definition schema,
 /// as CloudFormation publishes it (`DescribeType`). The block is what states WHICH events
@@ -126,73 +149,361 @@ const EVERY_HANDLER: &[&str] = ALL_HANDLERS;
 /// declares no handler at all, which is the `NON_PROVISIONABLE` class
 /// ([`NON_PROVISIONABLE_RESOURCE_TYPES`] names those, and the test below pins the two
 /// statements together).
-const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
+const DECLARED_HANDLERS: &[(&str, &[DeclaredHandler])] = &[
     // A certificate AWS Private CA issued: created, read and removed. A certificate is
     // re-issued rather than changed in place, and it is enumerated through the certificate
     // authority that issued it rather than on its own, so its provider declares neither an
     // update nor a list handler.
     (
         "AWS::ACMPCA::Certificate",
-        &[handler::CREATE, handler::READ, handler::DELETE],
+        &[
+            answers(
+                handler::CREATE,
+                &["acm-pca:IssueCertificate", "acm-pca:GetCertificate"],
+            ),
+            answers(handler::READ, &["acm-pca:GetCertificate"]),
+            answers(handler::DELETE, &["acm-pca:RevokeCertificate"]),
+        ],
     ),
     // The certificate authority itself, which its provider answers for in full.
-    ("AWS::ACMPCA::CertificateAuthority", EVERY_HANDLER),
+    (
+        "AWS::ACMPCA::CertificateAuthority",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "acm-pca:CreateCertificateAuthority",
+                    "acm-pca:DescribeCertificateAuthority",
+                    "acm-pca:TagCertificateAuthority",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "acm-pca:DescribeCertificateAuthority",
+                    "acm-pca:GetCertificateAuthorityCsr",
+                    "acm-pca:ListTags",
+                ],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "acm-pca:UpdateCertificateAuthority",
+                    "acm-pca:TagCertificateAuthority",
+                    "acm-pca:UntagCertificateAuthority",
+                ],
+            ),
+            answers(
+                handler::DELETE,
+                &[
+                    "acm-pca:DeleteCertificateAuthority",
+                    "acm-pca:DescribeCertificateAuthority",
+                ],
+            ),
+            answers(handler::LIST, &["acm-pca:ListCertificateAuthorities"]),
+        ],
+    ),
     // The activation that installs a CA certificate on a certificate authority: created,
     // read, updated and removed, and not listed.
     (
         "AWS::ACMPCA::CertificateAuthorityActivation",
-        &[handler::CREATE, handler::READ, handler::UPDATE, handler::DELETE],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "acm-pca:ImportCertificateAuthorityCertificate",
+                    "acm-pca:UpdateCertificateAuthority",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "acm-pca:GetCertificateAuthorityCertificate",
+                    "acm-pca:DescribeCertificateAuthority",
+                ],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "acm-pca:ImportCertificateAuthorityCertificate",
+                    "acm-pca:UpdateCertificateAuthority",
+                ],
+            ),
+            answers(handler::DELETE, &["acm-pca:UpdateCertificateAuthority"]),
+        ],
     ),
     // A resource-based permission on a certificate authority: granted, read and revoked,
     // never changed in place and not listed.
     (
         "AWS::ACMPCA::Permission",
-        &[handler::CREATE, handler::READ, handler::DELETE],
+        &[
+            answers(handler::CREATE, &["acm-pca:CreatePermission"]),
+            answers(handler::READ, &["acm-pca:ListPermissions"]),
+            answers(handler::DELETE, &["acm-pca:DeletePermission"]),
+        ],
     ),
     // A deployment of a configuration to an AppConfig environment: started, read, listed and
     // stopped. A deployment that has been started is not changed in place.
     (
         "AWS::AppConfig::Deployment",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "appconfig:StartDeployment",
+                    "appconfig:GetDeployment",
+                    "appconfig:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &["appconfig:GetDeployment", "appconfig:ListTagsForResource"],
+            ),
+            answers(
+                handler::DELETE,
+                &["appconfig:StopDeployment", "appconfig:GetDeployment"],
+            ),
+            answers(handler::LIST, &["appconfig:ListDeployments"]),
+        ],
     ),
     // The three AppConfig resources their provider answers for in full: an application, an
     // environment under it, and a configuration profile of that application.
-    ("AWS::AppConfig::Application", EVERY_HANDLER),
-    ("AWS::AppConfig::ConfigurationProfile", EVERY_HANDLER),
-    ("AWS::AppConfig::Environment", EVERY_HANDLER),
-    // An API Gateway REST API, which its provider answers for in full.
-    ("AWS::ApiGateway::RestApi", EVERY_HANDLER),    // A hosted configuration version: a new version is created rather than an existing one
+    (
+        "AWS::AppConfig::Application",
+        &[
+            answers(
+                handler::CREATE,
+                &["appconfig:CreateApplication", "appconfig:TagResource"],
+            ),
+            answers(
+                handler::READ,
+                &["appconfig:GetApplication", "appconfig:ListTagsForResource"],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "appconfig:UpdateApplication",
+                    "appconfig:TagResource",
+                    "appconfig:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["appconfig:DeleteApplication"]),
+            answers(handler::LIST, &["appconfig:ListApplications"]),
+        ],
+    ),
+    (
+        "AWS::AppConfig::ConfigurationProfile",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "appconfig:CreateConfigurationProfile",
+                    "appconfig:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "appconfig:GetConfigurationProfile",
+                    "appconfig:ListTagsForResource",
+                ],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "appconfig:UpdateConfigurationProfile",
+                    "appconfig:TagResource",
+                    "appconfig:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["appconfig:DeleteConfigurationProfile"]),
+            answers(handler::LIST, &["appconfig:ListConfigurationProfiles"]),
+        ],
+    ),
+    (
+        "AWS::AppConfig::Environment",
+        &[
+            answers(
+                handler::CREATE,
+                &["appconfig:CreateEnvironment", "appconfig:TagResource"],
+            ),
+            answers(
+                handler::READ,
+                &["appconfig:GetEnvironment", "appconfig:ListTagsForResource"],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "appconfig:UpdateEnvironment",
+                    "appconfig:TagResource",
+                    "appconfig:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["appconfig:DeleteEnvironment"]),
+            answers(handler::LIST, &["appconfig:ListEnvironments"]),
+        ],
+    ),
+    // An API Gateway REST API, which its provider answers for in full. Amazon API Gateway's
+    // own IAM actions are the HTTP METHODS of its control-plane API, so a handler's permissions
+    // name the methods its calls use.
+    (
+        "AWS::ApiGateway::RestApi",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "apigateway:POST",
+                    "apigateway:PATCH",
+                    "apigateway:PUT",
+                    "apigateway:UpdateRestApiPolicy",
+                ],
+            ),
+            answers(handler::READ, &["apigateway:GET"]),
+            answers(
+                handler::UPDATE,
+                &[
+                    "apigateway:GET",
+                    "apigateway:PATCH",
+                    "apigateway:PUT",
+                    "apigateway:DELETE",
+                    "apigateway:UpdateRestApiPolicy",
+                ],
+            ),
+            answers(handler::DELETE, &["apigateway:DELETE"]),
+            answers(handler::LIST, &["apigateway:GET"]),
+        ],
+    ),
+    // A hosted configuration version: a new version is created rather than an existing one
     // changed, so the provider declares no update handler.
     (
         "AWS::AppConfig::HostedConfigurationVersion",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &["appconfig:CreateHostedConfigurationVersion"],
+            ),
+            answers(handler::READ, &["appconfig:GetHostedConfigurationVersion"]),
+            answers(
+                handler::DELETE,
+                &["appconfig:DeleteHostedConfigurationVersion"],
+            ),
+            answers(
+                handler::LIST,
+                &["appconfig:ListHostedConfigurationVersions"],
+            ),
+        ],
     ),
     // An App Runner VPC connector: created, read, listed and removed. A connector's subnets
     // and security groups are settled when it is created, so there is no update handler.
     (
         "AWS::AppRunner::VpcConnector",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "apprunner:CreateVpcConnector",
+                    "apprunner:DescribeVpcConnector",
+                    "apprunner:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "apprunner:DescribeVpcConnector",
+                    "apprunner:ListTagsForResource",
+                ],
+            ),
+            answers(handler::DELETE, &["apprunner:DeleteVpcConnector"]),
+            answers(handler::LIST, &["apprunner:ListVpcConnectors"]),
+        ],
     ),
     // An AppStream 2.0 app block: created, read and removed, with no update and no list
     // handler.
     (
         "AWS::AppStream::AppBlock",
-        &[handler::CREATE, handler::READ, handler::DELETE],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "appstream:CreateAppBlock",
+                    "appstream:DescribeAppBlocks",
+                    "appstream:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "appstream:DescribeAppBlocks",
+                    "appstream:ListTagsForResource",
+                ],
+            ),
+            answers(handler::DELETE, &["appstream:DeleteAppBlock"]),
+        ],
     ),
     // An Amazon Bedrock guardrail, which its provider answers for in full.
-    ("AWS::Bedrock::Guardrail", EVERY_HANDLER),
+    (
+        "AWS::Bedrock::Guardrail",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "bedrock:CreateGuardrail",
+                    "bedrock:GetGuardrail",
+                    "bedrock:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &["bedrock:GetGuardrail", "bedrock:ListTagsForResource"],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "bedrock:UpdateGuardrail",
+                    "bedrock:GetGuardrail",
+                    "bedrock:TagResource",
+                    "bedrock:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["bedrock:DeleteGuardrail"]),
+            answers(handler::LIST, &["bedrock:ListGuardrails"]),
+        ],
+    ),
     // A published VERSION of a guardrail: cut, read and removed. A version is a snapshot, so
     // it is neither changed in place nor enumerated on its own.
     (
         "AWS::Bedrock::GuardrailVersion",
-        &[handler::CREATE, handler::READ, handler::DELETE],
+        &[
+            answers(
+                handler::CREATE,
+                &["bedrock:CreateGuardrailVersion", "bedrock:GetGuardrail"],
+            ),
+            answers(handler::READ, &["bedrock:GetGuardrail"]),
+            answers(handler::DELETE, &["bedrock:DeleteGuardrail"]),
+        ],
     ),
     // An EC2 key pair: created (generated or imported), read, listed and removed. Its every
     // writable property is settled when the pair is made, so its provider declares no update
     // handler.
     (
         "AWS::EC2::KeyPair",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "ec2:CreateKeyPair",
+                    "ec2:ImportKeyPair",
+                    "ec2:CreateTags",
+                    "ec2:DescribeKeyPairs",
+                ],
+            ),
+            answers(handler::READ, &["ec2:DescribeKeyPairs"]),
+            answers(
+                handler::DELETE,
+                &["ec2:DeleteKeyPair", "ec2:DescribeKeyPairs"],
+            ),
+            answers(handler::LIST, &["ec2:DescribeKeyPairs"]),
+        ],
     ),
     // The Amazon Kinesis Data Streams types. The data stream itself is created, read, changed in
     // place, enumerated and removed through that service's own API — `CreateStream`,
@@ -200,8 +511,70 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // `UpdateStreamMode`, `IncreaseStreamRetentionPeriod`, `AddTagsToStream` and the rest),
     // `DeleteStream` and `ListStreams` — and so is the delivery CHANNEL, whose own family is
     // `CreateChannel`/`DescribeChannel`/`UpdateChannel`/`DeleteChannel`/`ListChannels`.
-    ("AWS::Kinesis::Stream", EVERY_HANDLER),
-    ("AWS::Kinesis::Channel", EVERY_HANDLER),
+    (
+        "AWS::Kinesis::Stream",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "kinesis:CreateStream",
+                    "kinesis:DescribeStreamSummary",
+                    "kinesis:IncreaseStreamRetentionPeriod",
+                    "kinesis:AddTagsToStream",
+                    "kinesis:ListTagsForStream",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &["kinesis:DescribeStreamSummary", "kinesis:ListTagsForStream"],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "kinesis:UpdateShardCount",
+                    "kinesis:UpdateStreamMode",
+                    "kinesis:IncreaseStreamRetentionPeriod",
+                    "kinesis:DecreaseStreamRetentionPeriod",
+                    "kinesis:StartStreamEncryption",
+                    "kinesis:StopStreamEncryption",
+                    "kinesis:AddTagsToStream",
+                    "kinesis:RemoveTagsFromStream",
+                ],
+            ),
+            answers(
+                handler::DELETE,
+                &["kinesis:DeleteStream", "kinesis:DescribeStreamSummary"],
+            ),
+            answers(handler::LIST, &["kinesis:ListStreams"]),
+        ],
+    ),
+    (
+        "AWS::Kinesis::Channel",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "kinesis:CreateChannel",
+                    "kinesis:DescribeChannel",
+                    "kinesis:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &["kinesis:DescribeChannel", "kinesis:ListTagsForResource"],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "kinesis:UpdateChannel",
+                    "kinesis:TagResource",
+                    "kinesis:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["kinesis:DeleteChannel"]),
+            answers(handler::LIST, &["kinesis:ListChannels"]),
+        ],
+    ),
     // The consumer registered with a data stream for enhanced fan-out: registered, read,
     // enumerated and deregistered through `RegisterStreamConsumer`, `DescribeStreamConsumer`,
     // `ListStreamConsumers` and `DeregisterStreamConsumer`. A registration IS the pair of a
@@ -209,7 +582,24 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // nothing that changes one in place, so its provider declares NO update handler.
     (
         "AWS::Kinesis::StreamConsumer",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "kinesis:RegisterStreamConsumer",
+                    "kinesis:DescribeStreamConsumer",
+                ],
+            ),
+            answers(handler::READ, &["kinesis:DescribeStreamConsumer"]),
+            answers(
+                handler::DELETE,
+                &[
+                    "kinesis:DeregisterStreamConsumer",
+                    "kinesis:DescribeStreamConsumer",
+                ],
+            ),
+            answers(handler::LIST, &["kinesis:ListStreamConsumers"]),
+        ],
     ),
     // The resource-based policy on a data stream or a registered consumer: written and
     // rewritten by `PutResourcePolicy`, read by `GetResourcePolicy` and removed by
@@ -218,7 +608,18 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // handler.
     (
         "AWS::Kinesis::ResourcePolicy",
-        &[handler::CREATE, handler::READ, handler::UPDATE, handler::DELETE],
+        &[
+            answers(
+                handler::CREATE,
+                &["kinesis:PutResourcePolicy", "kinesis:GetResourcePolicy"],
+            ),
+            answers(handler::READ, &["kinesis:GetResourcePolicy"]),
+            answers(
+                handler::UPDATE,
+                &["kinesis:PutResourcePolicy", "kinesis:GetResourcePolicy"],
+            ),
+            answers(handler::DELETE, &["kinesis:DeleteResourcePolicy"]),
+        ],
     ),
     // The AWS Lake Formation grant of Data Catalog permissions to a principal: granted, read,
     // enumerated and revoked. Every property of a grant is part of the grant itself — the owning
@@ -226,7 +627,24 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // in place — so its provider declares NO update handler.
     (
         "AWS::LakeFormation::PrincipalPermissions",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "lakeformation:GrantPermissions",
+                    "lakeformation:ListPermissions",
+                ],
+            ),
+            answers(handler::READ, &["lakeformation:ListPermissions"]),
+            answers(
+                handler::DELETE,
+                &[
+                    "lakeformation:RevokePermissions",
+                    "lakeformation:ListPermissions",
+                ],
+            ),
+            answers(handler::LIST, &["lakeformation:ListPermissions"]),
+        ],
     ),
     // The association of Lake Formation tags with a Data Catalog resource: added, read,
     // enumerated and removed. An association IS the pair of a resource and the tags on it, so
@@ -234,7 +652,21 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // handler either.
     (
         "AWS::LakeFormation::TagAssociation",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "lakeformation:AddLFTagsToResource",
+                    "lakeformation:GetResourceLFTags",
+                ],
+            ),
+            answers(handler::READ, &["lakeformation:GetResourceLFTags"]),
+            answers(
+                handler::DELETE,
+                &["lakeformation:RemoveLFTagsFromResource"],
+            ),
+            answers(handler::LIST, &["lakeformation:GetResourceLFTags"]),
+        ],
     ),
     // One statement of a Lambda layer version's resource-based policy: added, read and
     // removed through that service's own `AddLayerVersionPermission`, `GetLayerVersionPolicy`
@@ -244,14 +676,53 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // on rather than enumerated, so it declares no list handler either.
     (
         "AWS::Lambda::LayerVersionPermission",
-        &[handler::CREATE, handler::READ, handler::DELETE],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "lambda:AddLayerVersionPermission",
+                    "lambda:GetLayerVersionPolicy",
+                ],
+            ),
+            answers(handler::READ, &["lambda:GetLayerVersionPolicy"]),
+            answers(handler::DELETE, &["lambda:RemoveLayerVersionPermission"]),
+        ],
     ),
     // The AWS Elemental MediaTailor channel assembly resources and the playback configuration.
     // Each of them is created, read, changed in place, enumerated and removed through the
     // owning service's own API — `CreateChannel`/`DescribeChannel`/`UpdateChannel`/
     // `ListChannels`/`DeleteChannel` and the matching families for the source location, the
     // live and VOD sources under it, and the playback configuration.
-    ("AWS::MediaTailor::Channel", EVERY_HANDLER),
+    (
+        "AWS::MediaTailor::Channel",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "mediatailor:CreateChannel",
+                    "mediatailor:DescribeChannel",
+                    "mediatailor:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "mediatailor:DescribeChannel",
+                    "mediatailor:ListTagsForResource",
+                ],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "mediatailor:UpdateChannel",
+                    "mediatailor:TagResource",
+                    "mediatailor:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["mediatailor:DeleteChannel"]),
+            answers(handler::LIST, &["mediatailor:ListChannels"]),
+        ],
+    ),
     // The one exception is a channel's access POLICY, which is the policy OF ONE CHANNEL and
     // is therefore reached through the channel rather than enumerated: the owning service
     // publishes `PutChannelPolicy`, `GetChannelPolicy` and `DeleteChannelPolicy` and no
@@ -259,22 +730,188 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // NO list handler.
     (
         "AWS::MediaTailor::ChannelPolicy",
-        &[handler::CREATE, handler::READ, handler::UPDATE, handler::DELETE],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "mediatailor:PutChannelPolicy",
+                    "mediatailor:GetChannelPolicy",
+                ],
+            ),
+            answers(handler::READ, &["mediatailor:GetChannelPolicy"]),
+            answers(
+                handler::UPDATE,
+                &[
+                    "mediatailor:PutChannelPolicy",
+                    "mediatailor:GetChannelPolicy",
+                ],
+            ),
+            answers(handler::DELETE, &["mediatailor:DeleteChannelPolicy"]),
+        ],
     ),
-    ("AWS::MediaTailor::LiveSource", EVERY_HANDLER),
-    ("AWS::MediaTailor::PlaybackConfiguration", EVERY_HANDLER),
-    ("AWS::MediaTailor::SourceLocation", EVERY_HANDLER),
-    ("AWS::MediaTailor::VodSource", EVERY_HANDLER),
+    (
+        "AWS::MediaTailor::LiveSource",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "mediatailor:CreateLiveSource",
+                    "mediatailor:DescribeLiveSource",
+                    "mediatailor:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "mediatailor:DescribeLiveSource",
+                    "mediatailor:ListTagsForResource",
+                ],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "mediatailor:UpdateLiveSource",
+                    "mediatailor:TagResource",
+                    "mediatailor:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["mediatailor:DeleteLiveSource"]),
+            answers(handler::LIST, &["mediatailor:ListLiveSources"]),
+        ],
+    ),
+    (
+        "AWS::MediaTailor::PlaybackConfiguration",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "mediatailor:PutPlaybackConfiguration",
+                    "mediatailor:GetPlaybackConfiguration",
+                    "mediatailor:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "mediatailor:GetPlaybackConfiguration",
+                    "mediatailor:ListTagsForResource",
+                ],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "mediatailor:PutPlaybackConfiguration",
+                    "mediatailor:TagResource",
+                    "mediatailor:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["mediatailor:DeletePlaybackConfiguration"]),
+            answers(handler::LIST, &["mediatailor:ListPlaybackConfigurations"]),
+        ],
+    ),
+    (
+        "AWS::MediaTailor::SourceLocation",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "mediatailor:CreateSourceLocation",
+                    "mediatailor:DescribeSourceLocation",
+                    "mediatailor:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "mediatailor:DescribeSourceLocation",
+                    "mediatailor:ListTagsForResource",
+                ],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "mediatailor:UpdateSourceLocation",
+                    "mediatailor:TagResource",
+                    "mediatailor:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["mediatailor:DeleteSourceLocation"]),
+            answers(handler::LIST, &["mediatailor:ListSourceLocations"]),
+        ],
+    ),
+    (
+        "AWS::MediaTailor::VodSource",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "mediatailor:CreateVodSource",
+                    "mediatailor:DescribeVodSource",
+                    "mediatailor:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "mediatailor:DescribeVodSource",
+                    "mediatailor:ListTagsForResource",
+                ],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "mediatailor:UpdateVodSource",
+                    "mediatailor:TagResource",
+                    "mediatailor:UntagResource",
+                ],
+            ),
+            answers(handler::DELETE, &["mediatailor:DeleteVodSource"]),
+            answers(handler::LIST, &["mediatailor:ListVodSources"]),
+        ],
+    ),
     // An EventBridge Scheduler schedule group: created, read, listed and removed. A group
     // carries nothing an update could change beside its tags.
     (
         "AWS::Scheduler::ScheduleGroup",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "scheduler:CreateScheduleGroup",
+                    "scheduler:GetScheduleGroup",
+                    "scheduler:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &[
+                    "scheduler:GetScheduleGroup",
+                    "scheduler:ListTagsForResource",
+                ],
+            ),
+            answers(
+                handler::DELETE,
+                &[
+                    "scheduler:DeleteScheduleGroup",
+                    "scheduler:GetScheduleGroup",
+                ],
+            ),
+            answers(handler::LIST, &["scheduler:ListScheduleGroups"]),
+        ],
     ),
     // An AWS IoT thing, which its provider answers for in full: that service publishes
     // `CreateThing`, `DescribeThing`, `UpdateThing` (which changes the attributes a thing
     // carries), `DeleteThing` and `ListThings`.
-    ("AWS::IoT::Thing", EVERY_HANDLER),
+    (
+        "AWS::IoT::Thing",
+        &[
+            answers(handler::CREATE, &["iot:CreateThing", "iot:DescribeThing"]),
+            answers(handler::READ, &["iot:DescribeThing"]),
+            answers(handler::UPDATE, &["iot:UpdateThing", "iot:DescribeThing"]),
+            answers(handler::DELETE, &["iot:DeleteThing", "iot:DescribeThing"]),
+            answers(handler::LIST, &["iot:ListThings"]),
+        ],
+    ),
     // An AWS IoT job template: created, read, listed and removed. Everything a template
     // deploys and the configuration it is deployed under are settled when that service makes
     // it — `CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and
@@ -282,13 +919,205 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // its provider declares NO update handler.
     (
         "AWS::IoT::JobTemplate",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "iot:CreateJobTemplate",
+                    "iot:DescribeJobTemplate",
+                    "iot:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &["iot:DescribeJobTemplate", "iot:ListTagsForResource"],
+            ),
+            answers(handler::DELETE, &["iot:DeleteJobTemplate"]),
+            answers(handler::LIST, &["iot:ListJobTemplates"]),
+        ],
     ),
     // A CloudWatch Logs LOG GROUP, which its provider answers for in full: that service
     // publishes `CreateLogGroup`, `DescribeLogGroups` (which both reads one and enumerates
     // them), `DeleteLogGroup`, and the calls that change a group in place — its retention
     // policy, its KMS key and its tags — which is the update handler.
-    ("AWS::Logs::LogGroup", EVERY_HANDLER),
+    (
+        "AWS::Logs::LogGroup",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "logs:CreateLogGroup",
+                    "logs:DescribeLogGroups",
+                    "logs:PutRetentionPolicy",
+                    "logs:TagResource",
+                ],
+            ),
+            answers(
+                handler::READ,
+                &["logs:DescribeLogGroups", "logs:ListTagsForResource"],
+            ),
+            answers(
+                handler::UPDATE,
+                &[
+                    "logs:DescribeLogGroups",
+                    "logs:PutRetentionPolicy",
+                    "logs:DeleteRetentionPolicy",
+                    "logs:AssociateKmsKey",
+                    "logs:DisassociateKmsKey",
+                    "logs:TagResource",
+                    "logs:UntagResource",
+                ],
+            ),
+            answers(
+                handler::DELETE,
+                &["logs:DeleteLogGroup", "logs:DescribeLogGroups"],
+            ),
+            answers(handler::LIST, &["logs:DescribeLogGroups"]),
+        ],
+    ),
+    // A LOG STREAM, which is one stream INSIDE a log group: created, read, enumerated and
+    // removed through `CreateLogStream`, `DescribeLogStreams` (which both reads one and
+    // enumerates the streams of a group) and `DeleteLogStream`. Everything a stream IS — the
+    // group it belongs to and the name it answers to — is settled when it is made, and that
+    // service publishes no call that changes one in place, so its provider declares NO update
+    // handler.
+    (
+        "AWS::Logs::LogStream",
+        &[
+            answers(
+                handler::CREATE,
+                &["logs:CreateLogStream", "logs:DescribeLogStreams"],
+            ),
+            answers(handler::READ, &["logs:DescribeLogStreams"]),
+            answers(
+                handler::DELETE,
+                &["logs:DeleteLogStream", "logs:DescribeLogStreams"],
+            ),
+            answers(handler::LIST, &["logs:DescribeLogStreams"]),
+        ],
+    ),
+    // The other CloudWatch Logs resources of a log group's estate, each of which its provider
+    // answers for in full: the metric filter and the subscription filter on a group's events,
+    // the destination a subscription delivers to, the resource policy that lets another service
+    // write to a group, and a saved Logs Insights query. Each is written, read, changed in
+    // place, enumerated and removed through that service's own `Put*`/`Describe*`/`Delete*`
+    // family — a `Put` both creates one and rewrites it, which is the update handler.
+    (
+        "AWS::Logs::MetricFilter",
+        &[
+            answers(
+                handler::CREATE,
+                &["logs:PutMetricFilter", "logs:DescribeMetricFilters"],
+            ),
+            answers(handler::READ, &["logs:DescribeMetricFilters"]),
+            answers(
+                handler::UPDATE,
+                &["logs:PutMetricFilter", "logs:DescribeMetricFilters"],
+            ),
+            answers(
+                handler::DELETE,
+                &["logs:DeleteMetricFilter", "logs:DescribeMetricFilters"],
+            ),
+            answers(handler::LIST, &["logs:DescribeMetricFilters"]),
+        ],
+    ),
+    (
+        "AWS::Logs::SubscriptionFilter",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "logs:PutSubscriptionFilter",
+                    "logs:DescribeSubscriptionFilters",
+                    "iam:PassRole",
+                ],
+            ),
+            answers(handler::READ, &["logs:DescribeSubscriptionFilters"]),
+            answers(
+                handler::UPDATE,
+                &[
+                    "logs:PutSubscriptionFilter",
+                    "logs:DescribeSubscriptionFilters",
+                    "iam:PassRole",
+                ],
+            ),
+            answers(
+                handler::DELETE,
+                &[
+                    "logs:DeleteSubscriptionFilter",
+                    "logs:DescribeSubscriptionFilters",
+                ],
+            ),
+            answers(handler::LIST, &["logs:DescribeSubscriptionFilters"]),
+        ],
+    ),
+    (
+        "AWS::Logs::Destination",
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "logs:PutDestination",
+                    "logs:PutDestinationPolicy",
+                    "logs:DescribeDestinations",
+                    "iam:PassRole",
+                ],
+            ),
+            answers(handler::READ, &["logs:DescribeDestinations"]),
+            answers(
+                handler::UPDATE,
+                &[
+                    "logs:PutDestination",
+                    "logs:PutDestinationPolicy",
+                    "logs:DescribeDestinations",
+                    "iam:PassRole",
+                ],
+            ),
+            answers(
+                handler::DELETE,
+                &["logs:DeleteDestination", "logs:DescribeDestinations"],
+            ),
+            answers(handler::LIST, &["logs:DescribeDestinations"]),
+        ],
+    ),
+    (
+        "AWS::Logs::ResourcePolicy",
+        &[
+            answers(
+                handler::CREATE,
+                &["logs:PutResourcePolicy", "logs:DescribeResourcePolicies"],
+            ),
+            answers(handler::READ, &["logs:DescribeResourcePolicies"]),
+            answers(
+                handler::UPDATE,
+                &["logs:PutResourcePolicy", "logs:DescribeResourcePolicies"],
+            ),
+            answers(
+                handler::DELETE,
+                &["logs:DeleteResourcePolicy", "logs:DescribeResourcePolicies"],
+            ),
+            answers(handler::LIST, &["logs:DescribeResourcePolicies"]),
+        ],
+    ),
+    (
+        "AWS::Logs::QueryDefinition",
+        &[
+            answers(
+                handler::CREATE,
+                &["logs:PutQueryDefinition", "logs:DescribeQueryDefinitions"],
+            ),
+            answers(handler::READ, &["logs:DescribeQueryDefinitions"]),
+            answers(
+                handler::UPDATE,
+                &["logs:PutQueryDefinition", "logs:DescribeQueryDefinitions"],
+            ),
+            answers(
+                handler::DELETE,
+                &["logs:DeleteQueryDefinition", "logs:DescribeQueryDefinitions"],
+            ),
+            answers(handler::LIST, &["logs:DescribeQueryDefinitions"]),
+        ],
+    ),
     // One cell-level filter on a Data Catalog table: created, read, listed and removed through
     // AWS Lake Formation's own `CreateDataCellsFilter`, `GetDataCellsFilter`,
     // `ListDataCellsFilter` and `DeleteDataCellsFilter`. Its provider declares NO update
@@ -296,7 +1125,18 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     // selecting different cells is a different filter.
     (
         "AWS::LakeFormation::DataCellsFilter",
-        &[handler::CREATE, handler::READ, handler::DELETE, handler::LIST],
+        &[
+            answers(
+                handler::CREATE,
+                &[
+                    "lakeformation:CreateDataCellsFilter",
+                    "lakeformation:ListDataCellsFilter",
+                ],
+            ),
+            answers(handler::READ, &["lakeformation:ListDataCellsFilter"]),
+            answers(handler::DELETE, &["lakeformation:DeleteDataCellsFilter"]),
+            answers(handler::LIST, &["lakeformation:ListDataCellsFilter"]),
+        ],
     ),
     // The three types CloudFormation serves ITSELF inside the stack that declares them: no
     // handler package at all, which is what [`NON_PROVISIONABLE_RESOURCE_TYPES`] states.
@@ -316,13 +1156,59 @@ const DECLARED_HANDLERS: &[(&str, &[&str])] = &[
     ("AWS::SNS::TopicPolicy", &[]),
 ];
 
-/// The handlers `type_name`'s resource provider declares, or `None` for a type whose handler
-/// block this emulator does not record ([`DECLARED_HANDLERS`]).
-pub fn declared_handlers(type_name: &str) -> Option<&'static [&'static str]> {
+/// The handler BLOCK `type_name`'s resource provider declares — each event it answers with the
+/// permissions that handler requires — or `None` for a type whose handler block this emulator
+/// does not record ([`DECLARED_HANDLERS`]).
+///
+/// What the registry REPORTS as the `handlers` member of the type's schema: one entry per
+/// handler, each with its `permissions`.
+#[must_use]
+pub fn declared_handler_block(type_name: &str) -> Option<&'static [DeclaredHandler]> {
     DECLARED_HANDLERS
         .iter()
         .find(|(name, _)| *name == type_name)
         .map(|(_, handlers)| *handlers)
+}
+
+/// The handlers `type_name`'s resource provider declares, BY NAME, or `None` for a type whose
+/// handler block this emulator does not record ([`DECLARED_HANDLERS`]).
+///
+/// The names of the one block [`declared_handler_block`] answers with, in the order it lists
+/// them — read by every caller that asks WHICH events a provider answers rather than what one
+/// of them requires, so neither can disagree with the other about a type.
+#[must_use]
+pub fn declared_handlers(type_name: &str) -> Option<&'static [&'static str]> {
+    DECLARED_HANDLER_NAMES
+        .get(type_name)
+        .map(::std::vec::Vec::as_slice)
+}
+
+/// The names of every row of [`DECLARED_HANDLERS`], resolved ONCE per process: the catalogue is
+/// a static of this crate, so the names of its rows are the same every time they are asked for,
+/// and they are asked for on every action gate.
+static DECLARED_HANDLER_NAMES: ::std::sync::LazyLock<
+    ::std::collections::BTreeMap<&'static str, Vec<&'static str>>,
+> = ::std::sync::LazyLock::new(|| {
+    DECLARED_HANDLERS
+        .iter()
+        .map(|(type_name, handlers)| {
+            (
+                *type_name,
+                handlers.iter().map(|declared| declared.handler).collect(),
+            )
+        })
+        .collect()
+});
+
+/// The permissions `type_name`'s `handler` requires, or `None` where this emulator records no
+/// such handler for the type — the list the registry publishes under that handler's own
+/// `permissions`.
+#[must_use]
+pub fn handler_permissions(type_name: &str, handler: &str) -> Option<&'static [&'static str]> {
+    declared_handler_block(type_name)?
+        .iter()
+        .find(|declared| declared.handler == handler)
+        .map(|declared| declared.permissions)
 }
 
 /// Every resource type this catalogue records a handler block for.
@@ -769,24 +1655,56 @@ mod tests {
     }
 
     /// RULE: the handler catalogue names each type once, every row names only handlers a
-    /// provider definition schema declares, and the two statements about a type with no
-    /// provider agree — a type is `NON_PROVISIONABLE` exactly when its catalogued handler set
-    /// is missing one of create, read and delete.
+    /// provider definition schema declares, each with the permissions that handler requires,
+    /// and the two statements about a type with no provider agree — a type is
+    /// `NON_PROVISIONABLE` exactly when its catalogued handler set is missing one of create,
+    /// read and delete.
     #[test]
     fn the_handler_catalogue_and_the_provisioning_class_agree() {
         let mut seen: Vec<&str> = Vec::new();
-        for (type_name, handlers) in DECLARED_HANDLERS {
+        for (type_name, block) in DECLARED_HANDLERS {
             assert!(
                 !seen.contains(type_name),
                 "case {type_name:?}: the handler catalogue carries it twice"
             );
             seen.push(type_name);
-            for declared in *handlers {
+            let handlers: Vec<&str> = block.iter().map(|declared| declared.handler).collect();
+            for declared in *block {
                 assert!(
-                    ALL_HANDLERS.contains(declared),
-                    "case {type_name:?}: {declared:?} is not a handler a resource provider \
-                     definition schema declares, expected one of {ALL_HANDLERS:?}"
+                    ALL_HANDLERS.contains(&declared.handler),
+                    "case {type_name:?}: {:?} is not a handler a resource provider \
+                     definition schema declares, expected one of {ALL_HANDLERS:?}",
+                    declared.handler
                 );
+                assert_eq!(
+                    handlers
+                        .iter()
+                        .filter(|handler| **handler == declared.handler)
+                        .count(),
+                    1,
+                    "case {type_name:?}: the row declares {:?} twice",
+                    declared.handler
+                );
+                // A handler is declared WITH what it needs to run: each permission is the IAM
+                // action of a call the handler makes, `<service prefix>:<operation name>`.
+                assert!(
+                    !declared.permissions.is_empty(),
+                    "case {type_name:?}: the {:?} handler must declare the permissions it \
+                     requires",
+                    declared.handler
+                );
+                for permission in declared.permissions {
+                    let (prefix, action) = permission.split_once(':').unwrap_or_default();
+                    assert!(
+                        !prefix.is_empty()
+                            && !action.is_empty()
+                            && !action.contains(':')
+                            && prefix.chars().all(|one| !one.is_uppercase()),
+                        "case {type_name:?}/{:?}: expected the permission {permission:?} to be \
+                         an IAM action of the form <service prefix>:<operation name>",
+                        declared.handler
+                    );
+                }
             }
             let provisionable = PROVISIONING_HANDLERS
                 .iter()
@@ -797,6 +1715,11 @@ mod tests {
                 "case {type_name:?}: the handler set {handlers:?} and the provisioning class \
                  disagree"
             );
+            assert_eq!(
+                declared_handlers(type_name),
+                Some(handlers.as_slice()),
+                "case {type_name:?}: the names a reader asks for must be the row's own"
+            );
         }
         for type_name in NON_PROVISIONABLE_RESOURCE_TYPES {
             assert_eq!(
@@ -805,6 +1728,46 @@ mod tests {
                 "case {type_name:?}: a type with no provider must be catalogued with no \
                  handler, got {:?}",
                 declared_handlers(type_name)
+            );
+        }
+    }
+
+    /// RULE: a handler the catalogue records is recorded WITH the permissions it requires, and a
+    /// handler (or a type) it does not record states none — so a reader asking what one handler
+    /// needs gets the same answer the registry publishes under that handler.
+    ///
+    /// The rows differ along what is asked for: a handler of a type that declares every event,
+    /// the one event an immutable type does NOT declare, a type whose provider declares no
+    /// handler at all, a type the catalogue does not record, and a value that is no handler.
+    #[test]
+    fn a_recorded_handler_carries_the_permissions_it_requires() {
+        let cases: &[(&str, &str, Option<&[&str]>)] = &[
+            (
+                "AWS::Logs::LogStream",
+                handler::CREATE,
+                Some(&["logs:CreateLogStream", "logs:DescribeLogStreams"]),
+            ),
+            (
+                "AWS::Logs::LogStream",
+                handler::LIST,
+                Some(&["logs:DescribeLogStreams"]),
+            ),
+            ("AWS::Logs::LogStream", handler::UPDATE, None),
+            (
+                "AWS::IoT::Thing",
+                handler::READ,
+                Some(&["iot:DescribeThing"]),
+            ),
+            ("AWS::CloudFormation::WaitCondition", handler::READ, None),
+            ("AWS::SQS::Queue", handler::CREATE, None),
+            ("AWS::Logs::LogGroup", "describe", None),
+        ];
+        for (type_name, asked, expected) in cases {
+            let actual = handler_permissions(type_name, asked);
+            assert_eq!(
+                actual, *expected,
+                "case {type_name:?}/{asked:?}: expected the permissions {expected:?}, got \
+                 {actual:?}"
             );
         }
     }
@@ -949,10 +1912,13 @@ mod tests {
             ("AWS::LakeFormation::DataCellsFilter", handler::UPDATE, false),
             ("AWS::LakeFormation::DataCellsFilter", handler::LIST, true),
             ("AWS::Logs::LogGroup", handler::UPDATE, true),
+            // A log stream, whose provider declares every handler BUT update: a stream is
+            // replaced rather than changed in place.
+            ("AWS::Logs::LogStream", handler::UPDATE, false),
+            ("AWS::Logs::LogStream", handler::LIST, true),
             ("AWS::CloudFormation::WaitCondition", handler::READ, false),
             // Not recorded: every handler falls open.
             ("AWS::SQS::Queue", handler::LIST, true),
-            ("AWS::Logs::LogStream", handler::UPDATE, true),
             ("My::Sample::Resource", handler::CREATE, true),
             ("", handler::DELETE, true),
         ];

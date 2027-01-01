@@ -235,11 +235,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The role the request HANDS this service is one to perform authorization on before the
         // listing can be carried out as it, rather than a datum the request describes a resource
         // with: a value that names no role of the form the member publishes is refused by that
-        // step and in its own sentence, never by the door's modelled-constraint report
+        // step and in its own sentence, never by the door's modelled-constraint report; a role
+        // this account holds that this service may not ASSUME — carrying the listing out as the
+        // role means assuming it — is refused under the class a call an identity may not make
+        // travels under
         // ([`crate::state::role_authorization`]). Taken with no store locked and before
         // anything the request names is resolved, so a refused call reads nothing.
         if let Some(refusal) = crate::state::failed_authorization(input.role_arn.as_deref()) {
             return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+        if let Some(refusal) =
+            crate::state::unassumable_role(&*self.engine, input.role_arn.as_deref())
+        {
+            return Err(crate::scaffolded::Scaffolded::access_denied(refusal));
         }
 
         // The one bound of `ResourceModel`'s declared length this service applies, stated

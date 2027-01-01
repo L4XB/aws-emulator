@@ -31,7 +31,13 @@
 
 use serde_json::{json, Value};
 
+use service_common::cfn_provisioning::{declares_handler, handler};
+
 use super::emulator::{code, message, progress, Emulator};
+use super::unsupported_actions::assert_unsupported;
+
+/// The action word `UpdateResource` performs, as a refusal of it names it.
+const UPDATE_ACTION: &str = "UPDATE";
 
 /// A type whose read handler submits the reference as the prefix of `logs:DescribeLogGroups`.
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
@@ -212,7 +218,9 @@ async fn a_reference_the_read_handler_cannot_submit_is_refused_as_invalid_input(
 
     for (row, type_name, identifier, detail) in rows {
         // Both operations that resolve a reference through the type's read handler answer
-        // the refusal inline.
+        // the refusal inline — where the type supports them: an action whose handler the
+        // type's provider does not declare is refused on that block before the reference is
+        // read at all, which is the answer such a row's update leg gets instead.
         let answers = [
             ("GetResource", emulator.get(type_name, &identifier).await),
             (
@@ -224,6 +232,10 @@ async fn a_reference_the_read_handler_cannot_submit_is_refused_as_invalid_input(
         ];
         for (operation, (status, body)) in answers {
             let case = format!("{row} ({operation})");
+            if operation == "UpdateResource" && !declares_handler(type_name, handler::UPDATE) {
+                assert_unsupported(status, &body, type_name, UPDATE_ACTION, &case);
+                continue;
+            }
             assert_handler_verdict(
                 status,
                 &body,
@@ -287,6 +299,13 @@ async fn a_reference_the_read_handler_submits_is_still_reported_absent() {
         ];
         for (operation, (status, body)) in answers {
             let case = format!("{row} ({operation})");
+            // The same order of judgements as above: a type whose provider declares no update
+            // handler is refused the action on that block, ahead of anything about the
+            // reference the request carried.
+            if operation == "UpdateResource" && !declares_handler(type_name, handler::UPDATE) {
+                assert_unsupported(status, &body, type_name, UPDATE_ACTION, &case);
+                continue;
+            }
             assert_eq!(
                 status, REFUSAL_STATUS,
                 "case {case:?}: expected HTTP {REFUSAL_STATUS}, got {status} with body {body:?}"

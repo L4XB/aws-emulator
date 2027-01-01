@@ -41,8 +41,10 @@
 //!   resource's identity;
 //! * `handlers` — one entry per event the type's resource provider answers (`create`,
 //!   `read`, `update`, `delete`, `list`), for a type whose handler block the workspace
-//!   records ([`::service_common::cfn_provisioning`]). That block is what states which
-//!   actions the type supports, so a client that pre-checks capability reads it here and the
+//!   records ([`::service_common::cfn_provisioning`]), each declaring the `permissions` that
+//!   handler requires. That block is what states which
+//!   actions the type supports and what each of them needs, so a client that pre-checks
+//!   capability or builds a least-privilege role for the type reads it here, and the
 //!   API that acts through those handlers gates on the same record;
 //! * `sourceUrl` — the repository the type's resource provider is published in, for a type a
 //!   provider stands behind ([`super::registry::published_source_url`], the same decision the
@@ -296,14 +298,15 @@ fn document(type_name: &str, published: &[&str]) -> Value {
     }
     // The events the type's resource provider answers, for a type whose handler block the
     // workspace records: one entry per declared handler, under the names the provider
-    // definition meta-schema fixes. Each entry is an object because that is the shape the
-    // meta-schema gives a handler — the `permissions` it would carry are not recorded here,
-    // so the entry states that the handler exists and nothing more.
+    // definition meta-schema fixes, each declaring the `permissions` that handler requires —
+    // "the permissions required for the handler to run". That list is what a client reads to
+    // build the least-privilege role the type's actions need, so a handler is published WITH
+    // it rather than as the bare statement that it exists.
     //
     // A type recorded with NO handler gets no member rather than an empty object: such a type
     // publishes no handler package at all, and an empty `handlers` object would be a claim
     // about a block its schema does not have.
-    let handlers = ::service_common::cfn_provisioning::declared_handlers(type_name)
+    let handlers = ::service_common::cfn_provisioning::declared_handler_block(type_name)
         .unwrap_or_default();
     if !handlers.is_empty() {
         document.insert(
@@ -311,7 +314,12 @@ fn document(type_name: &str, published: &[&str]) -> Value {
             Value::Object(
                 handlers
                     .iter()
-                    .map(|handler| ((*handler).to_string(), json!({})))
+                    .map(|declared| {
+                        (
+                            declared.handler.to_string(),
+                            json!({ "permissions": declared.permissions }),
+                        )
+                    })
                     .collect(),
             ),
         );
@@ -331,9 +339,9 @@ fn document(type_name: &str, published: &[&str]) -> Value {
 /// than held a second time beside it, and sorted so one document always reads back as the same
 /// set.
 ///
-/// The answer is a SET, possibly empty: an extension whose schema declares no handler — which
-/// is every extension this registry derives a schema for ([`resource_type_schema`] documents
-/// what such a document carries and what it deliberately does not) — and one the registry
+/// The answer is a SET, possibly empty: an extension whose schema declares no handler — a type
+/// whose handler block the workspace does not record ([`resource_type_schema`] documents what
+/// such a document carries and what it deliberately does not) — and one the registry
 /// holds no schema for at all both require no handler permission, which is what the empty set
 /// says.
 pub fn schema_handler_permissions(schema: Option<&str>) -> Vec<String> {

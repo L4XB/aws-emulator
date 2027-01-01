@@ -39,6 +39,18 @@
 //! account — what the documents in force on a role it DOES hold let the work do is a different
 //! question, asked where the work falls due ([`super::native::RolePermissions`]).
 //!
+//! ## The role has to be one this service can assume
+//!
+//! A value of the published form names a role, and acting as it means ASSUMING it: the operation
+//! is carried out as that role, which a service may do only where the role's trust policy lets
+//! its principal take `sts:AssumeRole` ([`SERVICE_PRINCIPALS`]). So a role this account HOLDS
+//! whose readable trust policy withholds that grant is one this service is not authorized to act
+//! as: the request is refused with HTTP 403 `AccessDeniedException` ([`unassumable_role`]), the
+//! class a call an identity may not make is refused under — where a value that names no role at
+//! all is a fault in the REQUEST and keeps the `ValidationException` above. For the same reason
+//! the paragraph above gives, a role the account holds no record of, one whose trust policy it
+//! holds none of, and a document it cannot read as a policy are each no evidence.
+//!
 //! ## Where it is applied
 //!
 //! At the head of every operation of this service whose input declares the member —
@@ -138,6 +150,96 @@ pub fn failed_authorization(role_arn: Option<&str>) -> Option<String> {
 /// the ARN the REQUEST carried, echoed as it was sent.
 fn failed_authorization_message(role_arn: &str) -> String {
     format!("Failed to perform authorization on role [{role_arn}]")
+}
+
+/// The service principals a role this service is handed has to trust to be assumable.
+///
+/// `RoleArn` is "the ARN of the IAM role for Cloud Control API to use when performing this
+/// resource operation": the operation is carried out AS that role, which means assuming it, and
+/// a role is assumable by a service only where its trust policy lets that service's principal
+/// take `sts:AssumeRole` on it. The principals that do the assuming are this API's OWN and the
+/// CloudFormation ones its work goes through — a resource operation is the type's CloudFormation
+/// resource handlers being run — so a role trusting any of them is one this service can act as.
+const SERVICE_PRINCIPALS: [&str; 3] = [
+    "cloudcontrolapi.amazonaws.com",
+    "cloudformation.amazonaws.com",
+    "resources.cloudformation.amazonaws.com",
+];
+
+/// The IAM store this service resolves a `RoleArn` against: the IAM service's OWN state struct,
+/// reached through the SAME shared engine, so the records read here are the ones `CreateRole`
+/// wrote rather than a second copy of them.
+type IamState =
+    ::service_com_amazonaws_iam_awsidentitymanagementv20100508::ComAmazonawsIamAwsidentitymanagementv20100508State;
+
+/// Why this service may not act as the role the request named, read from the account's own IAM
+/// records, or `None` where those records show nothing of the kind.
+///
+/// Call it at the head of every operation that takes the member, with the handler's
+/// `&*self.engine` and no store locked, and answer it with `AccessDeniedException`: the role is
+/// well formed and this service is not authorized to assume it, which is that class rather than a
+/// fault in the request ([`failed_authorization`] is the other half of the same step).
+#[must_use]
+pub fn unassumable_role<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    role_arn: Option<&str>,
+) -> Option<String> {
+    let role_arn = role_arn?;
+    if !names_a_role(role_arn) {
+        // A value that names no role of the published form is the other step's to refuse, in
+        // its own class: there is no role for the account's records to say anything about.
+        return None;
+    }
+    let iam: ::engine::ServiceState<IamState> =
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::service_state(engine)?;
+    let held = iam.lock();
+    trust_refusal(role_arn, &held)
+}
+
+/// Why the role `role_arn` names cannot be assumed to carry a resource operation out, read from
+/// the account's own IAM records, or `None` where those records show nothing of the kind.
+///
+/// The rule is IAM's rather than this service's, so it is read through the ONE evaluator every
+/// service that resolves a caller-supplied role shares
+/// ([`::service_common::iam_trust_policy::admits_service_principal`]): the document has to name
+/// the principal and `sts:AssumeRole`, and an explicit `Deny` wins over any `Allow`.
+///
+/// The sentence is the one this service words for a role it may not assume
+/// ([`unassumable_role_message`]).
+///
+/// What it is silent about is what it has no evidence about: a role of the published form this
+/// account holds NO record of may belong to another account, a role whose trust policy this
+/// emulator holds none of states no trust either way, and a document it cannot read as a policy
+/// at all is no evidence. Only a role this account holds, whose readable trust policy withholds
+/// the grant from EVERY principal that would do the assuming, is one this service may not act as.
+fn trust_refusal(role_arn: &str, iam: &IamState) -> Option<String> {
+    let role = iam.roles.values().find(|role| role.arn == role_arn)?;
+    let document = role.assume_role_policy_document.as_deref()?;
+    let admitted = SERVICE_PRINCIPALS.iter().map(|principal| {
+        ::service_common::iam_trust_policy::admits_service_principal(document, principal)
+    });
+    let mut withheld = false;
+    for verdict in admitted {
+        match verdict {
+            // The trust is there for one of the principals that would assume the role, or the
+            // document says nothing this emulator can read: neither is evidence of a role this
+            // service may not act as.
+            Some(true) | None => return None,
+            Some(false) => withheld = true,
+        }
+    }
+    withheld.then(|| unassumable_role_message(role_arn))
+}
+
+/// How this service words a role it may not assume: its fixed text around the ARN the REQUEST
+/// carried, echoed as it was sent, stating both of the reasons one cannot be assumed — the role
+/// is not there to assume, or its trust policy withholds the grant.
+#[must_use]
+pub fn unassumable_role_message(role_arn: &str) -> String {
+    format!(
+        "Unable to assume role {role_arn}: the role is either invalid or does not grant \
+         CloudFormation permission to assume it"
+    )
 }
 
 #[cfg(test)]

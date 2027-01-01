@@ -28,7 +28,13 @@
 
 use serde_json::json;
 
+use service_common::cfn_provisioning::{declares_handler, handler};
+
 use super::emulator::{code, message, text, Emulator};
+use super::unsupported_actions::assert_unsupported;
+
+/// The action word `UpdateResource` performs, as a refusal of it names it.
+const UPDATE_ACTION: &str = "UPDATE";
 /// A type whose primary identifier is one property of its schema.
 const LOG_GROUP: &str = "AWS::Logs::LogGroup";
 
@@ -119,7 +125,10 @@ async fn a_json_identifier_naming_no_identifier_of_the_type_is_refused_with_the_
 
     for (case, type_name, reference, pointers) in &rows {
         // Every operation that takes an `Identifier` reads it the same way, so the refusal is
-        // the same whichever of them the reference was handed to.
+        // the same whichever of them the reference was handed to — among the operations the
+        // TYPE supports: an action whose handler the type's provider does not declare is
+        // refused on that handler block before any identifier is read, which is the answer
+        // such a row's update leg gets instead.
         let answers = [
             ("GetResource", emulator.get(type_name, reference).await),
             (
@@ -139,6 +148,11 @@ async fn a_json_identifier_naming_no_identifier_of_the_type_is_refused_with_the_
             ),
         ];
         for (operation, (status, body)) in answers {
+            if operation == "UpdateResource" && !declares_handler(type_name, handler::UPDATE) {
+                let case = format!("{case} on {operation}");
+                assert_unsupported(status, &body, type_name, UPDATE_ACTION, &case);
+                continue;
+            }
             assert_eq!(
                 status, 400,
                 "case {case:?} on {operation}: expected HTTP 400, got {status} with body \

@@ -116,10 +116,11 @@ const ROWS: &[Row] = &[
         handlers: &[],
     },
     Row {
-        case: "a type whose required list is one property of a nested service",
+        case: "a type whose required list is one property of a nested service, whose provider \
+               declares no update handler",
         type_name: "AWS::Logs::LogStream",
         required: &["LogGroupName"],
-        handlers: &[],
+        handlers: &["create", "delete", "list", "read"],
     },
 ];
 

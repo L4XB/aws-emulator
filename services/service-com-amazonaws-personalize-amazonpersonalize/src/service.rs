@@ -54,9 +54,17 @@
 //! all three and the shared renderer holds the rest, so the words cannot drift per crate.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service, Violation,
+    ViolationKind,
 };
 use std::sync::Arc;
+
+/// This front door's AUDIT leg, in `service/management_events.rs`: every call this service
+/// serves — served and refused alike — is a management event of Amazon Personalize, recorded
+/// in the account's event history where CloudTrail's `LookupEvents` reads it and published
+/// from that record onto the account's default event bus. It is wired in where the entry is
+/// built below, so every request that resolves a modelled operation is served through it.
+pub mod management_events;
 
 /// Whether the clause stating `violation` withholds the value half — `Value at '<member>'
 /// …` instead of `Value '<submitted>' at '<member>' …`.
@@ -103,7 +111,12 @@ const TARGET_SERVICE_KEY: &str = "amazonpersonalize";
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, behind the AUDIT wrapper: identity, protocol and every
+    /// framework-level error renderer are the generated ones untouched, and the routing table
+    /// is the audited one, whose keys are the same modelled operation names
+    /// ([`management_events`]) — so every layer that resolves an operation for a request
+    /// reaches the audited operation.
+    entry: management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -112,7 +125,13 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            // Every modelled operation is served through this service's own management-event
+            // recorder (see [`management_events`]), so each call it serves is recorded in the
+            // account's event history and published from that record onto the default bus.
+            entry: management_events::AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table(&engine),
+            ),
         }
     }
 }

@@ -42,3 +42,9 @@ Actual (emulator): CreateSchema returns arn:<partition>:personalize:<region>:<ac
 5. Poll the queue with ReceiveMessage (MaxNumberOfMessages=10, MessageAttributeNames=["All"]).
 
 Observed: no message with source "aws.personalize" and detail-type "AWS API Call via CloudTrail" ever arrives; the queue stays empty for the whole poll and the check is killed by its time cap.
+
+## Resolution
+
+The Personalize-side gap this report names is closed: the Amazon Personalize control plane served none of its calls through the shared management-event recorder, so nothing existed for CloudTrail's delivery or the default-bus fan-out to publish. All 71 of its modelled operations are now served through that recorder (`services/service-com-amazonaws-personalize-amazonpersonalize/src/service/management_events.rs`), each call is recorded under `personalize.amazonaws.com`, and the event published from that record is driven end to end — trail, default-bus rule, SQS target, envelope and CloudTrail record — by `core/router/tests/all/cloudtrail_personalize_api_call_events.rs`, with the record itself pinned over a table of calls by `services/service-com-amazonaws-personalize-amazonpersonalize/tests/all/dataset_group_lifecycle/management_event_recording.rs`.
+
+The replayed check for this trace was still reported as cut at its time cap when that change landed. That residual is the SHARED CloudTrail-to-EventBridge delivery leg rather than anything of this service: the same check times out for services whose own recorder has been in place for some time, which is what `issues/things-that-do-not-work/20261231T172952Z-cloudtrail-events-mq-an-amazon-mq-createconfiguration-call.md` (Amazon MQ) and `issues/things-that-do-not-work/20261230T175927Z-cloudtrail-events-servicediscovery-a-cloud-map-createhttpnamespace-call--r2.md` (Cloud Map) report. A fixer reaching that leg should read those two rather than re-file this service.

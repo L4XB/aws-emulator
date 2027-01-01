@@ -1656,6 +1656,13 @@ mod tag_writes;
 #[path = "dataset_group_lifecycle/metric_attributions.rs"]
 mod metric_attributions;
 
+/// What this service RECORDS of the calls it serves: the management events CloudTrail reports
+/// for them, and whose record the account's CloudTrail republishes onto the default event bus.
+/// A child module of this suite for the reason [`tag_writes`] is one, and a child of THIS suite
+/// because its rows are the schema, dataset-group and tag calls this file's helpers build.
+#[path = "dataset_group_lifecycle/management_event_recording.rs"]
+mod management_event_recording;
+
 /// The longest `tagKey` the model admits: `TagKey` is `len 1..128`
 /// (`smithy_query(query="shape", shape="Tag")`).
 const LONGEST_TAG_KEY: usize = 128;
@@ -2066,7 +2073,7 @@ const RECIPE: &str = "arn:aws:personalize:::recipe/aws-user-personalization";
 
 /// A filter expression the language reads, so a refusal below belongs to the dataset
 /// group's state and never to the expression.
-const EXPRESSION: &str = "EXCLUDE ItemID WHERE Items.GENRE IN (\"Comedy\")";
+pub(crate) const EXPRESSION: &str = "EXCLUDE ItemID WHERE Items.GENRE IN (\"Comedy\")";
 
 /// What a create whose dataset group holds no records answers.
 ///

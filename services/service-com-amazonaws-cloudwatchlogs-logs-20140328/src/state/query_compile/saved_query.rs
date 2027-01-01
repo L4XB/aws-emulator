@@ -32,10 +32,11 @@ use std::collections::BTreeMap;
 /// Why a query string invoking a saved query cannot be expanded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SnippetFault {
-    /// The invocation names no saved query of this account.
+    /// The invocations name saved queries this account carries none of.
     Unsaved {
-        /// The name it invoked.
-        name: String,
+        /// Every such name the query string invoked, in the order they stand in it and each
+        /// named once — a query may invoke more than one, and the refusal states them all.
+        names: Vec<String>,
     },
     /// A parameter of the saved query was left unset and carries no default, so there is no
     /// value to put in its placeholder's place.
@@ -55,17 +56,22 @@ pub enum SnippetFault {
 
 impl SnippetFault {
     /// The sentence this fault is refused with: what the request named and what is wrong with
-    /// it, which is the whole value of the refusal — a caller has to be able to tell WHICH name
-    /// or parameter the service could not resolve.
+    /// it, which is the whole value of the refusal — a caller has to be able to tell WHICH
+    /// definition the service could not resolve or could not fill.
+    ///
+    /// A name nothing is saved under is stated as the LIST of such names the query invoked,
+    /// which is what a caller reads to learn every definition it has to save or rename; an
+    /// invocation that leaves a declared parameter without a value and without a default names
+    /// the DEFINITION whose arguments are incomplete, the arguments themselves being the ones the
+    /// caller writes between the invocation's brackets.
     pub fn message(&self) -> String {
         match self {
-            Self::Unsaved { name } => {
-                format!("Query definition '{name}' does not exist")
+            Self::Unsaved { names } => {
+                format!("{UNDEFINED_DEFINITIONS_PREFIX}{}", names.join(", "))
             }
-            Self::UnsetParameter { parameter, .. } => format!(
-                "No value was provided for the query parameter '{parameter}' and it has no \
-                 default value"
-            ),
+            Self::UnsetParameter { name, .. } => {
+                format!("{MISSING_ARGUMENTS_PREFIX}{name}")
+            }
             Self::TooLarge { name } => format!(
                 "The query definition '{name}' expands to more than {MAX_EXPANDED_CHARS} \
                  characters"
@@ -73,6 +79,18 @@ impl SnippetFault {
         }
     }
 }
+
+/// The text a refusal for invoked names nothing is saved under opens with, the names following
+/// it separated by `, `: fixed text, stated once for however many names could not be resolved,
+/// which is why it writes the plural as an option.
+const UNDEFINED_DEFINITIONS_PREFIX: &str = "Undefined query definition(s): ";
+
+/// The text a refusal for an invocation that supplies no value for a parameter carrying no
+/// default opens with, the invoked definition's name following it: fixed text, the count of
+/// arguments left out written as an option the same way, since the sentence states the
+/// definition and not which of its parameters went unfilled.
+const MISSING_ARGUMENTS_PREFIX: &str =
+    "Missing required argument(s) in parameterized query definition: ";
 
 /// THE EMULATOR'S OWN CEILING on how many saved queries ONE query string may invoke: each
 /// invocation substitutes a saved query string of up to the length the model admits, so their
@@ -92,6 +110,10 @@ const MAX_EXPANDED_CHARS: usize = 100_000;
 ///
 /// A query string that invokes none is itself: the expansion changes only the text an invocation
 /// occupies, so every other query compiles exactly as it was written.
+///
+/// An invoked name nothing is saved under does not stop the pass: the refusal states EVERY such
+/// name the query wrote ([`SnippetFault::Unsaved`]), so the pass reads the rest of the
+/// invocations to collect them, and substitutes nothing further once the query is refused.
 pub fn expanded(
     query: &str,
     definitions: &BTreeMap<String, crate::state::QueryDefinitionRecord>,
@@ -99,6 +121,7 @@ pub fn expanded(
     let mut expanded = String::new();
     let mut rest = query;
     let mut invocations = 0usize;
+    let mut undefined: Vec<String> = Vec::new();
     while let Some(at) = rest.find(INVOCATION_SIGIL) {
         let (before, invoked) = rest.split_at(at);
         let Some(invocation) = read_invocation(invoked) else {
@@ -113,12 +136,21 @@ pub fn expanded(
             break;
         }
         invocations += 1;
+        rest = &invoked[invocation.length..];
         let saved = definitions
             .values()
-            .find(|definition| definition.name == invocation.name)
-            .ok_or_else(|| SnippetFault::Unsaved {
-                name: invocation.name.clone(),
-            })?;
+            .find(|definition| definition.name == invocation.name);
+        let Some(saved) = saved else {
+            if !undefined.contains(&invocation.name) {
+                undefined.push(invocation.name.clone());
+            }
+            continue;
+        };
+        if !undefined.is_empty() {
+            // The query is already refused for the names nothing is saved under; what is left of
+            // the pass only collects the rest of them.
+            continue;
+        }
         expanded.push_str(before);
         expanded.push_str(&substituted(saved, &invocation)?);
         if expanded.len() > MAX_EXPANDED_CHARS {
@@ -126,7 +158,9 @@ pub fn expanded(
                 name: invocation.name.clone(),
             });
         }
-        rest = &invoked[invocation.length..];
+    }
+    if !undefined.is_empty() {
+        return Err(SnippetFault::Unsaved { names: undefined });
     }
     expanded.push_str(rest);
     Ok(expanded)
@@ -426,7 +460,7 @@ mod tests {
         assert_eq!(
             unsaved,
             Err(SnippetFault::Unsaved {
-                name: "other".to_string()
+                names: vec!["other".to_string()]
             }),
             "case \"a name no saved query carries\": got {unsaved:?}"
         );
@@ -439,6 +473,67 @@ mod tests {
             }),
             "case \"a parameter with no value and no default\": got {unset:?}"
         );
+    }
+
+    /// RULE: a name nothing is saved under is refused stating EVERY such name the query invoked,
+    /// each once and in the order they stand, and an invocation leaving a declared parameter
+    /// without a value and without a default is refused stating the DEFINITION it invoked.
+    #[test]
+    fn a_refusal_states_every_unresolved_name_and_the_definition_it_could_not_fill() {
+        let mut definitions = saved("errors", "fields @message | filter l = '{{level}}'", &[("level", None)]);
+        // The helper keys the record it builds by one id, so a second definition is inserted
+        // under an id of its own.
+        let second = saved(
+            "traffic/by-zone",
+            "stats count(*) as n by {{zone}}",
+            &[("zone", None), ("window", Some("5m"))],
+        )
+        .remove("id")
+        .expect("the record the helper built");
+        definitions.insert("second".to_string(), second);
+
+        // (case, the query string, the sentence the refusal states)
+        let cases: [(&str, &str, &str); 6] = [
+            (
+                "one name nothing is saved under",
+                "$absent()",
+                "Undefined query definition(s): absent",
+            ),
+            (
+                "two such names, in the order they stand",
+                "$absent() | $missing()",
+                "Undefined query definition(s): absent, missing",
+            ),
+            (
+                "one such name invoked twice, named once",
+                "$absent() | $absent(a=1)",
+                "Undefined query definition(s): absent",
+            ),
+            (
+                "a name nothing is saved under beside one that is",
+                "$errors(level=ERROR) | $absent()",
+                "Undefined query definition(s): absent",
+            ),
+            (
+                "a declared parameter with no value and no default",
+                "$errors()",
+                "Missing required argument(s) in parameterized query definition: errors",
+            ),
+            (
+                "the same, for a definition whose other parameter has a default",
+                "$traffic/by-zone(window=1m)",
+                "Missing required argument(s) in parameterized query definition: traffic/by-zone",
+            ),
+        ];
+        for (case, query, want) in cases {
+            let refused = expanded(query, &definitions).expect_err("a refusal");
+            assert_eq!(
+                refused.message(),
+                want,
+                "case {case:?}: expected {want:?}, got {:?}",
+                refused.message()
+            );
+        }
     }
 
     /// RULE: a query string that invokes no saved query is itself, whatever else it carries.

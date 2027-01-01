@@ -144,12 +144,13 @@ async fn an_invocation_is_refused_for_an_unsaved_name_and_for_an_unset_parameter
     let logs = Logs::new();
     let window = saved_query(&logs).await;
 
-    // (case, the query string, what the refusal's message has to name)
+    // (case, the query string, what the refusal's message has to name — the DEFINITION whose
+    // arguments the invocation left incomplete, and the names nothing is saved under)
     let cases: [(&str, String, String); 3] = [
         (
             "a parameter with no value and no default",
             format!("${SAVED}()"),
-            "logLevel".to_string(),
+            SAVED.to_string(),
         ),
         (
             "a name no saved query carries",

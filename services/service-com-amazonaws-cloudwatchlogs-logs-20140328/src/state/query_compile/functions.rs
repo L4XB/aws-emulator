@@ -1336,9 +1336,11 @@ pub(super) fn aggregate_call_failure(
 /// computed over, which groups the records by that field; a `by` clause groups them again, so a
 /// command writing both asks for one grouping and another, which is not an aggregation the
 /// language compiles. Such a query PARSES — the aggregate is the call it is written as and the
-/// clause is the clause it is written as — so the diagnostic names the FUNCTION the query may not
-/// write there and the span that call occupies, the way this service's diagnostics about a
-/// function name state one ([`UNKNOWN_FUNCTION_PREFIX`]).
+/// clause is the clause it is written as — so the diagnostic states the rule the command broke
+/// AND the pipeline that answers the same question instead ([`GROUPED_RANKING_PREFIX`]), then
+/// names the FUNCTION the query may not write there and the span the offending ITEM occupies —
+/// the call and the clause naming the column it is reported under ([`item_end`]) — the way this
+/// service's diagnostics about a function name state one ([`UNKNOWN_FUNCTION_PREFIX`]).
 ///
 /// `arguments_offset` is where the command's arguments start in the query, so the span is the
 /// offending call's own place in it.
@@ -1355,8 +1357,10 @@ pub(super) fn grouped_ranking_failure(
     if !groups_its_records(&characters) {
         return None;
     }
-    let (start_char_offset, end_char_offset) =
-        (arguments_offset + ranking.at, arguments_offset + ranking.end);
+    let (start_char_offset, end_char_offset) = (
+        arguments_offset + ranking.at,
+        arguments_offset + item_end(&characters, ranking.end),
+    );
     let rule = format!("{GROUPED_RANKING_PREFIX}{}", ranking.name);
     Some(QueryCompileFailure {
         refusal: Some(format!(
@@ -1370,9 +1374,66 @@ pub(super) fn grouped_ranking_failure(
 }
 
 /// The text such a refusal opens with, the offending function's name following it: WHICH rule the
-/// call broke, stated once for the class. Fixed text — the only variable parts are the name the
-/// call used and the span that call occupies.
-const GROUPED_RANKING_PREFIX: &str = "Unsupported function with a by clause: ";
+/// call broke, and the pipeline a caller writes instead to get the same answer — the ranking
+/// spelled out as a count grouped by both fields, ordered and cut to the count the ranking named.
+/// Fixed text, the placeholders of that remediation pipeline included, since it is a FORM and not
+/// a rewriting of the submitted query; the only variable parts of the whole sentence are the name
+/// the call used and the span the item it opens occupies.
+const GROUPED_RANKING_PREFIX: &str =
+    "topk does not support group-by. Use: stats count(*) as cnt by <field>, <group_field> | sort \
+     cnt desc | head <k>: ";
+
+/// One PAST the last character of the `stats` ITEM whose call ends at `call_end`: the call
+/// together with the `as <alias>` clause that NAMES the column the item is reported under, where
+/// the command wrote one.
+///
+/// An item of a `stats` command is the computation and the name the command reports it under, so
+/// the clause a diagnostic points at is both: a span over the call alone would leave the alias
+/// that names it outside the offending text. An item written without an alias is the call alone,
+/// there being nothing else of it to point at; an alias written between backticks — how this
+/// language writes a name carrying characters a bare word cannot — is that whole delimited name.
+fn item_end(characters: &[char], call_end: usize) -> usize {
+    let past_blanks = |from: usize| {
+        let mut at = from;
+        while at < characters.len() && characters[at].is_whitespace() {
+            at += 1;
+        }
+        at
+    };
+    let past_word = |from: usize| {
+        let mut at = from;
+        while at < characters.len() && is_word_character(characters[at]) {
+            at += 1;
+        }
+        at
+    };
+    let keyword_at = past_blanks(call_end);
+    let keyword_ends = past_word(keyword_at);
+    let keyword: String = characters[keyword_at..keyword_ends].iter().collect();
+    if !keyword.eq_ignore_ascii_case(super::AS) {
+        return call_end;
+    }
+    let alias_at = past_blanks(keyword_ends);
+    if characters.get(alias_at) == Some(&DELIMITED_NAME_QUOTE) {
+        return characters
+            .iter()
+            .enumerate()
+            .skip(alias_at + 1)
+            .find(|(_, character)| **character == DELIMITED_NAME_QUOTE)
+            .map_or(characters.len(), |(at, _)| at + 1);
+    }
+    let alias_ends = past_word(alias_at);
+    if alias_ends == alias_at {
+        // An `as` with no name after it names nothing, so the item is the call alone.
+        call_end
+    } else {
+        alias_ends
+    }
+}
+
+/// The character this query language writes a name carrying characters a bare word cannot
+/// between.
+const DELIMITED_NAME_QUOTE: char = '`';
 
 /// Whether a `stats` command's arguments carry the clause that GROUPS its records: the keyword
 /// that opens it ([`GROUPING_CLAUSE_KEYWORD`]), written as a word of its own outside every call's

@@ -198,7 +198,8 @@ fn invalid_parameter(message: String) -> StartQueryError {
 /// Neither fault is a fault in the SYNTAX the request wrote — the invocation is the invocation it
 /// is written as — but in what it NAMED, which is why it is the incorrectly specified parameter
 /// this operation models `InvalidParameterException` for rather than a malformed query. The
-/// sentence states which name or which parameter could not be resolved
+/// sentence states every name no saved query carries, or the definition whose arguments the
+/// invocation left incomplete
 /// ([`crate::state::query_compile::saved_query::SnippetFault::message`]), inside the SDK envelope
 /// every refusal of this service relays its sentence in, and it carries no `QueryCompileError`:
 /// nothing of the submitted text failed to compile, so there is no position in it to point at.

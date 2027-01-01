@@ -42,6 +42,12 @@ mod status_gate_one_construction;
 #[path = "application_refusal_one_construction/status_gate_membership_test.rs"]
 mod status_gate_membership_test;
 
+// The whole class of status refusals — every call site of the one construction that words
+// them, the two association operations and the two tagging ones included — is the suite
+// beside those two, pointed at the same way.
+#[path = "application_refusal_one_construction/status_refusal_census.rs"]
+mod status_refusal_census;
+
 use crate::benefit_application_lifecycle::{error_code, text, Harness, ACCOUNT, CATALOG, REGION};
 use crate::service_error_rules::message_of;
 

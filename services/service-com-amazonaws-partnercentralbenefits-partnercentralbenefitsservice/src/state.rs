@@ -3641,10 +3641,17 @@ fn taggable_resource_not_found() -> crate::ops::types::ResourceNotFoundException
 /// application, the status it is in, and the thing that status does not allow — e.g.
 /// ``benefit application benappl-… is IN_REVIEW, so it cannot be updated``.
 ///
-/// One construction for every status refusal this service makes (`submitted`, `recalled`,
-/// `updated`, `amended`, `canceled`), so a client reading a `ConflictException` learns
-/// the current status from any of them in the same words. `action` is the past participle
-/// of the refused change.
+/// One construction for every status refusal this service makes, so a client reading a
+/// `ConflictException` learns the current status from any of them in the same words. The
+/// refusals it words are exactly the ones this crate's two status gates build — the state
+/// gate [`terminal_change_refusal`], which every operation that changes a stored
+/// application reaches whichever part of that record the change names, and the status-set
+/// gate [`status_change_refusal`], which every operation admitting its change only from
+/// its own statuses reaches — and no handler words such a refusal itself, so those two
+/// gates ARE the census: an operation added to either of them is worded by this sentence
+/// without the class changing. `action` is the past participle of the refused change, and
+/// it is the call site's — each operation names the change IT refused, so the sentence
+/// tells a client which change the status did not allow.
 pub fn status_conflict_message(id: &str, status: &str, action: &str) -> String {
     format!("benefit application {id} is {status}, so it cannot be {action}")
 }

@@ -804,3 +804,78 @@ async fn a_non_string_attribute_value_is_refused_in_the_service_s_one_noun_for_t
         "case {case:?}: expected the refusals to leave the group resolvable, got {resolved}"
     );
 }
+
+/// The modelled `ExternalIdIssuer` / `ExternalIdIdentifier` length maximum: 1..256
+/// (`smithy_query(query="shape",shape="ExternalId")`).
+const EXTERNAL_ID_MAX_LEN: usize = 256;
+
+/// An external identifier longer than the maximum its member declares is still the
+/// identifier it IS: the group a provider stored it on resolves by it, and a pair no group
+/// carries is the modelled miss.
+///
+/// Rows span the identifier's size around that maximum — at it, one character past it, and
+/// far past it — over both members of the pair at once, because the bound the model declares
+/// is the same on each. The decoy gives the rule its teeth: a pair differing from the stored
+/// one in its last character alone is NOT a match, so resolving past the bound is a lookup of
+/// the whole value and not a prefix or a length test.
+#[tokio::test]
+async fn an_external_id_past_the_modelled_maximum_resolves_the_group_carrying_it() {
+    for (row, length) in [
+        ("at the modelled maximum", EXTERNAL_ID_MAX_LEN),
+        ("one character past it", EXTERNAL_ID_MAX_LEN + 1),
+        ("far past it", EXTERNAL_ID_MAX_LEN * 4),
+    ] {
+        let case = format!("an external id {row}");
+        let case = case.as_str();
+        let (router, engine) = emulator_with_engine();
+        let issuer = format!("{}/idp", "i".repeat(length - 4));
+        let id = format!("{}a", "x".repeat(length - 1));
+        let (group_id, group_arn) = create_group(&router, STORE, case, case).await;
+        provision_external_id(&engine, STORE, &group_id, (&issuer, &id), 100);
+
+        let resolved = get_group_id(&router, STORE, by_external_id(&issuer, &id), case).await;
+        assert_eq!(
+            (
+                string(&resolved, "GroupId", case),
+                string(&resolved, "GroupArn", case),
+            ),
+            (group_id.clone(), group_arn),
+            "case {case:?}: expected the group carrying the pair, got {resolved}"
+        );
+
+        // Round trip: the group the resolution named reads back carrying the pair.
+        let described = ok(
+            &router,
+            "DescribeGroup",
+            json!({ "IdentityStoreId": STORE, "GroupId": group_id }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            described["ExternalIds"],
+            json!([{ "Issuer": issuer, "Id": id }]),
+            "case {case:?}: expected the group to carry the pair it resolved by, got {described}"
+        );
+
+        // A pair of the same length that no group carries is the modelled miss, reported as
+        // the resource class it found none of.
+        let other = format!("{}b", "x".repeat(length - 1));
+        let refusal = get_group_id_refused(
+            &router,
+            STORE,
+            by_external_id(&issuer, &other),
+            NOT_FOUND,
+            "ResourceNotFoundException",
+            case,
+        )
+        .await;
+        assert_eq!(
+            (
+                refusal["ResourceType"].as_str(),
+                error_message(&refusal).as_str(),
+            ),
+            (Some("GROUP"), "GROUP not found."),
+            "case {case:?}: expected the group class's miss, got {refusal}"
+        );
+    }
+}

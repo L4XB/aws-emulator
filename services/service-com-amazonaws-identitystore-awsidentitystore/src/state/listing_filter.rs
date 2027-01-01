@@ -19,6 +19,38 @@
 use super::{identity_names_match, validation};
 use crate::ops::types::{Filter, ValidationException};
 
+/// The fixed text of the refusal a filter naming another attribute earns, around the
+/// attribute the listing DOES filter on.
+///
+/// The whole sentence is fixed: the only thing it carries of the API is that one attribute
+/// path, which is a property of the listing and not of the request.
+const ONLY_SUPPORTED_FILTER_MESSAGE: (&str, &str) = (
+    "Only filter with value '",
+    "' is allowed for this operation",
+);
+
+/// The whole `Message` of that refusal, for the listing that filters on
+/// `supported_attribute_path`.
+fn only_supported_filter_message(supported_attribute_path: &str) -> String {
+    let (only, allowed) = ONLY_SUPPORTED_FILTER_MESSAGE;
+    format!("{only}{supported_attribute_path}{allowed}")
+}
+
+/// The longest value a filter can SELECT a record by, in characters.
+///
+/// The one attribute either listing searches is a record's identity name, which is bounded
+/// by the `@length` its own shape declares — at most 1024 characters, the wider of the two
+/// (`smithy_query(query="shape",shape="GroupDisplayName,UserName")`) — and case folding one
+/// character yields at most three, so a value of more characters than that product cannot be
+/// the fold of any name a record holds, whatever the records are. A filter carrying one
+/// selects nothing.
+///
+/// The value's length is the CALLER's, so that is decided once from the value itself
+/// ([`ListingFilter::resolve`]) and never per record: the work a filtered scan does is then
+/// sized by the records the store holds and by their own bounded attributes, not by the
+/// request.
+const LONGEST_SELECTING_VALUE: usize = 3 * 1024;
+
 /// The filter a listing request carries, once the rule has accepted it.
 ///
 /// Built by [`ListingFilter::resolve`] from the request ALONE — before any state is
@@ -29,10 +61,13 @@ use crate::ops::types::{Filter, ValidationException};
 pub struct ListingFilter<'a> {
     /// The one filter the request carried, or `None` when it carried none.
     filter: Option<&'a Filter>,
+    /// Whether that filter's value is longer than any record's attribute can be
+    /// ([`LONGEST_SELECTING_VALUE`]), and so selects no record at all.
+    selects_nothing: bool,
 }
 
 impl<'a> ListingFilter<'a> {
-    /// The filter `filters` carries for the listing `operation`, which searches
+    /// The filter `filters` carries for a listing that searches
     /// `supported_attribute_path` and nothing else.
     ///
     /// Only the FIRST element is read: the modelled `Filters` list is `length 0..1`, so a
@@ -41,9 +76,16 @@ impl<'a> ListingFilter<'a> {
     /// compared case-insensitively because SCIM attribute names are case-insensitive (RFC
     /// 7643 §2.1, "Attribute names are case insensitive"), as `GetGroupId` already reads
     /// its `UniqueAttribute` path, so `username` names the same attribute as `UserName`.
+    ///
+    /// The refusal states the ONE attribute the listing filters on and NOTHING of the
+    /// request — neither the path that was sent nor the operation it was sent to: the
+    /// requirement a filter failed is which attribute it may name, so that attribute is
+    /// what the sentence names ([`ONLY_SUPPORTED_FILTER_MESSAGE`]).
+    ///
+    /// Whether the value can select a record at all is read here too, ONCE, from the value's
+    /// own length ([`LONGEST_SELECTING_VALUE`]).
     pub fn resolve(
         filters: Option<&'a [Filter]>,
-        operation: &str,
         supported_attribute_path: &str,
     ) -> Result<Self, ValidationException> {
         let filter = filters.unwrap_or_default().first();
@@ -52,14 +94,18 @@ impl<'a> ListingFilter<'a> {
                 .attribute_path
                 .eq_ignore_ascii_case(supported_attribute_path)
             {
-                return Err(validation(format!(
-                    "AttributePath {:?} is not an attribute {operation} can filter on; \
-                     the supported attribute path is {supported_attribute_path}",
-                    filter.attribute_path
+                return Err(validation(only_supported_filter_message(
+                    supported_attribute_path,
                 )));
             }
         }
-        Ok(Self { filter })
+        let selects_nothing = filter.is_some_and(|filter| {
+            filter.attribute_value.chars().count() > LONGEST_SELECTING_VALUE
+        });
+        Ok(Self {
+            filter,
+            selects_nothing,
+        })
     }
 
     /// Whether a record whose attributes `attribute_of` reads is selected by this filter.
@@ -77,6 +123,11 @@ impl<'a> ListingFilter<'a> {
     /// longer, so it is a parameter of this method rather than bound to the path it was
     /// handed.
     pub fn matches<'r>(&self, attribute_of: impl FnOnce(&str) -> Option<&'r str>) -> bool {
+        if self.selects_nothing {
+            // Answered without reading the record and without folding the value: a value no
+            // record's attribute can hold selects none of them ([`LONGEST_SELECTING_VALUE`]).
+            return false;
+        }
         self.filter.is_none_or(|filter| {
             attribute_of(&filter.attribute_path)
                 .is_some_and(|value| identity_names_match(value, &filter.attribute_value))

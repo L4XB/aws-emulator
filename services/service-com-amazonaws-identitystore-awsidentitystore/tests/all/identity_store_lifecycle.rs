@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Map, Value};
 
 use crate::harness::{
-    call, emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE,
+    call, emulator, error_message, ok, refused, string, CONFLICT, MISSING_STORE, NOT_FOUND, STORE,
 };
 /// The crate under test, aliased so a capacity bound can be named rather than restated.
 use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
@@ -428,7 +428,7 @@ async fn a_user_name_is_a_uniqueness_claim_and_a_store_that_does_not_exist_holds
             &router,
             "CreateUser",
             json!({ "IdentityStoreId": STORE, "UserName": user_name }),
-            409,
+            CONFLICT,
             "ConflictException",
             case,
         )
@@ -542,7 +542,7 @@ async fn a_created_group_is_reported_exactly_as_it_was_stored() {
             &router,
             "CreateGroup",
             json!({ "IdentityStoreId": STORE, "DisplayName": display_name }),
-            409,
+            CONFLICT,
             "ConflictException",
             case,
         )
@@ -883,7 +883,7 @@ async fn a_membership_needs_both_of_its_ends_and_cannot_be_created_twice() {
             "GroupId": group.clone(),
             "MemberId": { "UserId": user.clone() },
         }),
-        409,
+        CONFLICT,
         "ConflictException",
         case,
     )
@@ -2341,10 +2341,6 @@ async fn only_the_cursor_spelling_this_service_mints_resumes_a_listing() {
         );
     }
 }
-
-/// The status the modelled `ConflictException` carries
-/// (`smithy_query(query="shape",shape="ConflictException")`: `@httpError(409)`).
-const CONFLICT: u16 = 409;
 
 /// A second identity of a row, named so no row's name can collide with it: it is the
 /// identity that tries to TAKE a name another one holds.

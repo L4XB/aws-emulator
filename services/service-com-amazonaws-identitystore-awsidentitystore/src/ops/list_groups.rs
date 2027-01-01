@@ -168,13 +168,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // how one naming an attribute path the listing does not search is refused and
         // which records one selects are the SAME rule for both listings of this service,
         // so the rule is the shared one ([`crate::state::ListingFilter`]); what is this
-        // operation's own is the attribute path it searches — `DisplayName` — and the
-        // operation the refusal names. Resolved from the request ALONE, before any state
+        // operation's own is the attribute path it searches — `DisplayName`, which is also
+        // the attribute the refusal names. Resolved from the request ALONE, before any state
         // is touched, so the refusal the filter earns is the answer whether or not the
         // identifier beside it names a store this emulator holds.
         let filter = crate::state::ListingFilter::resolve(
             input.filters.as_deref(),
-            Self::NAME,
             crate::state::GROUP_FILTER_ATTRIBUTE_PATH,
         )
         .map_err(ListGroupsErrorModeled::ValidationException)?;

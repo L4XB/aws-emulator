@@ -38,8 +38,8 @@ use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, emulator, error_message, ok, refused, string, Precondition, MISSING_STORE, NOT_FOUND,
-    PRECONDITION_ROWS, STORE,
+    call, emulator, error_message, ok, refused, string, Precondition, CONFLICT, MISSING_STORE,
+    NOT_FOUND, PRECONDITION_ROWS, STORE,
 };
 
 /// The emulator's account id, as it appears in an identity store's ARN — the other
@@ -716,7 +716,7 @@ async fn the_revision_is_a_precondition_and_moves_on_with_every_update() {
                 "Revision": stale,
                 "Operations": [{ "AttributePath": "displayName", "AttributeValue": "Second" }],
             }),
-            409,
+            CONFLICT,
             "ConflictException",
             stale,
         )
@@ -983,7 +983,7 @@ async fn a_user_name_an_update_takes_stays_unique() {
             "UserId": second,
             "Operations": [{ "AttributePath": "userName", "AttributeValue": held }],
         }),
-        409,
+        CONFLICT,
         "ConflictException",
         case,
     )
@@ -1614,8 +1614,8 @@ async fn an_update_applies_only_when_the_revision_value_names_the_current_revisi
                 &router,
                 "UpdateUser",
                 request,
-                409,
-                "ConflictException",
+                CONFLICT,
+                precondition.refusal(),
                 case,
             )
             .await;
@@ -1692,8 +1692,8 @@ async fn the_update_and_the_delete_read_one_revision_value_the_same_way() {
                 &router,
                 "UpdateUser",
                 update_request,
-                409,
-                "ConflictException",
+                CONFLICT,
+                precondition.refusal(),
                 case,
             )
             .await;
@@ -1701,8 +1701,8 @@ async fn the_update_and_the_delete_read_one_revision_value_the_same_way() {
                 &router,
                 "DeleteUser",
                 delete_request,
-                409,
-                "ConflictException",
+                CONFLICT,
+                precondition.refusal(),
                 case,
             )
             .await;
@@ -1926,7 +1926,8 @@ async fn a_released_user_name_claim_is_only_ever_this_users_own() {
             let request = json!({ "IdentityStoreId": STORE, "UserName": held });
             if expected.is_some() {
                 let refusal =
-                    refused(&router, "CreateUser", request, 409, "ConflictException", &case).await;
+                    refused(&router, "CreateUser", request, CONFLICT, "ConflictException", &case)
+                        .await;
                 assert_eq!(
                     refusal.get("Reason").and_then(Value::as_str),
                     Some("UNIQUENESS_CONSTRAINT_VIOLATION"),
@@ -2187,14 +2188,16 @@ async fn an_operation_this_service_cannot_apply_is_refused_before_any_identifier
             identity_store_id: STORE,
             user_id: &user,
             precondition: Some(Precondition::Stale),
-            own_refusal: Some((409, "ConflictException")),
+            own_refusal: Some((CONFLICT, "ConflictException")),
         },
         IdentifierContext {
             case: "the longest revision the model admits",
             identity_store_id: STORE,
             user_id: &user,
             precondition: Some(Precondition::LongestAllowed),
-            own_refusal: Some((409, "ConflictException")),
+            // That value names no revision this store could have issued, so it is a
+            // malformed request rather than a stale read.
+            own_refusal: Some((CONFLICT, "ValidationException")),
         },
         IdentifierContext {
             case: "a missing store, a missing user and a stale revision at once",

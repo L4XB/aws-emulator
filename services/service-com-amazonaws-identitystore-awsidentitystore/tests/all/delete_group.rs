@@ -19,7 +19,8 @@
 //!   nothing created — still answers an empty 200 and removes nothing else;
 //! * `Revision`, when sent, is the caller's expected current revision: the delete
 //!   happens only on a match, and a mismatch is refused with `ConflictException`
-//!   (HTTP 409) leaving the group exactly as it was;
+//!   leaving the group exactly as it was, while a value that is no revision at all is
+//!   refused as a malformed request;
 //! * the rule is the SAME for every `@idempotent` delete this crate serves — a delete
 //!   of a resource id its store does not hold is that empty 200 whichever resource
 //!   kind it names, and the modelled `ResourceNotFoundException` is reserved for an
@@ -34,7 +35,9 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{call, emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    call, emulator, ok, refused, string, CONFLICT, MISSING_STORE, NOT_FOUND, STORE,
+};
 use crate::identity_store_lifecycle::{
     assert_resource_arn, create_group, create_user, user_name, walk_memberships, MAX_RESULTS_MIN,
 };
@@ -429,9 +432,10 @@ async fn deleting_a_group_in_a_store_this_emulator_does_not_serve_is_refused() {
 async fn a_revision_is_an_expected_current_revision() {
     // Rows differ along the `Revision` sent: the group's current one (and the same
     // value written with a leading zero — the member is a decimal string, so it
-    // denotes a number), values on either side of it, the longest the modelled length
-    // admits, and one character past that bound (refused by the modelled constraint,
-    // not by state).
+    // denotes a number), values on either side of it, the longest run of digits the
+    // modelled length admits (which denotes no revision at all, so it is refused as a
+    // malformed request), and one character past that bound (refused by the modelled
+    // constraint, not by state).
     let rows: [(&str, String, u16, &str); 7] = [
         (
             "the group's current revision",
@@ -445,24 +449,29 @@ async fn a_revision_is_an_expected_current_revision() {
             200,
             "",
         ),
-        ("one revision ahead", "2".to_string(), 409, "ConflictException"),
+        (
+            "one revision ahead",
+            "2".to_string(),
+            CONFLICT,
+            "ConflictException",
+        ),
         (
             "a revision before any create",
             "0".to_string(),
-            409,
+            CONFLICT,
             "ConflictException",
         ),
         (
             "a far later revision",
             "99".to_string(),
-            409,
+            CONFLICT,
             "ConflictException",
         ),
         (
-            "the longest revision the model admits",
+            "the longest revision the model admits, which is no revision",
             "9".repeat(REVISION_MAX_LEN),
-            409,
-            "ConflictException",
+            400,
+            "ValidationException",
         ),
         (
             "one character past the modelled length",

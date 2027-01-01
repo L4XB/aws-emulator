@@ -27,7 +27,7 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    call, emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE,
+    call, emulator, error_message, ok, refused, string, CONFLICT, MISSING_STORE, NOT_FOUND, STORE,
 };
 use crate::identity_store_lifecycle::{create_group, create_user, user_name};
 
@@ -282,14 +282,14 @@ async fn every_modelled_exception_carries_a_request_id_minted_per_call() {
             "a display name another group already holds",
             "CreateGroup",
             json!({ "IdentityStoreId": STORE, "DisplayName": taken }),
-            409,
+            CONFLICT,
             "ConflictException",
         ),
         (
             "a user name another user already holds",
             "CreateUser",
             json!({ "IdentityStoreId": STORE, "UserName": name.clone() }),
-            409,
+            CONFLICT,
             "ConflictException",
         ),
         (
@@ -303,7 +303,7 @@ async fn every_modelled_exception_carries_a_request_id_minted_per_call() {
                     { "AttributePath": "description", "AttributeValue": "never applied" },
                 ],
             }),
-            409,
+            CONFLICT,
             "ConflictException",
         ),
         (
@@ -358,23 +358,25 @@ async fn every_modelled_exception_carries_a_request_id_minted_per_call() {
     }
 }
 
-/// The rule's BOUND: only the not-found class is answered at the client-fault status; every
-/// other class is answered at the status its own error shape models
+/// The rule's BOUND: the classes this service restates the status of are its CLIENT faults
+/// — the not-found and the conflict — and every other class is answered at the status its
+/// own error shape models
 /// (`smithy_query(query="shape",shape="ConflictException,ServiceQuotaExceededException,
-/// InternalServerException")`), and a request the boundary validator refuses stays the
+/// InternalServerException")`), while a request the boundary validator refuses stays the
 /// `ValidationException` it has always been.
 #[tokio::test]
-async fn every_other_error_class_keeps_the_status_its_shape_models() {
+async fn the_client_fault_classes_are_answered_at_one_status() {
     let router = emulator();
     let taken = "the display name a second create repeats";
     create_group(&router, STORE, taken, "fixtures").await;
 
-    // A uniqueness conflict keeps the 409 `ConflictException` models.
+    // A uniqueness conflict is answered at the client-fault status, not at the 409 the
+    // published model annotates `ConflictException` with.
     refused(
         &router,
         "CreateGroup",
         json!({ "IdentityStoreId": STORE, "DisplayName": taken }),
-        409,
+        CONFLICT,
         "ConflictException",
         "a uniqueness claim",
     )
@@ -652,7 +654,7 @@ async fn both_layers_of_one_operation_name_the_request_they_failed() {
         &router,
         "CreateUser",
         json!({ "IdentityStoreId": STORE, "UserName": taken.clone() }),
-        409,
+        CONFLICT,
         "ConflictException",
         "the handler",
     )

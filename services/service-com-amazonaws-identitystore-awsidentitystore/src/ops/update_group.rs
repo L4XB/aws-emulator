@@ -350,6 +350,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The list itself is never empty — `AttributeOperations` is modelled
         // `@length(1..100)`, so the request boundary refuses one that is.
         let changes = planned_changes(&input.operations)?;
+        // The other check this request answers on its own: a `Revision` that is no revision
+        // this store could have issued is a malformed REQUEST
+        // ([`crate::state::invalid_revision_refusal`]), refused before the group it was
+        // sent against is looked at rather than reported as a stale read.
+        if let Some(refusal) = crate::state::invalid_revision_refusal(input.revision.as_deref()) {
+            return Err(UpdateGroupErrorModeled::ValidationException(refusal).into());
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateGroupErrorModeled::InternalServerException(crate::state::store_unavailable())
@@ -387,7 +394,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(expected) = input.revision.as_deref() {
             if !crate::state::revision_precondition_holds(expected, stored.revision) {
                 return Err(UpdateGroupErrorModeled::ConflictException(
-                    crate::state::revision_conflict(expected, &stored.revision()),
+                    crate::state::revision_conflict(crate::state::ResourceKind::Group),
                 )
                 .into());
             }

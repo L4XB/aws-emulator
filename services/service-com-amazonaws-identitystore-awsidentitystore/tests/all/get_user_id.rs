@@ -30,7 +30,7 @@ use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    emulator, emulator_with_engine, error_message, ok, refused, string, with_store_mut,
+    emulator, emulator_with_engine, error_message, ok, refused, string, with_store_mut, CONFLICT,
     MISSING_STORE, NOT_FOUND, STORE,
 };
 use crate::identity_store_lifecycle::{assert_resource_arn, assert_uuid};
@@ -264,7 +264,7 @@ async fn the_single_winner_of_a_duplicate_user_name_is_the_one_resolved() {
             &router,
             "CreateUser",
             json!({ "IdentityStoreId": STORE, "UserName": user_name }),
-            409,
+            CONFLICT,
             "ConflictException",
             &case,
         )
@@ -506,7 +506,7 @@ async fn resolving_a_user_id_persists_nothing() {
         &router,
         "CreateUser",
         json!({ "IdentityStoreId": store, "UserName": "first" }),
-        409,
+        CONFLICT,
         "ConflictException",
         case,
     )

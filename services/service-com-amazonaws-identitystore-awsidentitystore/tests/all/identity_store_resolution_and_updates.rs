@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, emulator, error_message, ok, ok_as, refused, refused_as, string, vpc_arn,
+    call, emulator, error_message, ok, ok_as, refused, refused_as, string, vpc_arn, CONFLICT,
     MISSING_STORE, NOT_FOUND, STORE,
 };
 /// The crate under test, aliased so the recorded fixed text of an identity-store
@@ -332,8 +332,9 @@ async fn every_well_formed_identity_store_id_is_served_and_only_another_accounts
                 // name, and nothing else of the request has to exist.
                 ("DescribeIdentityStore" | "UpdateIdentityStore", _) => &[200],
                 // The seed store holds the resources the other requests name: the
-                // membership create repeats a pair it already holds (409).
-                ("CreateGroupMembership", Addressed::SeedStore) => &[200, 409],
+                // membership create repeats a pair it already holds, which is this
+                // service's conflict status.
+                ("CreateGroupMembership", Addressed::SeedStore) => &[200, CONFLICT],
                 (_, Addressed::SeedStore) => &[200],
                 // Any other store is served and holds none of those resources, so each
                 // request is answered by what IT names being absent.
@@ -1093,7 +1094,7 @@ async fn an_update_honours_the_revision_precondition_and_the_uniqueness_claim() 
                 &router,
                 "UpdateUser",
                 request,
-                409,
+                CONFLICT,
                 "ConflictException",
                 case,
             )
@@ -1118,7 +1119,7 @@ async fn an_update_honours_the_revision_precondition_and_the_uniqueness_claim() 
             "UserId": user.clone(),
             "Operations": [{ "AttributePath": "userName", "AttributeValue": "taken" }],
         }),
-        409,
+        CONFLICT,
         "ConflictException",
         case,
     )

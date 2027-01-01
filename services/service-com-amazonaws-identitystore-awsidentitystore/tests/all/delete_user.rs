@@ -14,7 +14,9 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{call, emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    call, emulator, ok, refused, string, CONFLICT, MISSING_STORE, NOT_FOUND, STORE,
+};
 use crate::identity_store_lifecycle::{create_group, create_user, user_name};
 
 /// The upper bound of the modelled `ResourceRevision` length
@@ -181,6 +183,19 @@ impl Revision {
     fn matches(self) -> bool {
         matches!(self, Self::Absent | Self::Current | Self::CurrentPadded)
     }
+
+    /// The error code a row that does not delete is refused with.
+    ///
+    /// A value that names a revision the user is not at is a stale read — the
+    /// `ConflictException` the member documents — while the longest run of digits the
+    /// modelled length admits names no revision the store could have issued at all, which
+    /// is a malformed request.
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::LongestAllowed => "ValidationException",
+            _ => "ConflictException",
+        }
+    }
 }
 
 #[tokio::test]
@@ -216,8 +231,10 @@ async fn a_delete_happens_only_when_the_expected_revision_is_the_current_one() {
                 &router,
                 "DeleteUser",
                 request,
-                409,
-                "ConflictException",
+                // Both client faults of this service are answered at one status
+                // (`identitystore::service::error_status`).
+                CONFLICT,
+                revision.refusal(),
                 case,
             )
             .await;

@@ -46,7 +46,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    emulator, ok, ok_as, refused_as, string, MISSING_STORE, NOT_FOUND, STORE,
+    emulator, ok, ok_as, refused_as, string, CONFLICT, MISSING_STORE, NOT_FOUND, STORE,
 };
 
 /// The type prefixes an AWS principal unique id carries, from IAM's "unique identifier
@@ -1077,7 +1077,7 @@ async fn a_refused_state_change_leaves_a_record_too() {
             "Revision": "9999",
             "Operations": [{ "AttributePath": "title", "AttributeValue": "Refused" }],
         }),
-        409,
+        CONFLICT,
         "ConflictException",
         case,
     )
@@ -1104,7 +1104,7 @@ async fn a_refused_state_change_leaves_a_record_too() {
         akid,
         "CreateGroup",
         json!({ "IdentityStoreId": STORE, "DisplayName": "refusal-trail-group" }),
-        409,
+        CONFLICT,
         "ConflictException",
         case,
     )

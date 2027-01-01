@@ -25,6 +25,12 @@
 //! that words a refused modelled member ([`crate::service::validation`]), so one value set
 //! is refused in one form of words wherever a request carries it.
 //!
+//! A FIFTH kind is checked here for the opposite reason: a member whose applied set is
+//! WIDER than the model snapshot's, because the recorded service holds it to no maximum
+//! ([`unwalked_violations`]). The walk applies a member's constraints as one set, so such a
+//! member is kept out of the walk entirely (`skip_validation`) and its applied set is
+//! checked here in the walk's place, stated in the walk's own words and message member.
+//!
 //! NOTE on where this belongs: `services/common/src/unapplied_patterns.rs` is the shared
 //! home for an expression the boundary DECLARES and does not apply as the service applies
 //! it, which is what two of these are. They are not reached through that module here for a
@@ -308,9 +314,41 @@ fn text_class_violations(request: &RequestValues) -> Vec<Violation> {
         .into_iter()
         .filter(|(path, _)| !is_document_valued(path))
         .filter(|(path, value)| string_violations(&M_WIDENED_TEXT, value, path, true).is_empty())
-        .flat_map(|(path, value)| string_violations(&M_MODEL_TEXT, value, &path, true))
+        .flat_map(|(path, value)| {
+            // The SIZE statement is about an attribute this API stores, so it is not stated
+            // of a filter's value: what that member keeps of the modelled set is its class
+            // ([`M_FILTER_TEXT_CLASS`]).
+            let class: &'static Schema = if is_filter_value(&path) {
+                &M_FILTER_TEXT_CLASS
+            } else {
+                &M_MODEL_TEXT
+            };
+            string_violations(class, value, &path, true)
+        })
         .collect()
 }
+
+/// The modelled text class with NO maximum: the class a FILTER's value is held to.
+///
+/// A filter's value is searched for rather than stored, so the one thing its length decides
+/// is how many records hold it — none, past any length a record's own attribute can reach.
+/// The class still holds, and a value outside the member's own class is stated as that class
+/// ([`text_class_violations`]), exactly as it is for an attribute that IS stored.
+static M_FILTER_TEXT_CLASS: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "com.amazonaws.identitystore#AppliedConstraints$FilterText",
+        NAMESPACE,
+        "FilterText",
+    ),
+    ShapeType::String,
+    "FilterText",
+    5,
+)
+.with_traits(&FILTER_TEXT_CLASS_TRAITS);
+
+/// The filter-value class's constraints: the member's own `@pattern` and no bound.
+static FILTER_TEXT_CLASS_TRAITS: LazyLock<TraitMap> =
+    LazyLock::new(|| constraint_traits((None, None), MODEL_TEXT_PATTERN));
 
 /// The member name this model gives BOTH a text-valued member and two `document` ones:
 /// `Filter$AttributeValue` is the sensitive text shape, while
@@ -319,8 +357,8 @@ fn text_class_violations(request: &RequestValues) -> Vec<Violation> {
 const ATTRIBUTE_VALUE_MEMBER: &str = "attributeValue";
 
 /// The list member whose elements carry a FILTER, the one `attributeValue` of this model
-/// that is text.
-const FILTERS_MEMBER: &str = "filters";
+/// that is text, as a member path's first segment.
+const FILTERS_MEMBER_PREFIX: &str = "filters.";
 
 /// Whether the member at `path` carries a `document` rather than the text shape its name
 /// carries elsewhere.
@@ -333,7 +371,105 @@ const FILTERS_MEMBER: &str = "filters";
 /// position in a list.
 fn is_document_valued(path: &str) -> bool {
     path.rsplit('.').next() == Some(ATTRIBUTE_VALUE_MEMBER)
-        && !path.starts_with(&format!("{FILTERS_MEMBER}."))
+        && !path.starts_with(FILTERS_MEMBER_PREFIX)
+}
+
+/// Whether the member at `path` carries a listing FILTER's value — the one
+/// `attributeValue` of this model that is text.
+fn is_filter_value(path: &str) -> bool {
+    path.rsplit('.').next() == Some(ATTRIBUTE_VALUE_MEMBER)
+        && path.starts_with(FILTERS_MEMBER_PREFIX)
+}
+
+/// The `@length` this API APPLIES to a member whose modelled maximum it does not hold a
+/// value to: the minimum its shape declares, and no maximum.
+///
+/// The members are the ones a request is MATCHED by rather than stores — an external
+/// identifier a resource is resolved by, a listing filter's value — and for each of them the
+/// recorded service takes a value past the modelled maximum as the value it is: a resolution
+/// answers the resource class it matches none of, and a listing answers the records that
+/// hold it, which are none. The minimum stays the model's: a member has to carry a value to
+/// be matched by at all.
+const MATCHED_VALUE_LENGTH: (Option<i64>, Option<i64>) = (Some(1), None);
+
+/// The `@pattern` of `ExternalIdIssuer` and `ExternalIdIdentifier`, the shapes an external
+/// identifier's two members target (`smithy_query(query="shape",shape="ExternalId")`), the
+/// model's text character for character.
+const EXTERNAL_ID_PATTERN: &str = r"^[\p{L}\p{M}\p{S}\p{N}\p{P}]+$";
+
+/// The set an external identifier's members are held to.
+static EXTERNAL_ID_TRAITS: LazyLock<TraitMap> =
+    LazyLock::new(|| constraint_traits(MATCHED_VALUE_LENGTH, EXTERNAL_ID_PATTERN));
+
+/// An external identifier's value, as the constraint walk reads it.
+static M_EXTERNAL_ID: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "com.amazonaws.identitystore#AppliedConstraints$ExternalId",
+        NAMESPACE,
+        "ExternalId",
+    ),
+    ShapeType::String,
+    "ExternalId",
+    6,
+)
+.with_traits(&EXTERNAL_ID_TRAITS);
+
+/// The members an EXTERNAL IDENTIFIER arrives in: an issuer and the id it issued
+/// (`smithy_query(query="shape",shape="ExternalId")`). By member NAME, like every other
+/// table of this crate: a refusal carries a member path and no operation, and in this model
+/// each of these names targets one of those two shapes wherever it appears — which in a
+/// REQUEST is inside the `AlternateIdentifier` union alone, every other use of the structure
+/// being a response member.
+const EXTERNAL_ID_MEMBERS: &[&str] = &["id", "issuer"];
+
+/// The set a listing filter's value is held to: the same bounds, and the class the FRAMEWORK
+/// holds this model's text to ([`WIDENED_TEXT_PATTERN`]) — the narrower class the member's
+/// own shape declares is this service's own clause, stated by [`text_class_violations`], so
+/// the two layers keep wording the same value the same way they did when the walk applied
+/// the member's bounds.
+static FILTER_VALUE_TRAITS: LazyLock<TraitMap> =
+    LazyLock::new(|| constraint_traits(MATCHED_VALUE_LENGTH, WIDENED_TEXT_PATTERN));
+
+/// A filter's value, as the constraint walk reads it.
+static M_FILTER_VALUE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "com.amazonaws.identitystore#AppliedConstraints$FilterValue",
+        NAMESPACE,
+        "FilterValue",
+    ),
+    ShapeType::String,
+    "FilterValue",
+    7,
+)
+.with_traits(&FILTER_VALUE_TRAITS);
+
+/// Every constraint of the members the boundary walk is NOT driven over that the request
+/// being served fails.
+///
+/// The walk applies a member's constraints as ONE set, so a member whose APPLIED set differs
+/// from the modelled one is kept out of it (`skip_validation` on the structure that declares
+/// it, in `crate::ops::types`) and the applied set is checked here instead. Everything about
+/// such a refusal is the walk's: the member path, the clause, the expression the clause
+/// quotes and the message member it is stated in — only the set differs, and only by the
+/// maximum this API does not hold these values to ([`MATCHED_VALUE_LENGTH`]).
+///
+/// Held to [`MAX_VIOLATIONS`] for the same reason the walk's own collection is: neither the
+/// work nor the message is sized by the request.
+pub fn unwalked_violations(request: &RequestValues) -> Vec<Violation> {
+    let mut violations: Vec<Violation> = request
+        .member_texts(EXTERNAL_ID_MEMBERS, MAX_VIOLATIONS)
+        .into_iter()
+        .flat_map(|(path, value)| string_violations(&M_EXTERNAL_ID, value, &path, true))
+        .collect();
+    violations.extend(
+        request
+            .member_texts(&[ATTRIBUTE_VALUE_MEMBER], MAX_VIOLATIONS)
+            .into_iter()
+            .filter(|(path, _)| is_filter_value(path))
+            .flat_map(|(path, value)| string_violations(&M_FILTER_VALUE, value, &path, true)),
+    );
+    violations.truncate(MAX_VIOLATIONS);
+    violations
 }
 
 /// The `@length` of `VpcArn`: 12..128 characters

@@ -79,7 +79,17 @@ pub struct GroupMembership {
     pub updated_by: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#ExternalId")]
+// `skip_validation = ["Issuer", "Id"]`: the LENGTH this API applies to an external
+// identifier is wider than the maximum the on-disk model declares for it — a value past that
+// maximum is taken as the identifier it is and resolves to the resource that carries it, or
+// to none — while the rest of each member's modelled set (its minimum and its character
+// class) still decides the request. The boundary walk applies a member's constraints as one
+// set, so the set this API applies is checked in its place, in the same words and in the
+// same message member, by `crate::state::unwalked_violations`.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#ExternalId",
+    skip_validation = ["Issuer", "Id"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ExternalId {
     pub issuer: String,
@@ -93,7 +103,19 @@ pub struct AttributeOperation {
     pub attribute_value: Option<::aws_smithy_types::Document>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#Filter")]
+// `skip_validation = ["AttributeValue"]`: a filter's value is SEARCHED FOR rather than
+// stored, and the length this API applies to it is wider than the maximum the on-disk model
+// declares — a value past that maximum selects the records that hold it, which is none of
+// them — while its minimum and its character class still decide the request. `AttributePath`
+// is NOT in the list: the path is the attribute this listing searches, and its modelled
+// bounds are the boundary's, as the recorded refusal of an over-long path shows. The set
+// this API applies to the value is checked in the walk's place by
+// `crate::state::unwalked_violations` (its bounds) and `crate::state::applied_violations`
+// (the narrower class the member's own shape declares).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#Filter",
+    skip_validation = ["AttributeValue"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
     pub attribute_path: String,

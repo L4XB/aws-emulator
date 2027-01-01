@@ -76,30 +76,31 @@ pub mod stated_message;
 /// ([`ServedRequest`]).
 const VALIDATION_ERROR_CODE: &str = "ValidationException";
 
-/// The wire error code of the one error class this service answers with a status its
-/// model's `@httpError` does not state. The code itself is unchanged on the wire: it is
-/// the STATUS beside it that this service decides here.
-const NOT_FOUND_ERROR_CODE: &str = "ResourceNotFoundException";
+/// The wire error codes of the error classes this service answers with a status its model's
+/// `@httpError` does not state. The codes themselves are unchanged on the wire: it is the
+/// STATUS beside each that this service decides here.
+const RESTATED_STATUS_ERROR_CODES: [&str; 2] = ["ResourceNotFoundException", "ConflictException"];
 
-/// The HTTP status this service answers its not-found class with.
+/// The HTTP status this service answers those classes with.
 ///
-/// This service's wire reports a resource it does not hold as a 4xx CLIENT fault with the
-/// not-found code in the body, at the status its other client faults use, and not at the
-/// separate 404 its published model's `@httpError` declares for the shape. A caller still
-/// branches on the error code, which is what names the failure.
-const NOT_FOUND_STATUS: u16 = 400;
+/// This service's wire reports a resource it does not hold, and a request whose
+/// precondition or uniqueness claim it cannot meet, as a 4xx CLIENT fault at the status its
+/// other client faults use — not at the separate 404 and 409 its published model's
+/// `@httpError` declares for those shapes. A caller still branches on the error code, which
+/// is what names the failure.
+const CLIENT_FAULT_STATUS: u16 = 400;
 
 /// The HTTP status this service answers a modelled error with: the status the model
-/// declares for that error shape, except for the not-found class
-/// ([`NOT_FOUND_ERROR_CODE`]), which this service serves at [`NOT_FOUND_STATUS`].
+/// declares for that error shape, except for the classes whose status this service restates
+/// ([`RESTATED_STATUS_ERROR_CODES`]), which it serves at [`CLIENT_FAULT_STATUS`].
 ///
 /// Keyed on the WIRE ERROR CODE, so it holds for every operation that raises the class
 /// and for every resource kind it names — there is one status per error class, decided
 /// once, rather than one per handler. `modeled` is what the error shape's own
 /// `@httpError` states, and every other class keeps it.
 pub fn error_status(error_code: &str, modeled: u16) -> u16 {
-    if error_code == NOT_FOUND_ERROR_CODE {
-        NOT_FOUND_STATUS
+    if RESTATED_STATUS_ERROR_CODES.contains(&error_code) {
+        CLIENT_FAULT_STATUS
     } else {
         modeled
     }
@@ -168,6 +169,24 @@ impl ErasedOperation for ServedRequest {
                     // ([`stated_message`]).
                     return request_id::reported(stated_message::with_modelled_message_member(
                         answer,
+                    ));
+                }
+                // The constraints of the members the framework's walk is NOT driven over,
+                // because the set this API applies to them is wider than the modelled one
+                // ([`crate::state::unwalked_violations`]). This refusal is the WALK's — the
+                // same clause, the same expression and the same message member — so it is
+                // answered through the framework's renderer and left in that renderer's
+                // member, unlike the checks above.
+                let unwalked = refused_request::served_request(crate::state::unwalked_violations)
+                    .unwrap_or_default();
+                if let Some(message) = validation::message(&unwalked) {
+                    return request_id::reported(svc.definition().refusal_response(
+                        ::aws_smithy_schema_server::ProtocolError::Invalid(unwalked),
+                        Some(Refused {
+                            code: VALIDATION_ERROR_CODE.to_string(),
+                            message,
+                        }),
+                        req,
                     ));
                 }
                 self.reported.run(svc, req, ctx).await

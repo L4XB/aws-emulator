@@ -21,8 +21,8 @@
 use serde_json::{json, Value};
 
 use crate::harness::{
-    emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, PRECONDITION_ROWS,
-    REVISION_MAX_LEN, STORE,
+    emulator, error_message, ok, refused, string, CONFLICT, MISSING_STORE, NOT_FOUND,
+    PRECONDITION_ROWS, REVISION_MAX_LEN, STORE,
 };
 use crate::identity_store_lifecycle::{
     assert_resource_arn, by_unique_attribute, spellings, RESERVED_NAMES, RESERVED_NAME_MESSAGE,
@@ -480,7 +480,15 @@ async fn a_revision_precondition_is_honoured() {
                 case,
             );
         } else {
-            refused(&router, "UpdateGroup", request, 409, "ConflictException", case).await;
+            refused(
+                &router,
+                "UpdateGroup",
+                request,
+                CONFLICT,
+                "ConflictException",
+                case,
+            )
+            .await;
             // A refused precondition changes nothing: neither the attributes nor the
             // revision moved.
             let reported = describe(&router, STORE, &group.group_id, case).await;
@@ -620,7 +628,7 @@ async fn a_display_name_stays_a_uniqueness_claim_within_one_identity_store() {
         &router,
         "UpdateGroup",
         rename(STORE, &group.group_id, held),
-        409,
+        CONFLICT,
         "ConflictException",
         case,
     )
@@ -1165,8 +1173,8 @@ async fn a_group_revision_value_means_the_same_to_the_update_and_to_the_delete()
             )
             .await;
         } else {
-            refused(&router, "UpdateGroup", update, 409, "ConflictException", case).await;
-            refused(&router, "DeleteGroup", delete, 409, "ConflictException", case).await;
+            refused(&router, "UpdateGroup", update, CONFLICT, precondition.refusal(), case).await;
+            refused(&router, "DeleteGroup", delete, CONFLICT, precondition.refusal(), case).await;
             // Neither refusal is a write: the group still holds what it had, at the
             // revision it had.
             let reported = describe(&router, STORE, &group.group_id, case).await;
@@ -1387,8 +1395,8 @@ async fn a_group_revision_precondition_is_the_number_its_digits_spell() {
                 )
                 .await;
             } else {
-                refused(&router, "UpdateGroup", update, 409, "ConflictException", case).await;
-                refused(&router, "DeleteGroup", delete, 409, "ConflictException", case).await;
+                refused(&router, "UpdateGroup", update, CONFLICT, "ConflictException", case).await;
+                refused(&router, "DeleteGroup", delete, CONFLICT, "ConflictException", case).await;
                 // Neither refusal wrote anything: both groups still hold what they
                 // held, at the revision they were at.
                 for group in [&updating, &deleting] {

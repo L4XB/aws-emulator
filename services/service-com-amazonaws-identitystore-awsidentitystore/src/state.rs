@@ -182,6 +182,19 @@ impl ResourceKind {
             Self::Membership => MEMBERSHIP_NOT_FOUND_MESSAGE,
         }
     }
+
+    /// How a sentence about a resource of this class NAMES it.
+    ///
+    /// The noun this API's own messages use for the class, as the not-found sentences above
+    /// already spell it, so a message built around it reads as one of this service's
+    /// ([`revision_conflict`] is the one that states it).
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::User => "User",
+            Self::Group => "Group",
+            Self::Membership => "Group membership",
+        }
+    }
 }
 
 /// The ARN of an identity-store resource: `arn:aws:identitystore:::<kind>/<id>`.
@@ -1519,19 +1532,62 @@ pub fn revision_precondition_holds(expected: &str, current: u64) -> bool {
     expected.parse::<u64>().ok() == Some(current)
 }
 
-/// The modelled `ConflictException` for an update whose `Revision` precondition does
-/// not hold.
+/// Whether `revision` is a value this store could have ISSUED as a resource revision.
+///
+/// `ResourceRevision` admits any run of up to 64 digits (len 1..64, pattern `^[0-9]+$`,
+/// `smithy_query(query="shape",shape="ResourceRevision")`), which is far more digits than a
+/// revision counter holds: a resource's revision is the NUMBER of the version it is at, so a
+/// run of digits denoting no such number is not a revision at all, whatever its length and
+/// however well it matches the pattern. Spelling is not form: every spelling of a number the
+/// counter can reach — padded or not — is a revision ([`revision_precondition_holds`] reads
+/// the same number out of it).
+fn revision_is_well_formed(revision: &str) -> bool {
+    revision.parse::<u64>().is_ok()
+}
+
+/// The fixed text of the refusal a `Revision` that is no resource revision earns, around
+/// the value the request sent: `The provided resource revision [ <revision> ] is invalid.`
+/// — the spaces inside the brackets included.
+const INVALID_REVISION_MESSAGE: (&str, &str) = ("The provided resource revision [ ", " ] is invalid.");
+
+/// The modelled `ValidationException` for a `Revision` member that is no revision this
+/// store could have issued ([`revision_is_well_formed`]), or `None` for one that is — and
+/// for a request that sends none.
+///
+/// A malformed precondition is a fault of the REQUEST, not a stale read: the value names no
+/// version of anything, so it is refused from the request alone, before the resource it was
+/// sent against is looked at, and it is never compared with that resource's revision — a
+/// caller told its read was stale would retry a loop that can never succeed. The value is
+/// echoed verbatim, as the caller sent it: it is the caller's own input and the member is
+/// not `@sensitive`. One implementation for every operation that takes the precondition —
+/// the updates and the deletes, of users and of groups — so one value gets one answer
+/// whichever operation is given it.
+pub fn invalid_revision_refusal(revision: Option<&str>) -> Option<ValidationException> {
+    let revision = revision?;
+    (!revision_is_well_formed(revision)).then(|| {
+        let (provided, invalid) = INVALID_REVISION_MESSAGE;
+        validation(format!("{provided}{revision}{invalid}"))
+    })
+}
+
+/// The modelled `ConflictException` for an update or delete whose `Revision` precondition
+/// does not hold.
 ///
 /// `Revision` is documented as "the expected current revision … the update is applied
 /// only if it matches the current revision … If the value doesn't match, the operation
 /// fails with a `ConflictException`" (`UpdateUser$Revision`,
 /// `smithy_query(query="doc",shape="UpdateUserRequest",member="Revision")`), and
 /// `CONCURRENT_MODIFICATION` is the modelled `ConflictExceptionReason` for that case.
-pub fn revision_conflict(expected: &str, stored: &str) -> ConflictException {
+///
+/// The MESSAGE is a constant per resource class that states WHAT HAPPENED — the resource was
+/// updated by another request, so the caller's expected revision is no longer the current one
+/// — and nothing of the request or of the record: neither the revision that was sent nor the
+/// one the resource is at, which is the store's internal counter and not something a refusal
+/// discloses. The caller's remedy is the same either way: read the resource again and retry
+/// against the revision that read reports.
+pub fn revision_conflict(kind: ResourceKind) -> ConflictException {
     ConflictException {
-        message: Some(format!(
-            "the request expected revision {expected} but the resource is at revision {stored}"
-        )),
+        message: Some(format!("{} updated by another request", kind.noun())),
         request_id: Some(new_request_id()),
         reason: Some("CONCURRENT_MODIFICATION".to_string()),
     }

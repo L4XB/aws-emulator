@@ -57,6 +57,16 @@ pub const DEFAULT_AKID: &str = "AKIDIDENTITYSTORE";
 /// (`identitystore::service::error_status`).
 pub const NOT_FOUND: u16 = 400;
 
+/// The HTTP status this service answers `ConflictException` with.
+///
+/// Named once here for the same reason [`NOT_FOUND`] is: it is a property of the ERROR
+/// CLASS and not of any one operation, so every suite that expects a uniqueness claim or a
+/// revision precondition this service cannot meet expects this status beside the conflict
+/// error code (`identitystore::service::error_status`, which decides it once for the class).
+/// It is NOT the `@httpError(409)` the published model annotates the shape with: this
+/// service answers its client faults at 400.
+pub const CONFLICT: u16 = 400;
+
 /// A router with just this service mounted on a fresh engine.
 pub fn emulator() -> MultiServiceRouter {
     emulator_with_engine().0
@@ -295,6 +305,20 @@ impl Precondition {
                 | Self::CurrentWithALeadingZero
                 | Self::CurrentPaddedToMaxLength
         )
+    }
+
+    /// The error code a row whose value does NOT name the current revision is refused
+    /// with.
+    ///
+    /// A value that names another revision is the stale read the member documents — a
+    /// `ConflictException`. The longest value the modelled length admits names no revision
+    /// this store could ever have issued, which is a fault of the REQUEST and so a
+    /// `ValidationException`, whichever resource it was sent against.
+    pub fn refusal(self) -> &'static str {
+        match self {
+            Self::LongestAllowed => "ValidationException",
+            _ => "ConflictException",
+        }
     }
 }
 

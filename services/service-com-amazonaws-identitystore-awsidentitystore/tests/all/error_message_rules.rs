@@ -31,7 +31,10 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    call, emulator, ok, refused, string, CONFLICT, MISSING_STORE, NOT_FOUND, REVISION_MAX_LEN,
+    STORE,
+};
 use crate::identity_store_lifecycle::{contains, create_group, create_user};
 
 /// A `ResourceId` the modelled pattern admits but that no create ever minted.
@@ -1188,7 +1191,7 @@ async fn a_duplicate_create_is_refused_with_its_claims_fixed_message() {
             &router,
             "CreateGroup",
             json!({ "IdentityStoreId": STORE, "DisplayName": display_name }),
-            409,
+            CONFLICT,
             "ConflictException",
             case,
         )
@@ -1225,7 +1228,7 @@ async fn a_duplicate_create_is_refused_with_its_claims_fixed_message() {
             &router,
             "CreateUser",
             json!({ "IdentityStoreId": STORE, "UserName": user_name }),
-            409,
+            CONFLICT,
             "ConflictException",
             case,
         )
@@ -1255,7 +1258,7 @@ async fn a_duplicate_create_is_refused_with_its_claims_fixed_message() {
             "UserId": renamed,
             "Operations": [{ "AttributePath": "userName", "AttributeValue": taken }],
         }),
-        409,
+        CONFLICT,
         "ConflictException",
         case,
     )
@@ -1294,7 +1297,7 @@ async fn a_duplicate_create_is_refused_with_its_claims_fixed_message() {
             &router,
             "CreateGroupMembership",
             request,
-            409,
+            CONFLICT,
             "ConflictException",
             case,
         )
@@ -3383,9 +3386,9 @@ async fn a_quoted_structure_states_every_member_the_service_renders() {
 async fn a_member_states_its_length_before_a_character_class_and_after_a_grammar() {
     let router = emulator();
     let model = model();
-    // An external id past its maximum that its class refuses too: the space is outside the
+    // A user name past its maximum that its class refuses too: the space is outside the
     // class, and the value is one character over.
-    let over_long_external_id = format!("{} ", "x".repeat(EXTERNAL_ID_MAX_LEN));
+    let over_long_user_name = format!("{} ", "x".repeat(USER_NAME_MAX_LEN));
     // An id past the `ResourceId` maximum whose ARN partition is outside the applied
     // partition grammar as well.
     let over_long_id = format!(
@@ -3409,18 +3412,17 @@ async fn a_member_states_its_length_before_a_character_class_and_after_a_grammar
             ],
         ),
         (
-            "the same shape past its maximum, on another operation",
-            "GetUserId",
+            "a user name past its maximum that its class refuses too: the class comes
+             after the bound",
+            "CreateUser",
             json!({
                 "IdentityStoreId": STORE,
-                "AlternateIdentifier": {
-                    "ExternalId": { "Issuer": "idp", "Id": over_long_external_id.clone() },
-                },
+                "UserName": over_long_user_name.clone(),
             }),
-            "alternateIdentifier.externalId.id",
+            "userName",
             vec![
-                max_length_requirement(EXTERNAL_ID_MAX_LEN),
-                pattern_requirement(&modeled_pattern(&model, "ExternalIdIdentifier")),
+                max_length_requirement(USER_NAME_MAX_LEN),
+                pattern_requirement(USER_NAME_PATTERN),
             ],
         ),
         (
@@ -3781,6 +3783,353 @@ fn every_constrained_list_member_the_model_declares_composes_its_element_set() {
         assert_eq!(
             composed, expected,
             "case {member:?}: expected the element set {expected:?}, got {composed:?}"
+        );
+    }
+}
+
+/// The four operations that take the `Revision` precondition, with the resource class each
+/// of them names in a refusal.
+///
+/// `Revision` is declared on both updates and both deletes, of users and of groups
+/// (`smithy_query(query="operation",operation="UpdateGroup,DeleteGroup,UpdateUser,DeleteUser")`),
+/// so every rule about the member is driven over all four rather than over the one an
+/// example happened to use.
+const CONDITIONAL_OPERATIONS: [(&str, &str); 4] = [
+    ("DeleteGroup", "Group"),
+    ("UpdateGroup", "Group"),
+    ("DeleteUser", "User"),
+    ("UpdateUser", "User"),
+];
+
+/// The request `operation` is given, naming the row's resource and carrying `revision`.
+///
+/// An update needs an operation to apply, which is one the resource HAS, so the only
+/// reason any of these calls can be refused is the precondition under test.
+fn conditional_request(operation: &str, group: &str, user: &str, revision: &str) -> Value {
+    match operation {
+        "DeleteGroup" => json!({
+            "IdentityStoreId": STORE,
+            "GroupId": group,
+            "Revision": revision,
+        }),
+        "UpdateGroup" => json!({
+            "IdentityStoreId": STORE,
+            "GroupId": group,
+            "Revision": revision,
+            "Operations": [{ "AttributePath": "description", "AttributeValue": "never applied" }],
+        }),
+        "DeleteUser" => json!({
+            "IdentityStoreId": STORE,
+            "UserId": user,
+            "Revision": revision,
+        }),
+        "UpdateUser" => json!({
+            "IdentityStoreId": STORE,
+            "UserId": user,
+            "Revision": revision,
+            "Operations": [{ "AttributePath": "title", "AttributeValue": "never applied" }],
+        }),
+        other => panic!("{other} does not take the Revision precondition"),
+    }
+}
+
+/// A `Revision` that denotes no revision this store could have issued is a malformed
+/// REQUEST, refused with the sentence AWS states for it — not the stale-read conflict.
+///
+/// Rows span the value's form and size (the longest runs of digits the modelled length
+/// admits, in two digits; the first number past the revision counter's range; a run one
+/// digit wider than that number) and the four operations that take the member. The rule's
+/// BOUND is asserted too, in both directions: the largest value that IS a revision is
+/// answered as a precondition, and the current revision padded to the longest value the
+/// length admits still applies — so it is what the digits DENOTE that decides, never how
+/// many of them there are.
+#[tokio::test]
+async fn a_revision_that_denotes_no_revision_is_refused_as_a_malformed_request() {
+    let router = emulator();
+    let case = "revision validity";
+    let group = create_group(&router, STORE, "revision-validity", case).await;
+    let user = create_user(&router, STORE, "revision-validity", case).await;
+
+    // The largest revision the store's counter can hold, and the first value past it.
+    let largest_revision = u64::MAX.to_string();
+    let past_the_counter = (u128::from(u64::MAX) + 1).to_string();
+
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "the longest run of digits the length admits",
+            "1".repeat(REVISION_MAX_LEN),
+        ),
+        (
+            "the largest run of digits the length admits",
+            "9".repeat(REVISION_MAX_LEN),
+        ),
+        (
+            "the first number past the revision counter's range",
+            past_the_counter,
+        ),
+        (
+            "a run one digit wider than that number",
+            "9".repeat(largest_revision.len() + 1),
+        ),
+    ];
+
+    for (row, revision) in &rows {
+        for (operation, _) in CONDITIONAL_OPERATIONS {
+            let case = format!("{operation}: {row}");
+            let message = refusal_message(
+                &router,
+                operation,
+                conditional_request(operation, &group, &user, revision),
+                400,
+                "ValidationException",
+                &case,
+            )
+            .await;
+            let expected = format!("The provided resource revision [ {revision} ] is invalid.");
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    // The BOUND: the largest value the counter can hold is a revision, so it is answered as
+    // a precondition against the revision the resource is at.
+    for (operation, noun) in CONDITIONAL_OPERATIONS {
+        let case = format!("{operation}: the largest revision the counter holds");
+        let message = refusal_message(
+            &router,
+            operation,
+            conditional_request(operation, &group, &user, &largest_revision),
+            CONFLICT,
+            "ConflictException",
+            &case,
+        )
+        .await;
+        assert_eq!(
+            message,
+            format!("{noun} updated by another request"),
+            "case {case:?}: expected the stale-read sentence, got {message:?}"
+        );
+    }
+
+    // And the other direction: the revision each resource IS at, padded to the longest value
+    // the length admits, applies — the digits denote revision 1.
+    let padded = format!("{:0>width$}", 1, width = REVISION_MAX_LEN);
+    for (operation, resource) in [("UpdateGroup", &group), ("UpdateUser", &user)] {
+        let case = format!("{operation}: the current revision padded to the longest value");
+        let applied = ok(
+            &router,
+            operation,
+            conditional_request(operation, resource, resource, &padded),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            string(&applied, "Revision", &case),
+            "2",
+            "case {case:?}: expected the padded current revision to apply, got {applied}"
+        );
+    }
+}
+
+/// A `Revision` that names a revision the resource is no longer at is the stale read the
+/// member documents: the fixed sentence of the resource's CLASS, with nothing of the
+/// request or of the record in it.
+///
+/// Rows span the four operations that take the member — so both resource classes and both
+/// kinds of conditional call — and the values that are not the current revision (the one
+/// before it, one past it, and zero, which no created resource carries).
+#[tokio::test]
+async fn a_stale_revision_is_refused_with_its_resource_classs_fixed_sentence() {
+    let router = emulator();
+    let case = "stale revisions";
+    let group = create_group(&router, STORE, "stale-revision", case).await;
+    let user = create_user(&router, STORE, "stale-revision", case).await;
+    // One update each, so every resource has a revision it was at and is not at now.
+    for (operation, resource) in [("UpdateGroup", &group), ("UpdateUser", &user)] {
+        ok(
+            &router,
+            operation,
+            conditional_request(operation, resource, resource, "1"),
+            case,
+        )
+        .await;
+    }
+
+    for (row, revision) in [
+        ("the revision before the last update", "1"),
+        ("one revision past the current", "3"),
+        ("a revision no created resource carries", "0"),
+    ] {
+        for (operation, noun) in CONDITIONAL_OPERATIONS {
+            let case = format!("{operation}: {row}");
+            let (status, code, body) = call(
+                &router,
+                operation,
+                conditional_request(operation, &group, &user, revision),
+            )
+            .await;
+            assert_eq!(
+                (status, code.ends_with("ConflictException")),
+                (CONFLICT, true),
+                "case {case:?}: expected the conflict class, got {status} {code:?} with {body}"
+            );
+            let message = message_of(&body, &case);
+            assert_eq!(
+                message,
+                format!("{noun} updated by another request"),
+                "case {case:?}: expected the class's fixed sentence, got {message:?}"
+            );
+            assert_eq!(
+                body.get("Reason").and_then(Value::as_str),
+                Some("CONCURRENT_MODIFICATION"),
+                "case {case:?}: expected the modelled ConflictExceptionReason, got {body}"
+            );
+            // Neither the revision sent nor the one the resource is at is in the sentence:
+            // the store's counter is not something a refusal discloses.
+            for withheld in [revision, "2"] {
+                assert!(
+                    !message.contains(withheld),
+                    "case {case:?}: expected no revision in the sentence, got {withheld:?} \
+                     in {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A `Filters` entry naming an attribute a listing does not search states the ONE
+/// attribute that listing filters on, and nothing of the request.
+///
+/// Rows span both listings — so both supported attributes — and the form of the rejected
+/// path (another resource's attribute, a dotted path, a three-colon path, the longest the
+/// modelled `AttributePath` admits), because the sentence is the same for every one of
+/// them.
+#[tokio::test]
+async fn a_rejected_filter_states_only_the_attribute_its_listing_searches() {
+    let router = emulator();
+
+    for (operation, supported) in [("ListGroups", "DisplayName"), ("ListUsers", "UserName")] {
+        let expected =
+            format!("Only filter with value '{supported}' is allowed for this operation");
+        let longest_path = "p".repeat(ATTRIBUTE_PATH_MAX_LEN);
+        for path in [
+            "Description",
+            "name.formatted",
+            "urn:ietf:params",
+            longest_path.as_str(),
+        ] {
+            let case = format!("{operation}: the path {}", &path[..path.len().min(24)]);
+            let message = refusal_message(
+                &router,
+                operation,
+                json!({
+                    "IdentityStoreId": STORE,
+                    "Filters": [{ "AttributePath": path, "AttributeValue": "alpha" }],
+                }),
+                400,
+                "ValidationException",
+                &case,
+            )
+            .await;
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+}
+
+/// The modelled `AttributePath` length maximum: 1..255
+/// (`smithy_query(query="shape",shape="Filter",member="AttributePath")`). A path of that
+/// many letters satisfies the member's expression too, so it reaches the listing's own
+/// check.
+const ATTRIBUTE_PATH_MAX_LEN: usize = 255;
+
+/// An `AlternateIdentifier` this store holds no resource for is a MISS — the not-found of
+/// the resource class, with its `ResourceType` — however long the identifier is: the
+/// maximum the model declares for an external identifier is not one this API holds a
+/// lookup value to.
+///
+/// Rows span both resolvers (so both resource classes and both `ResourceType` values) and
+/// the identifier's size: inside the modelled maximum, at it, one character past it, and
+/// far past it. The BOUND in the other direction is the minimum, which IS applied: an empty
+/// identifier is refused as a bad request instead.
+#[tokio::test]
+async fn an_alternate_identifier_is_a_miss_whatever_its_length() {
+    let router = emulator();
+    let model = model();
+    // Resources the store DOES hold, so the miss is the identifier's and not the store's.
+    let case = "alternate identifier lengths";
+    create_group(&router, STORE, "alternate-identifier-lengths", case).await;
+    create_user(&router, STORE, "alternate-identifier-lengths", case).await;
+
+    for (operation, resource_type) in [("GetGroupId", "GROUP"), ("GetUserId", "USER")] {
+        for (row, length) in [
+            ("inside the modelled maximum", EXTERNAL_ID_MAX_LEN / 2),
+            ("at the modelled maximum", EXTERNAL_ID_MAX_LEN),
+            ("one character past it", EXTERNAL_ID_MAX_LEN + 1),
+            ("far past it", EXTERNAL_ID_MAX_LEN * 4),
+        ] {
+            let case = format!("{operation}: an identifier {row}");
+            let (status, code, body) = call(
+                &router,
+                operation,
+                json!({
+                    "IdentityStoreId": STORE,
+                    "AlternateIdentifier": {
+                        "ExternalId": { "Issuer": "idp", "Id": "x".repeat(length) },
+                    },
+                }),
+            )
+            .await;
+            assert_eq!(
+                (status, code.ends_with("ResourceNotFoundException")),
+                (NOT_FOUND, true),
+                "case {case:?}: expected the not-found class, got {status} {code:?} with {body}"
+            );
+            assert_eq!(
+                (
+                    message_of(&body, &case).as_str(),
+                    body.get("ResourceType").and_then(Value::as_str),
+                ),
+                (
+                    format!("{resource_type} not found.").as_str(),
+                    Some(resource_type),
+                ),
+                "case {case:?}: expected the class's fixed sentence and its ResourceType, \
+                 got {body}"
+            );
+        }
+
+        // The minimum IS applied: an identifier carrying no value at all is a bad request,
+        // stated as the boundary states one.
+        let case = format!("{operation}: an empty identifier");
+        let message = refusal_message(
+            &router,
+            operation,
+            json!({
+                "IdentityStoreId": STORE,
+                "AlternateIdentifier": { "ExternalId": { "Issuer": "idp", "Id": "" } },
+            }),
+            400,
+            "ValidationException",
+            &case,
+        )
+        .await;
+        let path = "alternateIdentifier.externalId.id";
+        let expected = format!(
+            "2 validation errors detected: {}; {}",
+            redacted_clause(path, &min_length_requirement(TEXT_MIN_LEN)),
+            redacted_clause(
+                path,
+                &pattern_requirement(&modeled_pattern(&model, "ExternalIdIdentifier")),
+            ),
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
 }

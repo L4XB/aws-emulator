@@ -177,6 +177,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
         );
         audit.resource(crate::state::resource_key(&input.user_id));
+        // Answered from the request alone, before any store is resolved: a `Revision` that
+        // is no revision this store could have issued is a malformed REQUEST
+        // ([`crate::state::invalid_revision_refusal`]), not a stale read — so it is refused
+        // whether or not the user it was sent against is still there, which is what
+        // distinguishes it from the precondition below.
+        if let Some(refusal) = crate::state::invalid_revision_refusal(input.revision.as_deref()) {
+            return Err(DeleteUserErrorModeled::ValidationException(refusal).into());
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteUserErrorModeled::InternalServerException(crate::state::store_unavailable())
         })?;
@@ -205,17 +213,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // If the value doesn't match, the operation fails with a ConflictException. If
         // you don't provide this value, the user is deleted regardless of its current
         // revision." The member is a decimal string (`^[0-9]+$`), so it is compared as
-        // the number it denotes — `01` and `1` name one revision — and a value too
-        // large to be any revision simply never matches
+        // the number it denotes — `01` and `1` name one revision
         // (`crate::state::revision_precondition_holds`, the one comparison every
-        // operation that takes the precondition goes through).
+        // operation that takes the precondition goes through); a value that denotes no
+        // revision at all was refused above.
         if let Some(expected) = input.revision.as_deref() {
             // A precondition on a user that is already gone has nothing to hold
             // against, so the idempotent success stands.
             if let Some(user) = store.users.get(&user_key) {
                 if !crate::state::revision_precondition_holds(expected, user.revision) {
                     return Err(DeleteUserErrorModeled::ConflictException(
-                        crate::state::revision_conflict(expected, &user.revision()),
+                        crate::state::revision_conflict(crate::state::ResourceKind::User),
                     )
                     .into());
                 }

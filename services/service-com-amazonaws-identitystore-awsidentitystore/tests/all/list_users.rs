@@ -861,18 +861,22 @@ async fn one_single_filter_rule_answers_both_listings() {
                 )
                 .await;
                 let message = error_message(&body);
-                for named in [path, operation, supported_path] {
+                // The sentence names the ONE attribute this listing filters on and
+                // nothing of the request: not the path that was sent, and not the
+                // operation it was sent to.
+                assert!(
+                    message.contains(supported_path),
+                    "case {case:?}: expected the refusal to name {supported_path:?}, \
+                     got {message:?}"
+                );
+                for unnamed in [path, operation] {
                     assert!(
-                        message.contains(named),
-                        "case {case:?}: expected the refusal to name {named:?}, got {message:?}"
+                        !message.contains(unnamed),
+                        "case {case:?}: expected the refusal to carry nothing of the \
+                         request, got {unnamed:?} in {message:?}"
                     );
                 }
-                refusal_shapes.insert(
-                    message
-                        .replace(operation, "<Operation>")
-                        .replace(supported_path, "<SupportedPath>")
-                        .replace(path, "<Path>"),
-                );
+                refusal_shapes.insert(message.replace(supported_path, "<SupportedPath>"));
             }
         }
     }
@@ -882,4 +886,101 @@ async fn one_single_filter_rule_answers_both_listings() {
         1,
         "expected one refusal sentence behind every row, got {refusal_shapes:?}"
     );
+}
+
+/// The modelled `Filter$AttributeValue` length: 1..1024, the bounds of the
+/// `SensitiveStringType` it targets (`smithy_query(query="shape",shape="Filter")`).
+const FILTER_VALUE_LENGTH: (usize, usize) = (1, 1024);
+
+/// The modelled `GroupDisplayName` maximum, which is the longest identity NAME a record of
+/// either listing can hold (a `UserName` is bounded at 128)
+/// (`smithy_query(query="shape",shape="GroupDisplayName,UserName")`).
+const GROUP_DISPLAY_NAME_MAX_LEN: usize = 1024;
+
+/// A filter's value is SEARCHED FOR: a value past the maximum its member declares selects
+/// the records that hold it — none of them — rather than being refused, while the minimum
+/// it declares is applied.
+///
+/// Rows span the value's size through both listings: one character, the longest name a
+/// record can hold (which a record IS created with, so the page is not empty by
+/// construction), the modelled maximum, one character past it, and far past it. The rule's
+/// other BOUND is the minimum: the empty value is still a bad request.
+#[tokio::test]
+async fn a_filter_value_selects_the_records_that_hold_it_whatever_its_length() {
+    for (operation, supported_path, items_member, id_member) in FILTERED_LISTINGS {
+        let listing = (operation, items_member, id_member);
+        let router = emulator();
+        // The longest identity name a record of this listing can hold, and a record holding
+        // it: a filter value of that length has something to select.
+        let longest_name = "n".repeat(if operation == "ListUsers" {
+            USER_NAME_MAX_LEN
+        } else {
+            GROUP_DISPLAY_NAME_MAX_LEN
+        });
+        let held = create_listed_record(&router, operation, &longest_name, operation).await;
+
+        let (min_len, max_len) = FILTER_VALUE_LENGTH;
+        let rows: Vec<(String, String, Vec<String>)> = vec![
+            ("one character".to_string(), "x".to_string(), Vec::new()),
+            (
+                "the longest name a record holds".to_string(),
+                longest_name.clone(),
+                vec![held.clone()],
+            ),
+            (
+                "the modelled maximum".to_string(),
+                "v".repeat(max_len),
+                Vec::new(),
+            ),
+            (
+                "one character past the modelled maximum".to_string(),
+                "v".repeat(max_len + 1),
+                Vec::new(),
+            ),
+            (
+                "far past the modelled maximum".to_string(),
+                "v".repeat(max_len * 4),
+                Vec::new(),
+            ),
+        ];
+
+        for (row, value, expected) in rows {
+            let case = format!("{operation}: a filter value {row}");
+            let listed = filtered_ids(
+                &router,
+                listing,
+                STORE,
+                Some(json!([{ "AttributePath": supported_path, "AttributeValue": value }])),
+                &case,
+            )
+            .await;
+            assert_eq!(
+                listed, expected,
+                "case {case:?}: expected the page {expected:?}, got {listed:?}"
+            );
+        }
+
+        // The BOUND: the minimum the member declares is applied, so a filter carrying no
+        // value at all is refused rather than matching everything.
+        let case = format!("{operation}: a filter value below the modelled minimum");
+        let body = refused(
+            &router,
+            operation,
+            json!({
+                "IdentityStoreId": STORE,
+                "Filters": [{ "AttributePath": supported_path, "AttributeValue": "" }],
+            }),
+            400,
+            "ValidationException",
+            &case,
+        )
+        .await;
+        let message = error_message(&body);
+        assert!(
+            message.contains(&format!(
+                "Member must have length greater than or equal to {min_len}"
+            )),
+            "case {case:?}: expected the minimum to be stated, got {message:?}"
+        );
+    }
 }

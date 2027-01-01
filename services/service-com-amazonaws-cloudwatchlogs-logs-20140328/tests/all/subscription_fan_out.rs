@@ -176,6 +176,26 @@ impl Emulator {
         stored.active_at = std::time::SystemTime::now() + A_CENTURY;
     }
 
+    /// Hold the stream `stream` inside the `UPDATING` an accepted change to it armed, the same way
+    /// and for the same reason [`Emulator::hold_stream_creating`] holds a create's transition: the
+    /// status is owed by the clock, so a case about a stream whose change is still in flight arms
+    /// that transition far enough out that nothing settles it, whatever the host's speed.
+    pub(crate) fn hold_stream_updating(&self, case: &str, stream: &str) {
+        let held = self
+            .engine
+            .state::<service_com_amazonaws_kinesis_kinesis_20131202::state::ComAmazonawsKinesisKinesis20131202State>();
+        let mut store = held.lock();
+        let stored = store
+            .streams
+            .get_mut(
+                &service_com_amazonaws_kinesis_kinesis_20131202::state::RegionalName::new(
+                    REGION, stream,
+                ),
+            )
+            .unwrap_or_else(|| panic!("case {case}: the create stored the stream {stream}"));
+        stored.updating_until = Some(std::time::SystemTime::now() + A_CENTURY);
+    }
+
     /// One `awsQuery` IAM action that must succeed — how a suite on an [`Emulator::with_iam`]
     /// router writes the role a delivery is made under, through IAM's own API.
     ///

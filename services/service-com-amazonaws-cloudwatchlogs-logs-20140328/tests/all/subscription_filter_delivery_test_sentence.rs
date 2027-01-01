@@ -55,7 +55,11 @@ const FILTER: &str = "delivery-test-filter";
 
 /// An action on the destination's own service that says nothing about the write: a read of the
 /// stream rather than a put onto it.
-const UNRELATED_ACTION: &str = "kinesis:DescribeStream";
+///
+/// `pub(crate)` for the suite about the refusal's own condition
+/// (`crate::subscription_filter_refusal_condition`), which states the same document: one spelling
+/// of "a grant that covers the write nowhere" in this target.
+pub(crate) const UNRELATED_ACTION: &str = "kinesis:DescribeStream";
 
 /// A grant on another service entirely, which likewise says nothing about the write.
 const OTHER_SERVICE_ACTION: &str = "logs:PutLogEvents";
@@ -107,7 +111,11 @@ pub(crate) fn role_arn(role: &str) -> String {
 
 /// The ARN of the managed policy `policy` of this account, as IAM publishes one under the default
 /// path: `arn:aws:iam::<account>:policy/<name>`.
-fn policy_arn(policy: &str) -> String {
+///
+/// `pub(crate)` for the suite about WHAT a grant has to cover for the probe's write
+/// (`crate::subscription_filter_refusal_condition`), which attaches one of these to a role too:
+/// one spelling of a managed policy's handle in this target.
+pub(crate) fn policy_arn(policy: &str) -> String {
     format!(
         "arn:aws:iam::{}:policy/{policy}",
         engine::emulator_account_id()
@@ -603,7 +611,9 @@ async fn one_role_s_permissions_decide_whether_the_same_put_is_refused_at_all() 
 /// stream-state sentence. Source: Kinesis
 /// `StreamDescriptionSummary$StreamStatus` — a record is put on a stream in `ACTIVE`, "the stream
 /// exists and is ready for read and write operations".
-const STREAM_CREATING: &str = "CREATING";
+///
+/// `pub(crate)` for the same sibling suite, which reads the same status.
+pub(crate) const STREAM_CREATING: &str = "CREATING";
 
 /// What the row's destination stream reports when its put arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -816,7 +826,9 @@ async fn each_undeliverable_test_record_earns_the_sentence_of_its_own_condition(
 }
 
 /// The filters the service reports for `group`.
-async fn reported_filters(aws: &Emulator, case: &str, group: &str) -> Vec<Value> {
+///
+/// `pub(crate)` for the same sibling suite, so both read a group's configured filters the one way.
+pub(crate) async fn reported_filters(aws: &Emulator, case: &str, group: &str) -> Vec<Value> {
     let page = aws
         .logs(
             case,

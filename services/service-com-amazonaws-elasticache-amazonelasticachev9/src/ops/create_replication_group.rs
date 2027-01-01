@@ -353,6 +353,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // A secondary inherits Multi-AZ and automatic failover from its primary.
+        // Resolve omitted settings before checking combinations such as Multi-AZ
+        // without failover. Missing datastore IDs still use the modeled error below.
+        let mut input = input;
+        let inherited = input.global_replication_group_id.as_deref()
+            .and_then(|id| SecondaryDefaults::resolve(&state.lock(), id));
+        if let Some(defaults) = &inherited {
+            defaults.fill(&mut input);
+        }
+
         // Every member of this request is either persisted and reported, or the
         // request is refused with a modelled error: a 200 must never claim a
         // configuration the store does not hold.
@@ -971,6 +981,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         )
                         .into(),
                     );
+                }
+                if inherited != SecondaryDefaults::resolve(&store, &key) {
+                    return Err(invalid_combination(
+                        "The global primary changed while creating the secondary. Retry the request.".to_string(),
+                    ));
                 }
                 Some(key)
             }
@@ -1767,4 +1782,66 @@ fn member_zone(
         placement_zones,
         member_index,
     ))
+}
+
+/// Settings a Global datastore supplies when a regional join omits them.
+/// Capture only the small set of fields the request consumes. The primary
+/// may change while this handler resolves resources outside the store lock.
+#[derive(PartialEq, Eq)]
+struct SecondaryDefaults {
+    primary: String,
+    multi_az: bool,
+    automatic_failover: bool,
+    engine: String,
+    engine_version: String,
+    node_type: Option<String>,
+    transit: bool,
+    transit_mode: Option<String>,
+    at_rest: bool,
+}
+
+impl SecondaryDefaults {
+    fn resolve(
+        store: &crate::state::ComAmazonawsElasticacheAmazonelasticachev9State,
+        global: &str,
+    ) -> Option<Self> {
+        let datastore = store
+            .global_replication_groups
+            .get(&global.to_ascii_lowercase())?;
+        let member = datastore.primary()?;
+        let primary = store.replication_groups.get(&member.replication_group_id)?;
+        Some(Self {
+            primary: member.replication_group_id.clone(),
+            multi_az: primary.multi_az == crate::state::FAILOVER_ENABLED,
+            automatic_failover: primary.automatic_failover == crate::state::FAILOVER_ENABLED,
+            engine: primary.engine.clone(),
+            engine_version: primary.engine_version.clone(),
+            node_type: primary.cache_node_type.clone(),
+            transit: primary.transit_encryption_enabled,
+            transit_mode: primary.transit_encryption_mode.clone(),
+            at_rest: primary.at_rest_encryption_enabled,
+        })
+    }
+
+    fn fill(&self, input: &mut CreateReplicationGroupInput) {
+        // Keep explicit flags for the usual regional consistency checks and
+        // leave the shard-specific failover default intact for sharded groups.
+        if self.automatic_failover {
+            input.automatic_failover_enabled.get_or_insert(true);
+        }
+        input.multi_az_enabled.get_or_insert(self.multi_az);
+        input.engine.get_or_insert_with(|| self.engine.clone());
+        input
+            .engine_version
+            .get_or_insert_with(|| self.engine_version.clone());
+        if input.cache_node_type.is_none() {
+            input.cache_node_type.clone_from(&self.node_type);
+        }
+        input.at_rest_encryption_enabled.get_or_insert(self.at_rest);
+        input.transit_encryption_enabled.get_or_insert(self.transit);
+        if input.transit_encryption_enabled == Some(true) && input.transit_encryption_mode.is_none()
+        {
+            input.transit_encryption_mode.clone_from(&self.transit_mode);
+        }
+    }
 }

@@ -260,13 +260,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         //    FIRST among them are the modelled constraints on the request's MAP entries that
         //    the boundary walk does not measure: a map's KEY, which that walk captures as a
-        //    path segment and never checks ([`crate::state::map_key_clause`]). They are
+        //    path segment and never checks ([`crate::state::map_key_clause`]), and the entry
+        //    COUNT of the filter-value maps the walk judges by nothing at all
+        //    ([`crate::state::filter_values_count_clause`], for the `skip_validation` members
+        //    this operation's input and its promotion carry). They are
         //    constraints of the MODEL, so they are answered in the boundary's own envelope and
         //    code and ahead of every rule this handler measures — a key the model does not
         //    admit is a malformed request whatever campaign it names, and whether it names one
         //    at all.
         if let Some(message) = registry::map_key_refusal(&key_clauses(&input)) {
             return Err(GetRecommendationsError::validation(message));
+        }
+        //    Then the filter-value bound this service states a sentence of its own for, over
+        //    the request's OWN `filterValues`: it names the key the offending value arrived
+        //    under, and it is a fact about the request, so it is answered before the campaign
+        //    is resolved ([`crate::state::filter_value_length_refusal`]). The map a PROMOTION
+        //    carries is held to the same bound where its filter is bound ([`bind_promotion`]),
+        //    behind the resolution that answers such a request first.
+        if let Some(denied) = registry::filter_value_length_refusal(input.filter_values.as_ref()) {
+            return Err(deny(denied));
         }
         //
         //    How many results to compute. Both `numResults` and the maximum it has to
@@ -632,19 +644,25 @@ fn absent_promotion_member(member: &str) -> GetRecommendationsError {
     deny(Denied::absent(&promotion_member_path(member)))
 }
 
-/// Every clause the KEYS of this request's maps earn, in the order the input declares the
+/// Every clause the ENTRIES of this request's maps earn, in the order the input declares the
 /// members.
 ///
 /// This operation takes four maps: its own `context`, `filterValues` and `metadataColumns`,
 /// and the `filterValues` of each entry of its `promotions` list — which is named by the path
 /// that entry's own members are named by ([`promotion_member_path`]), so a clause about a
-/// nested map reads the member path the boundary would name it by. The constraints and the
-/// wording are the registry's one statement of them
-/// ([`crate::state::map_key_clause`]), so this function decides only WHICH maps this
-/// operation carries.
+/// nested map reads the member path the boundary would name it by. Both filter-value maps are
+/// also the ones the boundary walk judges by nothing ([`crate::ops::types`] carries
+/// `skip_validation` for them), so their own entry COUNT is measured here beside their keys. The
+/// constraints and the wording are the registry's one statement of them
+/// ([`crate::state::map_key_clause`], [`crate::state::filter_values_count_clause`]), so this
+/// function decides only WHICH maps this operation carries.
 fn key_clauses(input: &GetRecommendationsInput) -> Vec<Option<String>> {
     let mut clauses = vec![
         registry::map_key_clause(registry::CONTEXT_PATH, input.context.as_ref()),
+        registry::filter_values_count_clause(
+            registry::FILTER_VALUES_PATH,
+            input.filter_values.as_ref(),
+        ),
         registry::map_key_clause(registry::FILTER_VALUES_PATH, input.filter_values.as_ref()),
         registry::map_key_clause(
             registry::METADATA_COLUMNS_PATH,
@@ -657,15 +675,16 @@ fn key_clauses(input: &GetRecommendationsInput) -> Vec<Option<String>> {
             .iter()
             .flatten()
             .enumerate()
-            .map(|(position, promotion)| {
-                registry::map_key_clause(
-                    &::service_common::validation::element_member_path(
-                        PROMOTIONS_PATH,
-                        position,
-                        registry::FILTER_VALUES_PATH,
-                    ),
-                    promotion.filter_values.as_ref(),
-                )
+            .flat_map(|(position, promotion)| {
+                let path = ::service_common::validation::element_member_path(
+                    PROMOTIONS_PATH,
+                    position,
+                    registry::FILTER_VALUES_PATH,
+                );
+                [
+                    registry::filter_values_count_clause(&path, promotion.filter_values.as_ref()),
+                    registry::map_key_clause(&path, promotion.filter_values.as_ref()),
+                ]
             }),
     );
     clauses
@@ -708,6 +727,13 @@ fn requested_promotion(
 /// promoted items", so an ARN the registry does not hold, or a `filterValues` binding
 /// the stored expression cannot apply, is reported once the promotion's own members are
 /// known to be well formed.
+///
+/// The filter-value bound is measured HERE for a promotion's own map, rather than in the
+/// request-only stage the request's own `filterValues` is held to it in
+/// ([`crate::state::filter_value_length_refusal`]): a request whose promotion carries an
+/// over-long value is answered by the resource resolution in front of this, so the bound a
+/// value that reaches the filter is held to is this one. Nothing past it binds a value the
+/// model does not admit.
 fn bind_promotion(
     state: &crate::state::ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState,
     requested: Option<RequestedPromotion<'_>>,
@@ -716,6 +742,9 @@ fn bind_promotion(
     let Some(requested) = requested else {
         return Ok(None);
     };
+    if let Some(denied) = registry::filter_value_length_refusal(requested.filter_values) {
+        return Err(deny(denied));
+    }
     let Some(filter) = state
         .bind_filter(
             Some(requested.filter_arn),

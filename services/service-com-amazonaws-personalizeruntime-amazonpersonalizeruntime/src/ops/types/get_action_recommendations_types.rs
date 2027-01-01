@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-personalizeruntime-amazonpersonalizeruntime.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.personalizeruntime#GetActionRecommendationsRequest")]
+// `skip_validation = ["filterValues"]` for the reason given on `GetRecommendationsInput`: this
+// service states a sentence of its own for a filter value past the `@length` its shape declares
+// (`crate::state::boundary::filter_value_length_refusal`) rather than a clause about the member,
+// so the member is off the boundary walk and the operation measures what the model says about
+// the map itself.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.personalizeruntime#GetActionRecommendationsRequest",
+    skip_validation = ["filterValues"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetActionRecommendationsInput {
     pub campaign_arn: Option<String>,

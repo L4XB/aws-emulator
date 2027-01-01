@@ -11,7 +11,20 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-personalizeruntime-amazonpersonalizeruntime.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.personalizeruntime#GetRecommendationsRequest")]
+// `skip_validation = ["filterValues"]` on both shapes that carry one: this service does not
+// judge a filter value by the `@length` its shape declares at the request boundary. An entry of
+// the request's OWN map whose value is past that maximum is refused with a sentence of this
+// service's own, naming the key the value arrived under and ahead of anything the request names
+// (`crate::state::boundary::filter_value_length_refusal`, whose module docs carry the rule); the
+// map a PROMOTION carries is held to the same bound where that promotion's filter is BOUND,
+// which is behind the campaign resolution that answers such a request first. `skip_validation`
+// drops every constraint trait of the member from the boundary walk, so the map's own entry
+// count and its keys are measured by the operation instead, in the boundary's own envelope and
+// ahead of anything it resolves.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.personalizeruntime#GetRecommendationsRequest",
+    skip_validation = ["filterValues"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetRecommendationsInput {
     pub campaign_arn: Option<String>,
@@ -26,7 +39,16 @@ pub struct GetRecommendationsInput {
     pub metadata_columns: Option<std::collections::HashMap<String, Vec<String>>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.personalizeruntime#Promotion")]
+// `skip_validation = ["filterValues"]` for the reason given on `GetRecommendationsInput`, which
+// that comment states for this shape too: a promotion's filter-value map is the one map of this
+// model carried BELOW an input's own members, and the live service answers a request whose entry
+// value is past the shape's maximum from the campaign it names rather than from the boundary.
+// The bound itself is measured where this promotion's filter is bound (`bind_promotion` in
+// `crate::ops::get_recommendations`), so no value past it ever reaches a filter.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.personalizeruntime#Promotion",
+    skip_validation = ["filterValues"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Promotion {
     pub name: Option<String>,

@@ -111,8 +111,8 @@ use ::aws_smithy_schema_server::ViolationKind;
 
 pub use authorization::authorization_refusal;
 pub use boundary::{
-    map_key_clause, map_key_refusal, map_value_clause, quoted_pattern, CONTEXT_PATH,
-    FILTER_VALUES_PATH, REFUSABLE_SHAPES,
+    filter_value_length_refusal, filter_values_count_clause, map_key_clause, map_key_refusal,
+    map_value_clause, quoted_pattern, CONTEXT_PATH, FILTER_VALUES_PATH, REFUSABLE_SHAPES,
 };
 pub use columns::names_same_column;
 pub use filter::{BoundFilter, Entity, EntryFacts, FilterExpression, FilterKind};

@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-personalizeruntime-amazonpersonalizeruntime.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.personalizeruntime#GetPersonalizedRankingRequest")]
+// `skip_validation = ["filterValues"]`: this service does not judge a filter value by the
+// `@length` its shape declares at the request boundary — it states a sentence of its own naming
+// the key the offending value arrived under, ahead of anything the request names
+// (`crate::state::boundary::filter_value_length_refusal`, whose module docs carry the rule).
+// `skip_validation` drops every constraint trait of the member from the boundary walk, so the
+// map's own entry count and its keys are measured by the operation instead.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.personalizeruntime#GetPersonalizedRankingRequest",
+    skip_validation = ["filterValues"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetPersonalizedRankingInput {
     pub campaign_arn: String,

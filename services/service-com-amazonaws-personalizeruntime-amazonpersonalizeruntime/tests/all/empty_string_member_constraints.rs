@@ -65,9 +65,9 @@ const MAX_ARN_LENGTH: usize = 256;
 /// The modelled `@pattern` on `Arn`, as the model spells it.
 const ARN_PATTERN: &str = r"^arn:([a-z\d-]+):personalize:.*:.*:.+$";
 
-/// That same expression as this service's clause quotes it — less only the `$` that closes
-/// it.
-const ARN_PATTERN_QUOTED: &str = r"^arn:([a-z\d-]+):personalize:.*:.*:.+";
+/// That same expression as this service's clause quotes it — less BOTH anchors, which is how
+/// the `Arn` shape is published (`refusal_wording.rs` owns that rendering).
+const ARN_PATTERN_QUOTED: &str = r"arn:([a-z\d-]+):personalize:.*:.*:.+";
 
 /// An emulator whose registry holds one resource of every kind, so the only thing a row
 /// leaves unusable is the member it is varying.
@@ -266,8 +266,8 @@ async fn a_value_the_length_bound_admits_and_the_pattern_refuses_names_the_membe
 {
     assert_eq!(
         ARN_PATTERN,
-        format!("{ARN_PATTERN_QUOTED}$"),
-        "the quoted expression must be the modelled pattern less its closing anchor, got \
+        format!("^{ARN_PATTERN_QUOTED}$"),
+        "the quoted expression must be the modelled pattern less both of its anchors, got \
          {ARN_PATTERN_QUOTED:?} against {ARN_PATTERN:?}"
     );
     let emulator = seeded();

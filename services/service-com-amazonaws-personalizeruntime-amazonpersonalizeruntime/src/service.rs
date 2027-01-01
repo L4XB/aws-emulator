@@ -54,9 +54,9 @@ use std::sync::Arc;
 ///   value — `Value at '<path>' failed to satisfy constraint: <requirement>` — neither the
 ///   bytes a present member submitted nor the `null` an absent member would otherwise be
 ///   stated with;
-/// * a `@pattern` requirement is quoted as the model declares it less only the `$` that
-///   CLOSES it ([`crate::state::quoted_pattern`]), so a caller that lifts the expression out
-///   of the message compiles the expression the service advertises;
+/// * a `@pattern` requirement is quoted as the model declares it less the anchors the
+///   declaring SHAPE publishes it without ([`crate::state::quoted_pattern`]), so a caller that
+///   lifts the expression out of the message compiles the expression the service advertises;
 /// * a constraint broken by one of a COLLECTION's entries is stated at the collection MEMBER
 ///   with the entry shape's WHOLE declared set — `Member must satisfy constraint: [ … ]` for a
 ///   list's elements, `Map value must satisfy constraint: [ … ]` for a map's values
@@ -185,7 +185,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service reword it.
         //
         // Amazon Personalize names the member and the requirement and echoes no value, quotes
-        // a `@pattern` as the model declares it less its closing anchor, and states a
+        // a `@pattern` as the shape that declares it is published, and states a
         // constraint one of a collection's entries broke at the collection member; see
         // [`refused`]. Only an input-constraint refusal is reworded — an authentication
         // refusal is a different failure with a different code and status, and nothing about

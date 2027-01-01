@@ -235,12 +235,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         //    FIRST, the modelled constraints on the request's MAP entries the boundary walk
         //    does not measure: a map's KEY, which that walk captures as a path segment and
-        //    never checks ([`crate::state::map_key_clause`]). They are constraints of the
+        //    never checks ([`crate::state::map_key_clause`]), and the entry COUNT of the
+        //    filter-value map the walk judges by nothing at all
+        //    ([`crate::state::filter_values_count_clause`], for the `skip_validation` member
+        //    this input carries). They are constraints of the
         //    MODEL, so they are answered in the boundary's own envelope and code and ahead of
         //    every rule this handler measures — a key the model does not admit is a malformed
         //    request whatever the campaign turns out to be.
         if let Some(message) = registry::map_key_refusal(&[
             registry::map_key_clause(registry::CONTEXT_PATH, input.context.as_ref()),
+            registry::filter_values_count_clause(
+                registry::FILTER_VALUES_PATH,
+                input.filter_values.as_ref(),
+            ),
             registry::map_key_clause(registry::FILTER_VALUES_PATH, input.filter_values.as_ref()),
             registry::map_key_clause(
                 registry::METADATA_COLUMNS_PATH,
@@ -248,6 +255,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         ]) {
             return Err(GetPersonalizedRankingError::validation(message));
+        }
+        //    Then the filter-value bound this service states a sentence of its own for, naming
+        //    the key the offending value arrived under: it is a fact about the request, so it
+        //    is answered before the campaign is resolved
+        //    ([`crate::state::filter_value_length_refusal`]).
+        if let Some(denied) = registry::filter_value_length_refusal(input.filter_values.as_ref()) {
+            return Err(deny(denied));
         }
         //
         //    `inputList`'s length is a fact about the REQUEST — "If you are including

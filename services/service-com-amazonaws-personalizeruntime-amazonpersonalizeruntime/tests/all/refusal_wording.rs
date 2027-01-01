@@ -5,7 +5,8 @@
 //!
 //! 1. A value outside the modelled `@pattern` is a boundary `ValidationException`
 //!    (HTTP 400) whose clause names the member path and the expression that value has to
-//!    satisfy — the pattern as the model declares it, less only the `$` that closes it —
+//!    satisfy — the pattern as the model declares it, less the anchors the declaring SHAPE is
+//!    published without: both of them for `Arn`, only the `$` that closes it for `Name` —
 //!    and echoes NO value. Amazon Personalize states every clause that way,
 //!    whatever constraint the value broke and whether or not the model marks that member
 //!    `@sensitive`.
@@ -29,9 +30,10 @@ use crate::support::{Emulator, ACTION_RECOMMENDATIONS, PERSONALIZE_RANKING, RECO
 /// `pattern: ^arn:([a-z\d-]+):personalize:.*:.*:.+$`.
 const ARN_PATTERN: &str = r"^arn:([a-z\d-]+):personalize:.*:.*:.+$";
 
-/// That same expression as this service quotes it — the model's text less only the `$` that
-/// closes it.
-const ARN_PATTERN_QUOTED: &str = r"^arn:([a-z\d-]+):personalize:.*:.*:.+";
+/// That same expression as this service quotes it — the model's text less BOTH anchors, which
+/// is how the `Arn` shape is published (`refusal_wording`'s sibling rows pin `Name`, published
+/// with the `^` it opens with, against it).
+const ARN_PATTERN_QUOTED: &str = r"arn:([a-z\d-]+):personalize:.*:.*:.+";
 
 /// The modelled `@pattern` on `Name`, which `Promotion$name` targets:
 /// `smithy_query(query="shape",shape="Name,Promotion")` reports
@@ -74,8 +76,8 @@ const CAMPAIGN: &str = "arn:aws:personalize:us-east-1:000000000000:campaign/any"
 #[tokio::test]
 async fn a_value_outside_the_arn_pattern_names_the_member_and_the_quoted_pattern() {
     assert!(
-        ARN_PATTERN == format!("{ARN_PATTERN_QUOTED}$"),
-        "the quoted expression must be the modelled pattern less its closing anchor, got \
+        ARN_PATTERN == format!("^{ARN_PATTERN_QUOTED}$"),
+        "the quoted expression must be the modelled pattern less both of its anchors, got \
          {ARN_PATTERN_QUOTED:?} against {ARN_PATTERN:?}"
     );
     let emulator = Emulator::new();
@@ -241,13 +243,15 @@ fn map_value_set() -> String {
 async fn a_clause_about_a_sensitive_value_names_the_member_and_no_value() {
     let emulator = Emulator::new();
 
-    // `Context`'s and `FilterValues`'s map VALUES are the shapes the model marks
-    // `@sensitive`, and a clause about one reads as every clause about a map's values does:
-    // the MAP MEMBER — never the key the caller chose — and the value shape's whole declared
-    // set, with no value. Each row sends one character past that shape's `@length` ceiling,
-    // the one constraint those shapes carry.
+    // `Context`'s map VALUES are the shape the model marks `@sensitive` whose constraint this
+    // service states as a boundary clause, and a clause about one reads as every clause about a
+    // map's values does: the MAP MEMBER — never the key the caller chose — and the value shape's
+    // whole declared set, with no value. Each row sends one character past that shape's
+    // `@length` ceiling, the one constraint it carries. (`FilterValues`'s values carry the same
+    // ceiling and the same `@sensitive`, and this service states a sentence of its OWN for them
+    // rather than a clause about the member; `map_value_length_bounds.rs` owns that rule.)
     let past_the_ceiling = "v".repeat(MAX_SENSITIVE_VALUE + 1);
-    let rows: [(&str, &str, serde_json::Value); 3] = [
+    let rows: [(&str, &str, serde_json::Value); 2] = [
         (
             "context",
             RECOMMENDATIONS,
@@ -255,16 +259,6 @@ async fn a_clause_about_a_sensitive_value_names_the_member_and_no_value() {
                 "campaignArn": CAMPAIGN,
                 "userId": "user-1",
                 "context": { "GENRE": past_the_ceiling },
-            }),
-        ),
-        (
-            "filterValues",
-            RECOMMENDATIONS,
-            json!({
-                "campaignArn": CAMPAIGN,
-                "userId": "user-1",
-                "filterArn": FILTER,
-                "filterValues": { "GENRE": past_the_ceiling },
             }),
         ),
         (
@@ -437,7 +431,7 @@ async fn every_boundary_clause_names_the_member_and_the_requirement_and_echoes_n
     // than over one recorded request: whatever the class, whatever shape the member targets
     // and whether or not the model marks that value `@sensitive`, the clause names the member
     // path and the requirement and quotes no value — a `@pattern` requirement is quoted as the
-    // model declares it less its closing anchor, and a constraint one of a COLLECTION's
+    // declaring shape publishes it, and a constraint one of a COLLECTION's
     // entries broke is stated at the collection member with the entry shape's whole set.
     let emulator = Emulator::new();
 

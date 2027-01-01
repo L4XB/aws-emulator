@@ -12,8 +12,8 @@
 //! values that contributed to the aggregate value" (`Datapoint`). So one window of a coarser grid
 //! reports exactly what the FINEST windows inside it report together: its `SampleCount` is their
 //! counts summed, and its `Average` is their averages weighted by those counts — and the one window
-//! a change of regime falls inside therefore reports a value BETWEEN the two bands the regimes draw
-//! from, while the window after it reports the new band alone (the sibling suite
+//! a change of regime falls inside therefore reports a value BETWEEN what its own seconds of each
+//! regime hold, while the window after it reports the new band alone (the sibling suite
 //! [`crate::degraded_flip_period_windows`] asserts that half over every period).
 //!
 //! Why it matters: a drill-down keeps the NEWEST datapoint of the series to attribute a breach. For
@@ -120,7 +120,7 @@ fn closed_at(held: &[Window], period: i64, read_at: i64) -> Vec<Window> {
 
 /// RULE: every closed window of a grid reports the `SampleCount` and the `Average` of exactly the
 /// one-second windows inside it — the window the latency flag's rewrite falls inside included,
-/// which is why that one window reports a value between the two bands.
+/// which is why that one window reports a value between what its own seconds of each regime hold.
 #[tokio::test]
 async fn a_window_reports_what_its_own_seconds_hold() {
     let case = "the window a rewrite falls inside";
@@ -219,31 +219,27 @@ async fn a_window_reports_what_its_own_seconds_hold() {
                     window.at,
                     total / samples
                 );
-                // The window the rewrite fell inside holds readings of BOTH regimes, so it reports
-                // a value between the two bands: neither the band the frames before it were drawn
-                // from nor the band the ones after it come from. Which window that is follows from
-                // the frames' own stamps, so it is recognised by them rather than assumed.
+                // At most ONE window of a grid holds readings of both regimes — the one the single
+                // rewrite of the run fell inside — and which one that is follows from the frames'
+                // own stamps, so it is recognised by them rather than assumed. What that window
+                // must REPORT needs no rule of its own: the assertion above already holds it to
+                // the sample-weighted blend of exactly the seconds it folds, which for a window
+                // holding both regimes is a value strictly between what its healthy seconds hold
+                // and what its degraded ones do. Nothing band-shaped is asserted here, because
+                // how far the blend sits off the healthy mean is the RATIO of the two regimes
+                // inside the window — which second of the grid the rewrite landed on — a fact
+                // about the host's timing rather than about the aggregation.
                 let holds_both = inside.iter().any(|second| second.average >= row.degraded.0)
                     && inside.iter().any(|second| second.average <= row.healthy.1);
                 if holds_both {
                     straddling += 1;
-                    assert!(
-                        window.average > row.healthy.1 && window.average < row.degraded.0,
-                        "case {:?} at period {period}: expected the window at {} the rewrite (read \
-                         by the frame at {crossed}) falls inside to report a value between the \
-                         healthy band {:?} and the degraded band {:?}, got {window:?} over \
-                         {inside:?}",
-                        row.case,
-                        window.at,
-                        row.healthy,
-                        row.degraded
-                    );
                 }
             }
             assert!(
                 straddling <= 1,
-                "case {:?} at period {period}: expected at most ONE window to hold both regimes, \
-                 got {straddling} in {closed:?}",
+                "case {:?} at period {period}: expected at most ONE window to hold both regimes \
+                 (the rewritten flag was first read by the frame at {crossed}), got {straddling} \
+                 in {closed:?}",
                 row.case
             );
         }

@@ -402,10 +402,14 @@ impl Metric {
     pub(crate) fn published(&self) -> Value {
         let mut dimensions = json!({
             "Service": self.usage_service,
-            "Class": self.class,
             "Resource": self.resource,
             "Type": self.usage_type,
         });
+        // A series published under a usage class names it; one published under NO class at
+        // all carries no `Class` dimension, which [`Metric::without_class`] states.
+        if !self.class.is_empty() {
+            dimensions["Class"] = json!(self.class);
+        }
         if let Some(resource_id) = self.resource_id {
             dimensions["ResourceId"] = json!(resource_id);
         }
@@ -422,6 +426,14 @@ impl Metric {
     /// identifies that one resource's count.
     pub(crate) const fn scoped_to(mut self, resource_id: &'static str) -> Self {
         self.resource_id = Some(resource_id);
+        self
+    }
+
+    /// The same series published under NO usage class: a service that publishes a count
+    /// without one carries no `Class` dimension at all rather than the `None` class most
+    /// series name, so the dimension set is the series' own three names.
+    pub(crate) const fn without_class(mut self) -> Self {
+        self.class = "";
         self
     }
 }

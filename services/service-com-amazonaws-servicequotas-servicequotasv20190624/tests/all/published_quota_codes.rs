@@ -176,9 +176,11 @@ fn services() -> Vec<Service> {
             published: &[
                 "L-1B982452",
                 "L-3A79BA38",
+                "L-76C4D7A9",
                 "L-AE7FD4E5",
                 "L-D1699476",
                 "L-D551DB19",
+                "L-E30A1A43",
             ],
         },
         Service {

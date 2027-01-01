@@ -4,17 +4,15 @@
 
 use super::*;
 
-/// One CodeDeploy quota description: the service states its limits as `Maximum number of
-/// <what the quota counts>`, with no trailing full stop and no sentence about the account
-/// around it.
-///
-/// SOURCE: the recorded default-quota listing of `codedeploy`, which carries exactly this
-/// form on the rows this catalog can cite it for (the event-notification-trigger and the
-/// ECS traffic-route listener rows), so every row of the service is described through this
-/// one function rather than in a voice written per row.
-fn maximum_number_of(counted: &str) -> String {
-    format!("Maximum number of {counted}")
-}
+// The `Description` AWS CodeDeploy publishes for a quota that COUNTS something — `Maximum
+// number of <what the quota counts>`, with no trailing full stop and no sentence about the
+// account around it — is [`super::maximum_number_of`], the form this service shares with the
+// other catalog that opens its sentences with the maximum itself.
+//
+// SOURCE: the recorded default-quota listing of `codedeploy`, which carries exactly this form
+// on the rows this catalog can cite it for (the event-notification-trigger and the ECS
+// traffic-route listener rows), so every row of the service is described through that one
+// function rather than in a voice written per row.
 
 /// The same form for a limit CodeDeploy states as a SHARE of something rather than as a
 /// count of it: the traffic a deployment may shift is published as a maximum percentage.

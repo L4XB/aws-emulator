@@ -22,11 +22,11 @@ const PCS_USAGE_SERVICE: &str = "PCS";
 /// adjustable, and the `AWS/Usage` resource count and five-minute window its usage is published
 /// over.
 ///
-/// The sentence AWS publishes under this code is not among the data available here, so the row
-/// carries the sentence of its own CLASS — the one a metered count of a plane in use is published
-/// with ([`resource_count_plane`]), with this quota's own counted phrase in it — rather than a
-/// wording chosen for this one row, and it is replaced the moment its own sentence can be
-/// sourced.
+/// The sentence this service publishes under this code is the counted-plane form
+/// ([`maximum_number_phrase`]) closed with a full stop, around the plane counted and the REGION
+/// it is counted in — shorter than the sentence a metered count of a plane in use usually carries
+/// ([`resource_count_plane`], which names the account as well), so the row states its own
+/// sentence over the one its class constructor fills in.
 ///
 /// This service's catalog runs past this row, and the rest of it names no code this catalog can
 /// cite for the quota it publishes, so those rows are left to the default-quota-set gap rather
@@ -43,6 +43,9 @@ pub(in crate::state) fn pcs_quotas() -> Vec<QuotaRow> {
             PCS_USAGE_SERVICE,
             "Cluster",
             "clusters",
-        ),
+        )
+        // SOURCE: the recorded default-quota listing of `pcs`, which publishes this row's
+        // sentence as the counted plane and the Region it is counted in, and nothing else.
+        .describe(&format!("{}.", maximum_number_phrase("clusters per Region"))),
     ]
 }

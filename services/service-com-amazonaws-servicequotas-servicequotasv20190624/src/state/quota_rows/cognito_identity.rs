@@ -20,9 +20,7 @@ use super::*;
 fn cognito_identity_request_rate(code: &str, api_name: &str, requests_per_second: f64) -> QuotaRow {
     quota(format!("Rate of {api_name} requests"), requests_per_second)
         .code(code)
-        .describe(&format!(
-            "The maximum number of {api_name} requests that you can make per second."
-        ))
+        .describe(&client_request_rate_description(api_name))
 }
 
 /// Amazon Cognito Federated Identities' published default-quota catalog.

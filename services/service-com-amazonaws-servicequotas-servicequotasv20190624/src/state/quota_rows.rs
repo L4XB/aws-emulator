@@ -454,6 +454,21 @@ fn capitalised(word: &str) -> String {
     }
 }
 
+/// `name` with its first character in LOWER case, the rest as written.
+///
+/// The mirror of [`capitalised`], for the services whose published sentence states the plane
+/// the row's own `QuotaName` names in the sentence's own case: the name starts a title and the
+/// sentence states it mid-phrase. Such a sentence is derived from the name the row already
+/// carries rather than kept as a second spelling of it, and this is the ONE construction of
+/// that derivation for the whole catalog.
+fn lower_cased(name: &str) -> String {
+    let mut letters = name.chars();
+    match letters.next() {
+        Some(first) => first.to_lowercase().collect::<String>() + letters.as_str(),
+        None => String::new(),
+    }
+}
+
 /// One Application Auto Scaling SCALABLE-TARGET quota: the scalable targets an account
 /// may register for the resources of ONE scalable service.
 ///
@@ -1310,6 +1325,42 @@ fn request_rate_description(api_name: &str) -> String {
 /// two are the SAME fact worded as two services publish it.
 fn api_rate_description(api_name: &str) -> String {
     format!("The maximum number of {api_name} API requests per second.")
+}
+
+/// The `Description` the services that word a rate as the calls A CLIENT MAY MAKE publish for a
+/// per-API REQUEST-RATE quota, with the operation it throttles named in it.
+///
+/// SOURCE: the recorded default-quota listings of `cognito-identity` and of `personalize`, which
+/// carry this exact sentence for the rate rows of their own operations. It is the wording of the
+/// class BOTH services publish their rates in, so one constructor fills it for both and no
+/// second copy of the sentence exists. It is NOT the sentence other services word the same fact
+/// with ([`request_rate_description`], [`api_rate_description`]): pick the one the service's own
+/// recorded rows carry.
+fn client_request_rate_description(api_name: &str) -> String {
+    format!("The maximum number of {api_name} requests that you can make per second.")
+}
+
+/// The `Description` the services that open their sentences with the MAXIMUM ITSELF publish for
+/// a plane counted over a second: the plane, then the window it is counted over.
+///
+/// SOURCE: the recorded default-quota listings of `timestream`, whose rate rows carry this
+/// sentence around each throttled API's requests, and of `polly`, whose own `Maximum ...` voice
+/// this is. `counted` is the plane as the sentence words it, so a service that names the
+/// operation's requests passes them and one that names a plane of its own passes that.
+fn maximum_number_per_second(counted: &str) -> String {
+    format!("Maximum number of {counted} per second.")
+}
+
+/// The `Description` the services that open their sentences with the MAXIMUM ITSELF publish for
+/// a plane they COUNT: `Maximum number of <the plane the row counts>`, with no closing stop.
+///
+/// SOURCE: the recorded default-quota listings of `codedeploy`, which carries exactly this form
+/// on the rows it can be cited for, and of `proton`, whose per-service instance plane is
+/// published with it. It is the form BOTH services word a counted plane in, so one constructor
+/// fills it for both. It is NOT [`maximum_number_phrase`], the form the services that open with
+/// the article word the same fact in: pick the one the service's own recorded rows carry.
+fn maximum_number_of(counted: &str) -> String {
+    format!("Maximum number of {counted}")
 }
 
 /// The `Description` the services that word a rate by the REGION the calls are made in

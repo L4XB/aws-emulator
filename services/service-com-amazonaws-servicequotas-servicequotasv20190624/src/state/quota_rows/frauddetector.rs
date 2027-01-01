@@ -4,19 +4,10 @@
 
 use super::*;
 
-/// `name` with its first character in lower case, the rest as written.
-///
-/// This service's published sentence states the plane the row's own `QuotaName` names, in the
-/// sentence's own case: the name starts a title and the sentence states it mid-phrase. The
-/// sentence is therefore derived from the name the row already carries rather than kept as a
-/// second spelling of it.
-fn lower_cased(name: &str) -> String {
-    let mut letters = name.chars();
-    match letters.next() {
-        Some(first) => first.to_lowercase().collect::<String>() + letters.as_str(),
-        None => String::new(),
-    }
-}
+// This service's published sentence states the plane the row's own `QuotaName` names, in the
+// sentence's own case: the name starts a title and the sentence states it mid-phrase. The
+// sentence is therefore derived from the name the row already carries, through
+// [`super::lower_cased`], rather than kept as a second spelling of it.
 
 /// One plane this service publishes as a COUNT, with the sentence the class is published
 /// with: `Maximum number of <the plane the row names>.`

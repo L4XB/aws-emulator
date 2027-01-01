@@ -22,9 +22,9 @@ fn timestream_request_rate(code: &str, api_name: &str, per_second: f64) -> Quota
         .fixed()
         .period(1, "SECOND")
         .metric(call_count_metric(TIMESTREAM_USAGE_SERVICE, api_name))
-        .describe(&format!(
-            "Maximum number of {api_name} requests per second."
-        ))
+        .describe(&maximum_number_per_second(&format!(
+            "{api_name} requests"
+        )))
 }
 
 /// Amazon Timestream's published default-quota catalog.

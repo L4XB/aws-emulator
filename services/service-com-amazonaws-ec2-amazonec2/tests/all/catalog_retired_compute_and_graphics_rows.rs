@@ -61,7 +61,7 @@ async fn the_published_previous_generation_listing_decides_current_generation() 
     // `(case, the type, currentGeneration, dedicatedHostsSupported)`. The sizes span each
     // ladder — the narrowest, a middle step, the widest virtualized one and the bare metal one —
     // and the families span the processors the listing reaches.
-    let rows: [(&str, &str, &str, &str); 16] = [
+    let rows: [(&str, &str, &str, &str); 21] = [
         (
             "the narrowest size of the retired AMD compute family",
             "c5a.large",
@@ -160,6 +160,36 @@ async fn the_published_previous_generation_listing_decides_current_generation() 
             "true",
             "true",
         ),
+        (
+            "the narrowest size of the retired AMD memory optimized family",
+            "r6a.large",
+            "false",
+            "true",
+        ),
+        (
+            "the widest virtualized size of that ladder",
+            "r6a.48xlarge",
+            "false",
+            "true",
+        ),
+        (
+            "the bare metal size of that ladder",
+            "r6a.metal",
+            "false",
+            "true",
+        ),
+        (
+            "the narrow size of the retired training family",
+            "trn1.2xlarge",
+            "false",
+            "true",
+        ),
+        (
+            "the size of it that holds a whole accelerated host",
+            "trn1.32xlarge",
+            "false",
+            "true",
+        ),
     ];
 
     for (case, instance_type, current_generation, dedicated_hosts) in rows {
@@ -175,6 +205,24 @@ async fn the_published_previous_generation_listing_decides_current_generation() 
                  {reported:?}"
             );
         }
+    }
+
+    // The other half of the same rule: a listed family's HARDWARE facts are its row's own too, so
+    // the volumes of a previous generation type can still be encrypted — the generation answer is
+    // not read for that either.
+    for (case, instance_type) in [
+        ("a listed AMD memory optimized size", "r6a.4xlarge"),
+        ("a listed training size", "trn1.2xlarge"),
+        ("the whole accelerated host of that family", "trn1.32xlarge"),
+    ] {
+        let body = described_instance_type(case, &router, REGION, instance_type).await;
+        let reported =
+            required_instance_type_member(case, &body, &["ebsInfo", "encryptionSupport"]);
+        assert_eq!(
+            reported, "supported",
+            "case {case:?}: expected {instance_type} to keep its published EBS encryption answer, \
+             got {reported:?}"
+        );
     }
 }
 

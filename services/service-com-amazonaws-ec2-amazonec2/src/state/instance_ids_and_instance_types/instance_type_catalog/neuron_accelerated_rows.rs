@@ -276,7 +276,17 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // neither Nitro Enclaves, nor NitroTPM, nor the UEFI boot mode, nor reboot migration, nor a
     // local PTP hardware clock; its cores are taken two at a time; and a Capacity Block reserves
     // a whole accelerated host, so only the size that holds one is offered that usage class.
+    //
+    // AWS publishes the family as a PREVIOUS generation one, a later generation of the same
+    // training family having taken its place — a fact of the family rather than of the generation
+    // number its name carries — so both of its sizes report that. What the answer does NOT change
+    // is the hardware beside it: these types are still offered on a Dedicated Host and their
+    // volumes can still be encrypted, both of which a family's place in its ladder would otherwise
+    // be read for.
     PublishedInstanceTypeFacts::of("trn1.2xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
+        .ebs_encryption(true)
         .cores_in_steps_of(2)
         .ebs(5_000, 16_250, 20_000, 65_000)
         .ebs_attachments(25)
@@ -297,6 +307,9 @@ pub(super) static NEURON_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
             TRAINIUM_DEVICE.3,
         ),
     PublishedInstanceTypeFacts::of("trn1.32xlarge")
+        .previous_generation()
+        .dedicated_hosts(true)
+        .ebs_encryption(true)
         .cores_in_steps_of(2)
         .ebs(80_000, 260_000, 80_000, 260_000)
         .ebs_attachments(28)

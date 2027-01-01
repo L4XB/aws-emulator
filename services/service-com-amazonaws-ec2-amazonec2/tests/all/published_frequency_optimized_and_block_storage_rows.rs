@@ -57,8 +57,8 @@ struct PublishedRow {
 
 /// The rows of the eighth generation AMD family built for frequency and for the network: a
 /// 96-vCPU host whose sustained EBS share is 625 Mbps and 2,500 IOPS per vCPU, whose network
-/// column is 1.5625 Gigabit per vCPU of a dedicated share and the 25 Gigabit ceiling below it,
-/// and whose volumes are carried on EBS hardware of the type's own.
+/// column is its 200 Gigabit shared out over those vCPUs with a ceiling that climbs with the
+/// share a burst size holds, and whose volumes are carried on EBS hardware of the type's own.
 fn frequency_optimized_rows() -> Vec<PublishedRow> {
     vec![
         row(
@@ -66,81 +66,81 @@ fn frequency_optimized_rows() -> Vec<PublishedRow> {
             (625.0, 2_500.0, 10_000.0, 40_000.0),
             (32.0, "dedicated"),
             "Up to 25 Gigabit",
-            (1.5625, 25.0, 1.0),
-            (2.0, 4.0),
-            4.5,
+            (2.5, 25.0, 1.0),
+            (3.0, 4.0),
+            5.0,
         ),
         row(
             "m8azn.large",
             (1_250.0, 5_000.0, 10_000.0, 40_000.0),
             (32.0, "dedicated"),
-            "Up to 25 Gigabit",
-            (3.125, 25.0, 2.0),
-            (3.0, 20.0),
-            4.5,
+            "Up to 30 Gigabit",
+            (5.0, 30.0, 2.0),
+            (4.0, 20.0),
+            5.0,
         ),
         row(
             "m8azn.xlarge",
             (2_500.0, 10_000.0, 10_000.0, 40_000.0),
             (32.0, "dedicated"),
-            "Up to 25 Gigabit",
-            (6.25, 25.0, 4.0),
+            "Up to 40 Gigabit",
+            (10.0, 40.0, 4.0),
             (4.0, 20.0),
-            4.5,
+            5.0,
         ),
         row(
             "m8azn.3xlarge",
             (7_500.0, 30_000.0, 10_000.0, 40_000.0),
             (32.0, "dedicated"),
-            "Up to 25 Gigabit",
-            (18.75, 25.0, 8.0),
+            "Up to 50 Gigabit",
+            (25.0, 50.0, 4.0),
             (8.0, 40.0),
-            4.5,
+            5.0,
         ),
         row(
             "m8azn.6xlarge",
             (15_000.0, 60_000.0, 15_000.0, 60_000.0),
             (32.0, "dedicated"),
-            "37.5 Gigabit",
-            (37.5, 37.5, 8.0),
-            (10.0, 40.0),
-            4.5,
+            "50 Gigabit",
+            (50.0, 50.0, 8.0),
+            (8.0, 40.0),
+            5.0,
         ),
         row(
             "m8azn.12xlarge",
             (30_000.0, 120_000.0, 30_000.0, 120_000.0),
             (64.0, "dedicated"),
-            "75 Gigabit",
-            (75.0, 75.0, 16.0),
-            (12.0, 64.0),
-            4.5,
+            "100 Gigabit",
+            (100.0, 100.0, 8.0),
+            (16.0, 64.0),
+            5.0,
         ),
         row(
             "m8azn.24xlarge",
             (60_000.0, 240_000.0, 60_000.0, 240_000.0),
             (128.0, "dedicated"),
-            "150 Gigabit",
-            (150.0, 150.0, 32.0),
+            "200 Gigabit",
+            (200.0, 200.0, 16.0),
             (16.0, 64.0),
-            4.5,
+            5.0,
         ),
         row(
             "m8azn.metal-12xl",
             (30_000.0, 120_000.0, 30_000.0, 120_000.0),
             (39.0, "dedicated"),
-            "75 Gigabit",
-            (75.0, 75.0, 16.0),
-            (12.0, 64.0),
-            4.5,
+            "100 Gigabit",
+            (100.0, 100.0, 8.0),
+            (16.0, 64.0),
+            5.0,
         ),
         row(
             "m8azn.metal-24xl",
             (60_000.0, 240_000.0, 60_000.0, 240_000.0),
             (79.0, "dedicated"),
-            "150 Gigabit",
-            (150.0, 150.0, 32.0),
+            "200 Gigabit",
+            (200.0, 200.0, 16.0),
             (16.0, 64.0),
-            4.5,
+            5.0,
         ),
     ]
 }
@@ -358,7 +358,7 @@ async fn published_queue_ceilings_and_secondary_network_answers_are_per_type() {
     // (type, the queues one card holds, the most one interface may be given) — the published
     // counts of this adapter at each width, which no vCPU count yields.
     let ceilings = [
-        ("m8azn.medium", 2.0, 1.0),
+        ("m8azn.medium", 3.0, 1.0),
         ("m8azn.large", 8.0, 2.0),
         ("m8azn.xlarge", 16.0, 4.0),
         ("m8azn.3xlarge", 48.0, 16.0),
@@ -441,9 +441,9 @@ async fn published_core_counts_boot_modes_and_feature_flags_are_per_type() {
     let (router, _engine) = super::ec2_query::emulator();
 
     // (type, the core counts it publishes, the threads each core runs) — a ladder that starts at
-    // every count, goes up in twos on the sizes whose cores are taken a pair at a time, starts
-    // above its step on the widest virtualized size of one family, and is grouped into memory
-    // domains on the widest of the other.
+    // every count, goes up in twos on the sizes whose cores are taken a pair at a time, reaches
+    // every count on the half-host size of one family, and is grouped into memory domains on the
+    // widest of the other.
     let core_rows: Vec<(&str, Vec<i64>, i64)> = vec![
         ("r5b.large", vec![1], 2),
         ("r5b.xlarge", vec![1, 2], 2),
@@ -452,14 +452,14 @@ async fn published_core_counts_boot_modes_and_feature_flags_are_per_type() {
         ("r5b.8xlarge", (1..=16).filter(|c| c % 2 == 0).collect(), 2),
         (
             "r5b.24xlarge",
-            (4..=48).filter(|c| c % 2 == 0).collect(),
+            (2..=48).filter(|c| c % 2 == 0).collect(),
             2,
         ),
         ("r5b.metal", (1..=48).collect(), 2),
         ("m8azn.medium", vec![1], 1),
         ("m8azn.xlarge", (1..=4).collect(), 1),
         ("m8azn.6xlarge", (1..=24).collect(), 1),
-        ("m8azn.12xlarge", core_counts_in_domains_of(48, 6), 1),
+        ("m8azn.12xlarge", (1..=48).collect(), 1),
         ("m8azn.24xlarge", core_counts_in_domains_of(96, 12), 1),
         ("m8azn.metal-24xl", (1..=96).collect(), 1),
     ];

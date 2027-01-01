@@ -139,12 +139,11 @@ pub(super) static FIFTH_GENERATION_INTEL_BLOCK_STORAGE_INSTANCE_TYPE_FACTS: &[Pu
         .traffic_mirroring(true)
         .host_features(true, false),
     PublishedInstanceTypeFacts::of("r5b.24xlarge")
-        // The largest virtualized size publishes its core counts from a QUARTER of its own — the
-        // smallest configuration its hardware is offered with — and then two at a time like every
-        // size between the `xlarge` and it, while the size that holds the whole host takes any
-        // count.
+        // The largest virtualized size publishes its core counts two at a time from the step
+        // itself, like every size between the `xlarge` and it — its cores sit on the host's two
+        // processor sockets and are taken one per socket, so the smallest configuration it is
+        // offered is one pair — while the size that holds the whole host takes any count.
         .cores_in_steps_of(2)
-        .cores_from(4)
         .ebs(60_000, 260_000, 60_000, 260_000)
         .shared_ebs_attachments(R5B_SHARED_EBS_ATTACHMENTS)
         .network("25 Gigabit")

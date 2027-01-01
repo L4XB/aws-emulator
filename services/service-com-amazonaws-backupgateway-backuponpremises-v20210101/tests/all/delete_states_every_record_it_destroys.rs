@@ -83,7 +83,10 @@ fn state_file() -> String {
 
 /// Every `//!` line of `text` as one run of words — the module documentation of a file,
 /// however its lines happen to wrap.
-fn module_doc(text: &str) -> String {
+///
+/// Shared with the other suites of this crate that are held against the source itself, so
+/// "what does this file's module doc state?" is asked one way.
+pub(crate) fn module_doc(text: &str) -> String {
     text.lines()
         .filter_map(|line| line.trim_end().strip_prefix("//!"))
         .flat_map(str::split_whitespace)

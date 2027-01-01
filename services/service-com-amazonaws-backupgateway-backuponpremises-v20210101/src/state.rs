@@ -1323,11 +1323,21 @@ impl StoredGateway {
     ///
     /// The ONE writer of that field after the record is minted, so every call this service
     /// carries out ON the appliance moves it the same way: a call whose write the appliance
-    /// itself applies (its software update, its maintenance window, its bandwidth throttle)
-    /// only takes effect because the appliance is reached, which is exactly the fact this
-    /// field states. A call that changes the cloud-side record alone — its display name, the
-    /// server it is linked to, its tags — reaches no appliance and leaves the field where it
-    /// stands, and so does every read.
+    /// itself applies — the software update it installs
+    /// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::update_gateway_software_now`]),
+    /// the maintenance window it applies updates in
+    /// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_maintenance_start_time`]),
+    /// the bandwidth schedule it throttles its transfers by
+    /// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_bandwidth_rate_limit_schedule`])
+    /// and the property mappings it applies to the entities of the hypervisor it serves
+    /// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_property_mappings`])
+    /// — only takes effect because the appliance is reached, which is exactly the fact this
+    /// field states. WHICH resource the request names does not enter into it: a call named by
+    /// the hypervisor an appliance serves is carried out on that appliance exactly as one
+    /// named by the gateway itself, and so moves the field of EVERY gateway serving that
+    /// hypervisor. A call that changes the cloud-side record alone — a gateway's display name,
+    /// the server it is linked to, its tags, a hypervisor's own metadata — reaches no
+    /// appliance and leaves the field where it stands, and so does every read.
     ///
     /// NEVER backwards: the field is the LATEST instant the appliance was heard from, so a
     /// call made with a clock reading behind what the record already carries leaves it

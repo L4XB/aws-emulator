@@ -6,8 +6,35 @@ Issue-Key: autoscaling__cloudformation.deploy-instance-refresh-update-replaces-t
 Issue-Finder-Service: com.amazonaws.autoscaling#AutoScaling_2011_01_01
 Issue-Trace-Services: com.amazonaws.autoscaling#AutoScaling_2011_01_01 com.amazonaws.cloudformation#CloudFormation
 Issue-Commit: b1c8962fd87851ece5209e1ce8c274fc9b8b78a3
+Issue-Resolution: FIXED — an instance refresh waited its `InstanceWarmup` after its LAST
+ replacement too, where there is no next instance to move on to, so a stack update held open for
+ the refresh of a single-instance group reported no terminal status for that whole period. The
+ warmup is now owed only where the refresh still has an instance to replace; this branch carries
+ the clause for a ROLLBACK of a group that has a WARM POOL (a rollback takes no warm-pool step, so
+ the pool's pending instances are not instances IT moves on to), mainline having landed the
+ group's own half while this was in review. The replay key is `fixed`; see "Resolution" below.
 
 # autoscaling__cloudformation: an AutoScalingInstanceRefresh stack update never settles — the check's poll of DescribeStacks/DescribeAutoScalingGroups never reaches a terminal state and the scenario times out
+
+## Resolution — FIXED
+
+* The difference: the group served one instance, the refresh replaced it, and then the refresh
+  stayed `InProgress` for the whole `InstanceWarmup` the update policy stated before reporting
+  `Successful`, so `DescribeStacks` reported no terminal status inside a client's poll loop.
+* The rule: `InstanceWarmup` is "a time period, in seconds, during which an instance refresh waits
+  before moving on to replacing the next instance after a new instance enters the `InService`
+  state", so the wait paces one replacement against the NEXT and a refresh with none left owes it
+  nothing; the wait at the END of a refresh is the separate member the model states for that end,
+  `BakeTime`. The instances a refresh moves on to are the members of its group it has left and,
+  after them, its warm pool's own — except for a rollback, which replaces back what the refresh
+  added to the group and takes no warm-pool step at all.
+* The code: `state/refresh_plan.rs` added the warmup to every step's due instant, the one after
+  the last replacement included. It is now gated on `has_a_replacement_left()`, whose warm-pool
+  half this branch excluded for a rolling-back refresh.
+* Covered by `tests/all/instance_refresh_warmup_paces_the_next_instance.rs` (the refresh DOES hold
+  for the warmup before the warm pool it moves on to) and
+  `tests/all/refresh_warmup_with_a_warm_pool.rs` (the rollback of such a refresh does not), beside
+  mainline's `tests/all/refresh_instance_warmup_between_replacements.rs` for a group with no pool.
 
 > _Note: this issue was identified against the code base at commit `b1c8962fd87851ece5209e1ce8c274fc9b8b78a3`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

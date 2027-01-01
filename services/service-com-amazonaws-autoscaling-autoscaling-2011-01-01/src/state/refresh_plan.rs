@@ -283,13 +283,20 @@ impl StoredInstanceRefresh {
     /// ([`Self::instance_warmup`]), so it stands between one replacement and the next and a
     /// refresh with none left has nothing to move on to. A member it is WAITING on is one it
     /// still means to replace ([`super::refresh_members`]), so it counts among them.
+    ///
+    /// A ROLLBACK moves on to no instance of the WARM POOL, whatever that pool still holds
+    /// pending: it replaces back the instances the refresh ADDED to the group, and the pool
+    /// prepares its own ([`AutoScalingState::advance_warm_pool_refresh`] takes no step for
+    /// one). So the instances it has left are the group's alone, and a rollback that has put
+    /// every one of them back has nothing to move on to either.
     #[must_use]
     pub fn has_a_replacement_left(&self) -> bool {
         !self.pending_instance_ids.is_empty()
-            || self
-                .warm_pool
-                .as_ref()
-                .is_some_and(|warm_pool| !warm_pool.pending_instance_ids.is_empty())
+            || (!self.is_rolling_back()
+                && self
+                    .warm_pool
+                    .as_ref()
+                    .is_some_and(|warm_pool| !warm_pool.pending_instance_ids.is_empty()))
     }
 
     /// Whether taking ONE of the `held` instances of a group configured for
@@ -514,7 +521,7 @@ impl AutoScalingState {
                         Duration::ZERO
                     };
                     let checkpoint_hold = if rolling_back {
-                        std::time::Duration::ZERO
+                        Duration::ZERO
                     } else {
                         progressed_to = Some(refresh.percentage_complete);
                         refresh.checkpoint_hold(percentage_before, refresh.percentage_complete)

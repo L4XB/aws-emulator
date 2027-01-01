@@ -1932,6 +1932,16 @@ pub(crate) const NOT_STABILIZED: &str = crate::state::provisioning::HANDLER_ERRO
 /// confusing refusal of the application's delete. Only the read that says the environment
 /// is GONE ends the wait successfully: a read that answers nothing about it is not
 /// evidence the termination finished.
+///
+/// The wait is the same whether THIS call started the termination or found one already
+/// running. What a delete asks for is the resource reaching the deleted state, so a
+/// termination already in flight — one a client asked for itself, or one an earlier attempt
+/// at this delete started — is a delete that is already being carried out: Elastic Beanstalk
+/// refuses a second `TerminateEnvironment` for an environment that is not `Ready`, and
+/// reporting that refusal as a failed delete would leave a stack that cannot be deleted at
+/// all for a client that took part of its own estate down first. A refusal therefore stands
+/// only where the environment is STILL live when the wait runs out, which is the refusal of a
+/// delete nothing is carrying out.
 pub(crate) async fn terminate_eb_environment(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -1941,7 +1951,7 @@ pub(crate) async fn terminate_eb_environment(
         "EnvironmentName".to_string(),
         physical_resource_id.to_string(),
     )];
-    let terminated = call_query(
+    let refused = call_query(
         ctx,
         ELASTIC_BEANSTALK_SIGNING_NAME,
         region,
@@ -1949,14 +1959,10 @@ pub(crate) async fn terminate_eb_environment(
         "TerminateEnvironment",
         &parameters,
     )
-    .await;
-    if let Err(refusal) = terminated {
-        return match describe_eb_environment(ctx, region, physical_resource_id).await {
-            Ok(None) => Ok(()),
-            _ => Err(refusal),
-        };
-    }
-    // The termination was ACCEPTED; it finishes a moment later.
+    .await
+    .err();
+    // The termination was ACCEPTED, or one was already running; either way it finishes a
+    // moment later.
     for _ in 0..ENVIRONMENT_TERMINATION_CHECKS {
         if matches!(
             describe_eb_environment(ctx, region, physical_resource_id).await,
@@ -1966,13 +1972,13 @@ pub(crate) async fn terminate_eb_environment(
         }
         ::tokio::time::sleep(ENVIRONMENT_TERMINATION_CHECK_INTERVAL).await;
     }
-    Err(Refusal {
+    Err(refused.unwrap_or_else(|| Refusal {
         code: NOT_STABILIZED.to_string(),
         message: format!(
             "the termination of environment {physical_resource_id} had not finished within the \
              wait this deletion gives it, so the environment is still running"
         ),
-    })
+    }))
 }
 
 /// The application an `AWS::ElasticBeanstalk::ApplicationVersion` belongs to: the

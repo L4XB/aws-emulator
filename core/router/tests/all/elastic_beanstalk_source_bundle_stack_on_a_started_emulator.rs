@@ -13,9 +13,10 @@
 //! `DescribeEnvironmentHealth(AttributeNames=["All"])` settling on `Ready` with a running
 //! `HealthStatus`.
 //!
-//! Who holds that rule now: the owning crate's own suite
-//! (`services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/tests/all/declared_estate_deploy_settles.rs`),
-//! which drives the SAME loop with CloudFormation, Amazon S3, IAM, Amazon EC2, Amazon EC2 Auto
+//! Who holds that rule now: the owning crate's own suites
+//! (`services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/tests/all/declared_estate_deploy_settles.rs`
+//! for the create side and `.../declared_estate_teardown_settles.rs` for the delete side),
+//! which drive the SAME loop with CloudFormation, Amazon S3, IAM, Amazon EC2, Amazon EC2 Auto
 //! Scaling and Elastic Load Balancing mounted beside Elastic Beanstalk on one engine — the
 //! assembled emulator's own arrangement — over a wider table than this file carried: who decides
 //! the environment's AND the application's names, how the environment reads the service role the
@@ -28,9 +29,9 @@
 //! own boot-and-serve check.
 //!
 //! Why it is empty: this crate's one integration-test target links every service crate of the
-//! workspace, and the x86-64 release refuses to link a binary whose code reaches further than
-//! the limit the merge gate measures — a binary that does not link blocks every release. A
-//! driving that the owning crate's own test binary can carry is where that reach is bought most
+//! workspace, and the x86-64 release refuses to link a binary whose code reaches further than the
+//! limit the merge gate measures — a binary that does not link blocks every release. A driving
+//! that the owning crate's own test binary can carry is where that reach is bought most
 //! cheaply, which is the same trade the hundreds of husks beside this file record. It asserts
 //! nothing, on purpose.
 //!

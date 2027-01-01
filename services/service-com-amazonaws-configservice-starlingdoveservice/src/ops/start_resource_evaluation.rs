@@ -8,9 +8,9 @@
 //!
 //! What IS decided here is whether there is a resource to evaluate at all: the definition
 //! has to be an instance of the resource type's CloudFormation schema
-//! ([`crate::state::resource_configuration_schema`]), so a definition carrying a value of
-//! another JSON type than that schema states for a property is refused as an invalid
-//! parameter value and nothing is persisted for it.
+//! ([`crate::state::resource_configuration_schema`]), so a definition carrying a member that
+//! schema states no property for, or a value of another JSON type than that schema states for
+//! a property, is refused as an invalid parameter value and nothing is persisted for it.
 //!
 //! The evaluation's OUTCOME is NOT decided here: deciding it means running every
 //! proactive Config rule against the resource details, which this emulator has no rule
@@ -213,15 +213,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A resource definition is evaluated against the schema of the resource type it was
-        // submitted for, and that schema states the JSON type of every property's value: a
-        // definition carrying a value of another type under one is no instance of the type,
-        // so there is no resource for the proactive rules to be run against and nothing is
-        // recorded for it.
-        if crate::state::property_of_another_type(
-            &input.resource_details.resource_type,
-            &configuration,
-        )
-        .is_some()
+        // submitted for, and that schema states both WHICH properties the type has and the
+        // JSON type of each of their values: a definition carrying a member the schema states
+        // no property for, or a value of another type under one of them, is no instance of
+        // the type, so there is no resource for the proactive rules to be run against and
+        // nothing is recorded for it.
+        if crate::state::schema_mismatch(&input.resource_details.resource_type, &configuration)
+            .is_some()
         {
             return Err(
                 StartResourceEvaluationErrorModeled::InvalidParameterValueException(

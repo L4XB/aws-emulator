@@ -480,7 +480,9 @@ async fn a_window_bound_taken_from_a_reported_start_instant_selects_that_evaluat
                 "ResourceDetails": {
                     "ResourceId": resource_id,
                     "ResourceType": EC2_VOLUME,
-                    "ResourceConfiguration": json!({ "Name": resource_id }).to_string(),
+                    // A property the volume type's schema states, since a definition is held
+                    // to that schema before an evaluation is started.
+                    "ResourceConfiguration": json!({ "Size": 8 }).to_string(),
                 },
             }),
         )

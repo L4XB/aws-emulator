@@ -5,9 +5,10 @@
 //!
 //! `StartResourceEvaluation` evaluates `ResourceDetails$ResourceConfiguration` "as per the
 //! resource configuration schema type", whose only published value is a CloudFormation
-//! resource schema; such a schema states the JSON type of every property's value, so a
-//! definition carrying a value of another JSON type under a property is no resource of the
-//! type at all. This suite pins that rule over a TABLE whose rows differ along the JSON type
+//! resource schema; such a schema states WHICH properties the type has and the JSON type of
+//! each of their values, so a definition carrying a member the schema states no property for,
+//! or a value of another JSON type under a property, is no resource of the type at all. This
+//! suite pins that rule over a TABLE whose rows differ along the JSON type
 //! the schema states and the type the definition wrote, across resource types and across the
 //! properties of one type — and pins what a refusal does to the evaluation context it named:
 //! the refused request starts nothing, so nothing is listed under that context, and the same
@@ -84,9 +85,9 @@ fn mismatch_message(resource_type: &str) -> String {
 async fn a_definition_of_another_json_type_than_the_schema_states_is_refused() {
     // Rows differ along the JSON type the property's schema states (boolean, string,
     // integer, array, object), the type the definition wrote instead, and the resource
-    // type whose schema is read — plus the definitions that ARE instances, including the
-    // properties no schema this emulator records covers and a resource type it records no
-    // schema for at all.
+    // type whose schema is read — plus a definition carrying members the type's schema
+    // states no property for, the definitions that ARE instances, and a resource type this
+    // emulator records no schema for at all.
     let cases = [
         SchemaCase {
             // The one the recorded flow sends: a subnet's `MapPublicIpOnLaunch` boolean
@@ -155,10 +156,9 @@ async fn a_definition_of_another_json_type_than_the_schema_states_is_refused() {
             matches: true,
         },
         SchemaCase {
-            // A resource's own description carries members no CloudFormation schema
-            // declares as properties; those are not held to a type this emulator does not
-            // record one for.
-            name: "members the type's schema declares no property for",
+            // A resource's own description carries members no CloudFormation schema states a
+            // property for; a definition holding one is no instance of the type.
+            name: "members the type's schema states no property for",
             resource_type: "AWS::EC2::Subnet",
             configuration: json!({
                 "SubnetId": "subnet-0123456789abcdef0",
@@ -166,7 +166,7 @@ async fn a_definition_of_another_json_type_than_the_schema_states_is_refused() {
                 "AvailableIpAddressCount": 251,
                 "DefaultForAz": false,
             }),
-            matches: true,
+            matches: false,
         },
         SchemaCase {
             name: "a resource type this emulator records no schema for",

@@ -13,7 +13,15 @@
 //! invalid parameter value and persists nothing, so nothing is listed under the evaluation
 //! context the refused request named.
 //!
-//! What is judged is the JSON type of a value, never its contents: whether the string under a
+//! A schema states two things about a document, and both are asked here:
+//!
+//! * WHICH properties the type has at all — a schema's `properties` are the complete set of
+//!   members a definition of that type may carry, so a definition carrying a member the schema
+//!   states no property for (a field of the owning service's own describe answer, say) is no
+//!   instance of the type either; and
+//! * the JSON TYPE of each of those properties' values.
+//!
+//! What is judged of a value is its JSON type, never its contents: whether the string under a
 //! name property names an existing resource, whether a number sits inside a published range and
 //! whether an object carries the members its own property type declares are questions about a
 //! resource of the type, not about whether the document is one.
@@ -33,7 +41,15 @@
 //! states is not recorded and a guess would refuse a definition the service accepts. Adding a
 //! type is adding its rows.
 //!
-//! A property carrying JSON `null` carries no value, so there is nothing to judge under it.
+//! Which members a type HAS is decidable only from a row that lists the type's property set in
+//! FULL, so each row says whether it does ([`ResourceSchemaProperties::states_every_property`]).
+//! A row has to be complete to be safe there — a property the schema states but the row omits
+//! would refuse a definition the real service accepts — so the complete rows are the types whose
+//! schemas state few enough properties to carry in full, and the rest carry the properties whose
+//! JSON type is recorded and leave the membership question unanswered.
+//!
+//! A property carrying JSON `null` carries no value, so there is nothing to judge under it; a
+//! member the schema states no property for is judged by its NAME, whatever it carries.
 
 use ::serde_json::Value;
 
@@ -82,6 +98,11 @@ pub struct ResourceSchemaProperties {
     /// The resource type the rows below are the schema of, spelled as
     /// `ResourceDetails$ResourceType` carries it.
     pub resource_type: &'static str,
+    /// Whether [`Self::properties`] is the WHOLE property set the type's schema states, so a
+    /// member outside it is a member the type does not have. `false` where the row carries the
+    /// properties whose JSON type is recorded and the type states more besides: then a member
+    /// outside the row is not known to be undeclared and is left unjudged.
+    pub states_every_property: bool,
     /// One entry per property the type's schema declares a JSON type for.
     pub properties: &'static [(&'static str, PropertyType)],
 }
@@ -90,9 +111,12 @@ pub struct ResourceSchemaProperties {
 /// resource type, listing its properties with the JSON type the *AWS resource and property
 /// types reference* states for each.
 pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
-    // AWS::EC2::Subnet — "AWS::EC2::Subnet" in the resource and property types reference.
+    // AWS::EC2::Subnet — "AWS::EC2::Subnet" in the resource and property types reference,
+    // whose Properties and Return values sections together are the rows below: the type's
+    // whole property set.
     ResourceSchemaProperties {
         resource_type: "AWS::EC2::Subnet",
+        states_every_property: true,
         properties: &[
             ("AssignIpv6AddressOnCreation", PropertyType::Boolean),
             ("AvailabilityZone", PropertyType::String),
@@ -116,9 +140,12 @@ pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
             ("VpcId", PropertyType::String),
         ],
     },
-    // AWS::EC2::VPC — "AWS::EC2::VPC" in the resource and property types reference.
+    // AWS::EC2::VPC — "AWS::EC2::VPC" in the resource and property types reference, whose
+    // Properties and Return values sections together are the rows below: the type's whole
+    // property set.
     ResourceSchemaProperties {
         resource_type: "AWS::EC2::VPC",
+        states_every_property: true,
         properties: &[
             ("CidrBlock", PropertyType::String),
             ("CidrBlockAssociations", PropertyType::Array),
@@ -135,22 +162,29 @@ pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
         ],
     },
     // AWS::EC2::SecurityGroup — "AWS::EC2::SecurityGroup" in the resource and property types
-    // reference.
+    // reference, whose Properties and Return values sections together are the rows below (the
+    // return values are the group's `GroupId` and the `Id` of the same group): the type's whole
+    // property set.
     ResourceSchemaProperties {
         resource_type: "AWS::EC2::SecurityGroup",
+        states_every_property: true,
         properties: &[
             ("GroupDescription", PropertyType::String),
             ("GroupId", PropertyType::String),
             ("GroupName", PropertyType::String),
+            ("Id", PropertyType::String),
             ("SecurityGroupEgress", PropertyType::Array),
             ("SecurityGroupIngress", PropertyType::Array),
             ("Tags", PropertyType::Array),
             ("VpcId", PropertyType::String),
         ],
     },
-    // AWS::EC2::Volume — "AWS::EC2::Volume" in the resource and property types reference.
+    // AWS::EC2::Volume — "AWS::EC2::Volume" in the resource and property types reference, whose
+    // Properties and Return values sections together are the rows below: the type's whole
+    // property set.
     ResourceSchemaProperties {
         resource_type: "AWS::EC2::Volume",
+        states_every_property: true,
         properties: &[
             ("AutoEnableIO", PropertyType::Boolean),
             ("AvailabilityZone", PropertyType::String),
@@ -167,9 +201,12 @@ pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
             ("VolumeType", PropertyType::String),
         ],
     },
-    // AWS::S3::Bucket — "AWS::S3::Bucket" in the resource and property types reference.
+    // AWS::S3::Bucket — "AWS::S3::Bucket" in the resource and property types reference. The
+    // type states more properties than the rows below (one per further configuration a bucket
+    // carries), so these are the ones whose JSON type is recorded.
     ResourceSchemaProperties {
         resource_type: "AWS::S3::Bucket",
+        states_every_property: false,
         properties: &[
             ("AccessControl", PropertyType::String),
             ("Arn", PropertyType::String),
@@ -189,9 +226,11 @@ pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
         ],
     },
     // AWS::DynamoDB::Table — "AWS::DynamoDB::Table" in the resource and property types
-    // reference.
+    // reference. The type states more properties than the rows below, so these are the ones
+    // whose JSON type is recorded.
     ResourceSchemaProperties {
         resource_type: "AWS::DynamoDB::Table",
+        states_every_property: false,
         properties: &[
             ("Arn", PropertyType::String),
             ("AttributeDefinitions", PropertyType::Array),
@@ -210,9 +249,12 @@ pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
             ("TimeToLiveSpecification", PropertyType::Object),
         ],
     },
-    // AWS::IAM::Role — "AWS::IAM::Role" in the resource and property types reference.
+    // AWS::IAM::Role — "AWS::IAM::Role" in the resource and property types reference. The type
+    // states more properties than the rows below (the role's trust policy among them), so these
+    // are the ones whose JSON type is recorded.
     ResourceSchemaProperties {
         resource_type: "AWS::IAM::Role",
+        states_every_property: false,
         properties: &[
             ("Arn", PropertyType::String),
             ("Description", PropertyType::String),
@@ -227,9 +269,11 @@ pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
         ],
     },
     // AWS::Lambda::Function — "AWS::Lambda::Function" in the resource and property types
-    // reference.
+    // reference. The type states more properties than the rows below, so these are the ones
+    // whose JSON type is recorded.
     ResourceSchemaProperties {
         resource_type: "AWS::Lambda::Function",
+        states_every_property: false,
         properties: &[
             ("Architectures", PropertyType::Array),
             ("Arn", PropertyType::String),
@@ -250,14 +294,21 @@ pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
             ("VpcConfig", PropertyType::Object),
         ],
     },
-    // AWS::SQS::Queue — "AWS::SQS::Queue" in the resource and property types reference.
+    // AWS::SQS::Queue — "AWS::SQS::Queue" in the resource and property types reference, whose
+    // Properties and Return values sections together are the rows below — the queue's name and
+    // every settable attribute of it bar the access policy, which types of its own carry, plus
+    // the tags and the read-only ARN and URL: the type's whole property set, the same one this
+    // workspace's pre-deployment validation of the type records.
     ResourceSchemaProperties {
         resource_type: "AWS::SQS::Queue",
+        states_every_property: true,
         properties: &[
             ("Arn", PropertyType::String),
             ("ContentBasedDeduplication", PropertyType::Boolean),
+            ("DeduplicationScope", PropertyType::String),
             ("DelaySeconds", PropertyType::Integer),
             ("FifoQueue", PropertyType::Boolean),
+            ("FifoThroughputLimit", PropertyType::String),
             ("KmsDataKeyReusePeriodSeconds", PropertyType::Integer),
             ("KmsMasterKeyId", PropertyType::String),
             ("MaximumMessageSize", PropertyType::Integer),
@@ -265,15 +316,19 @@ pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
             ("QueueName", PropertyType::String),
             ("QueueUrl", PropertyType::String),
             ("ReceiveMessageWaitTimeSeconds", PropertyType::Integer),
+            ("RedriveAllowPolicy", PropertyType::Object),
             ("RedrivePolicy", PropertyType::Object),
             ("SqsManagedSseEnabled", PropertyType::Boolean),
             ("Tags", PropertyType::Array),
             ("VisibilityTimeout", PropertyType::Integer),
         ],
     },
-    // AWS::SNS::Topic — "AWS::SNS::Topic" in the resource and property types reference.
+    // AWS::SNS::Topic — "AWS::SNS::Topic" in the resource and property types reference. The
+    // type states more properties than the rows below (the delivery and archive policies among
+    // them), so these are the ones whose JSON type is recorded.
     ResourceSchemaProperties {
         resource_type: "AWS::SNS::Topic",
+        states_every_property: false,
         properties: &[
             ("ContentBasedDeduplication", PropertyType::Boolean),
             ("DisplayName", PropertyType::String),
@@ -287,13 +342,17 @@ pub const RESOURCE_SCHEMA_PROPERTIES: &[ResourceSchemaProperties] = &[
     },
 ];
 
-/// The properties of `resource_type` whose JSON type this emulator records, in the order the
-/// catalogue states them; empty for a type it holds no schema for.
-pub fn schema_of(resource_type: &str) -> &'static [(&'static str, PropertyType)] {
+/// The catalogue's row for `resource_type`; `None` for a type it holds no schema for.
+pub fn schema_row(resource_type: &str) -> Option<&'static ResourceSchemaProperties> {
     RESOURCE_SCHEMA_PROPERTIES
         .iter()
         .find(|schema| schema.resource_type == resource_type)
-        .map_or(&[], |schema| schema.properties)
+}
+
+/// The properties of `resource_type` whose JSON type this emulator records, in the order the
+/// catalogue states them; empty for a type it holds no schema for.
+pub fn schema_of(resource_type: &str) -> &'static [(&'static str, PropertyType)] {
+    schema_row(resource_type).map_or(&[], |schema| schema.properties)
 }
 
 /// The first property of `configuration` whose value is of another JSON type than the schema of
@@ -318,6 +377,62 @@ pub fn property_of_another_type<'a>(
             }
             Some((*property, *declared, value))
         })
+}
+
+/// The first member of `configuration` the schema of `resource_type` states no property for,
+/// for a type whose whole property set this emulator records
+/// ([`ResourceSchemaProperties::states_every_property`]); `None` for a type with no such row and
+/// for a definition every member of which the schema states.
+///
+/// A member is judged by its NAME — it is a member the type does not have, whatever it carries —
+/// and the members are read in the document's own order.
+pub fn property_the_schema_does_not_state<'a>(
+    resource_type: &str,
+    configuration: &'a Value,
+) -> Option<&'a str> {
+    let schema = schema_row(resource_type).filter(|schema| schema.states_every_property)?;
+    configuration
+        .as_object()?
+        .keys()
+        .find(|member| {
+            !schema
+                .properties
+                .iter()
+                .any(|(property, _)| property == member)
+        })
+        .map(String::as_str)
+}
+
+/// Why a resource definition is no instance of the CloudFormation schema of the resource type it
+/// was submitted for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SchemaMismatch<'a> {
+    /// A member the type's schema states no property for, as
+    /// [`property_the_schema_does_not_state`] reads it.
+    MemberOutsideTheSchema(&'a str),
+    /// A property carrying a value of another JSON type than the schema states for it, as
+    /// [`property_of_another_type`] reads it.
+    PropertyOfAnotherType(&'static str, PropertyType, &'a Value),
+}
+
+/// Whether `configuration` is an instance of the schema of `resource_type`, as far as this
+/// emulator records that schema: `Some` with what makes it none, `None` when it is one.
+///
+/// Both halves of what a schema states are asked — the properties the type has, and the JSON
+/// type of each — and a value of another type is reported before a member outside the schema, so
+/// one definition is always refused for the same reason.
+pub fn schema_mismatch<'a>(
+    resource_type: &str,
+    configuration: &'a Value,
+) -> Option<SchemaMismatch<'a>> {
+    if let Some((property, declared, value)) = property_of_another_type(resource_type, configuration)
+    {
+        return Some(SchemaMismatch::PropertyOfAnotherType(
+            property, declared, value,
+        ));
+    }
+    property_the_schema_does_not_state(resource_type, configuration)
+        .map(SchemaMismatch::MemberOutsideTheSchema)
 }
 
 /// How Config words `InvalidParameterValueException` for a resource definition that is not an
@@ -394,7 +509,7 @@ mod tests {
                 None,
             ),
             (
-                "a property the catalogue does not cover",
+                "a member the schema states no property for, which has no stated type to hold to",
                 "AWS::EC2::Subnet",
                 json!({ "AvailableIpAddressCount": 251, "State": "available" }),
                 None,
@@ -436,6 +551,118 @@ mod tests {
                 "case {resource_type:?}: the sentence must name the type held to, got {message:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_member_the_schema_states_no_property_for_is_found() {
+        // Rows differ along WHICH member is outside the schema and which recorded type's
+        // whole property set is read, including a type whose row is a subset (so membership
+        // is not decided) and one the catalogue holds no schema for at all.
+        let cases: [(&str, &str, Value, Option<&str>); 9] = [
+            // The fields a subnet's own description carries beside the type's properties.
+            (
+                "a describe-only field beside the type's properties",
+                "AWS::EC2::Subnet",
+                json!({
+                    "VpcId": "vpc-0123456789abcdef0",
+                    "CidrBlock": "10.42.1.0/24",
+                    "AvailableIpAddressCount": 251,
+                }),
+                Some("AvailableIpAddressCount"),
+            ),
+            (
+                "a describe-only field carrying no value",
+                "AWS::EC2::Subnet",
+                json!({ "State": Value::Null }),
+                Some("State"),
+            ),
+            (
+                "a member of another type's schema",
+                "AWS::EC2::VPC",
+                json!({ "CidrBlock": "10.42.0.0/16", "MapPublicIpOnLaunch": false }),
+                Some("MapPublicIpOnLaunch"),
+            ),
+            (
+                "a member no resource type states",
+                "AWS::EC2::Volume",
+                json!({ "Size": 8, "Name": "data" }),
+                Some("Name"),
+            ),
+            (
+                "a queue attribute the type carries under a type of its own",
+                "AWS::SQS::Queue",
+                json!({ "QueueName": "orders", "Policy": { "Version": "2012-10-17" } }),
+                Some("Policy"),
+            ),
+            // Definitions every member of which the schema states, and the rows that do not
+            // decide membership at all.
+            (
+                "every member a property of the type",
+                "AWS::EC2::Subnet",
+                json!({
+                    "VpcId": "vpc-0123456789abcdef0",
+                    "CidrBlock": "10.42.1.0/24",
+                    "SubnetId": "subnet-0123456789abcdef0",
+                    "MapPublicIpOnLaunch": false,
+                }),
+                None,
+            ),
+            (
+                "an empty definition",
+                "AWS::EC2::Subnet",
+                json!({}),
+                None,
+            ),
+            (
+                "a type whose row carries only the properties whose JSON type is recorded",
+                "AWS::S3::Bucket",
+                json!({ "BucketName": "bucket", "ReplicationConfiguration": { "Role": "r" } }),
+                None,
+            ),
+            (
+                "a resource type the catalogue holds no schema for",
+                "MyOrg::MyService::MyResource",
+                json!({ "Property": "value" }),
+                None,
+            ),
+        ];
+
+        for (case, resource_type, configuration, expected) in cases {
+            let found = property_the_schema_does_not_state(resource_type, &configuration);
+            assert_eq!(
+                found, expected,
+                "case {case:?}: expected the member outside the schema {expected:?}, got \
+                 {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_halves_of_the_schema_are_asked_of_a_definition() {
+        let subnet = "AWS::EC2::Subnet";
+        let of_another_type = json!({ "MapPublicIpOnLaunch": "false", "State": "available" });
+        assert_eq!(
+            schema_mismatch(subnet, &of_another_type),
+            Some(SchemaMismatch::PropertyOfAnotherType(
+                "MapPublicIpOnLaunch",
+                PropertyType::Boolean,
+                &json!("false"),
+            )),
+            "case \"a stated property of another type\": expected the type mismatch to be \
+             reported first"
+        );
+        let outside = json!({ "MapPublicIpOnLaunch": false, "SubnetArn": "arn:aws:ec2:::subnet/s" });
+        assert_eq!(
+            schema_mismatch(subnet, &outside),
+            Some(SchemaMismatch::MemberOutsideTheSchema("SubnetArn")),
+            "case \"a member outside the schema\": expected that member to be reported"
+        );
+        let instance = json!({ "VpcId": "vpc-0123456789abcdef0", "MapPublicIpOnLaunch": false });
+        assert_eq!(
+            schema_mismatch(subnet, &instance),
+            None,
+            "case \"an instance of the schema\": expected no mismatch"
+        );
     }
 
     #[test]

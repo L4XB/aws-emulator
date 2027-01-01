@@ -87,13 +87,17 @@ fn resource_details(resource_id: &str, resource_type: &str, configuration: &Valu
 }
 
 /// A minimal PROACTIVE `StartResourceEvaluation` body for one resource.
+///
+/// The definition carries the one property every resource type these rows use states — the
+/// type's `Tags` — because a definition is evaluated against the resource type's schema and a
+/// member no schema of the type states is refused before anything is started.
 fn start_request(resource_id: &str, resource_type: &str) -> Value {
     json!({
         "EvaluationMode": PROACTIVE,
         "ResourceDetails": resource_details(
             resource_id,
             resource_type,
-            &json!({ "Name": resource_id }),
+            &json!({ "Tags": [{ "Key": "Name", "Value": resource_id }] }),
         ),
     })
 }
@@ -667,7 +671,7 @@ async fn a_retry_with_the_same_client_token_performs_no_further_actions() {
         ("a different ResourceConfiguration", {
             let mut changed = request.clone();
             changed["ResourceDetails"]["ResourceConfiguration"] =
-                json!(json!({ "Name": "something-else" }).to_string());
+                json!(json!({ "Tags": [{ "Key": "Name", "Value": "something-else" }] }).to_string());
             changed
         }),
         ("a different EvaluationContextIdentifier", {

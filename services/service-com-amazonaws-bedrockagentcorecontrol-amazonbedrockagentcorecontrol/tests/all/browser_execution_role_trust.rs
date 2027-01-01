@@ -30,15 +30,15 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::Role;
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 
 /// The Region every request here is signed for.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The service principal an AgentCore execution role's trust policy has to admit
 /// (`awsService.cloudTrailEventSource` of this service's own model).
-const AGENTCORE_PRINCIPAL: &str = "bedrock-agentcore.amazonaws.com";
+pub(crate) const AGENTCORE_PRINCIPAL: &str = "bedrock-agentcore.amazonaws.com";
 
 /// Another service's principal, which an AgentCore role's trust policy naming only it does
 /// not admit.
-const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
+pub(crate) const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
 
 /// How this service words a BROWSER role it cannot take on: the sentence is fixed, naming the
 /// resource whose role failed, and the caller's own `executionRoleArn` is the only part of it
@@ -52,7 +52,12 @@ fn role_refusal(role_arn: &str) -> String {
 
 /// The control plane with IAM beside it on one shared engine, so the role a create names is
 /// resolved against the roles that service really holds.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+///
+/// Visible to the crate's other suites about an execution role: the SANDBOX and MEMORY
+/// families resolve the same role through the same IAM
+/// (`tests/all/sandbox_and_memory_execution_role_trust.rs`) and drive this harness rather
+/// than a second copy of it.
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::default();
     router.register_service(agentcore::EmulatedService::new(Arc::clone(&engine)));
@@ -65,20 +70,35 @@ fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 }
 
 async fn send(router: &MultiServiceRouter, uri: &str, body: &Value) -> (u16, Value) {
+    call(router, "PUT", uri, body).await
+}
+
+/// The same request under the method the route is bound to, for the families whose create is
+/// not a `PUT`. A `Value::Null` body sends no body at all, which is what a read's route takes.
+pub(crate) async fn call(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: &Value,
+) -> (u16, Value) {
     let authorization = format!(
         "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/bedrock-agentcore/\
          aws4_request, SignedHeaders=host, Signature=abc"
     );
-    let request = http::Request::builder()
-        .method("PUT")
+    let mut request = http::Request::builder()
+        .method(method)
         .uri(uri)
         .header("authorization", authorization)
-        .header("host", "bedrock-agentcore-control.amazonaws.com")
-        .header("content-type", "application/json")
-        .body(Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
+        .header("host", "bedrock-agentcore-control.amazonaws.com");
+    if !body.is_null() {
+        request = request.header("content-type", "application/json");
+    }
+    let payload = if body.is_null() {
+        Bytes::new()
+    } else {
+        Bytes::from(serde_json::to_vec(body).expect("the request body serializes"))
+    };
+    let request = request.body(payload).expect("a well-formed request");
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let parsed = if response.body().is_empty() {
@@ -91,7 +111,11 @@ async fn send(router: &MultiServiceRouter, uri: &str, body: &Value) -> (u16, Val
 
 /// Record the role `name` in IAM's own store, carrying a trust policy that admits
 /// `principals`, and answer the ARN IAM holds it under.
-fn given_role(engine: &Arc<engine::InMemoryEngine>, name: &str, principals: &[&str]) -> String {
+pub(crate) fn given_role(
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    principals: &[&str],
+) -> String {
     let arn = format!(
         "arn:aws:iam::{}:role/{name}",
         ::engine::emulator_account_id()
@@ -127,14 +151,14 @@ fn given_role(engine: &Arc<engine::InMemoryEngine>, name: &str, principals: &[&s
     arn
 }
 
-fn text(body: &Value, member: &str) -> String {
+pub(crate) fn text(body: &Value, member: &str) -> String {
     body.get(member)
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
 }
 
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or("<no __type>")
@@ -145,7 +169,7 @@ fn error_code(body: &Value) -> String {
 }
 
 /// What a row's `executionRoleArn` names.
-enum NamedRole {
+pub(crate) enum NamedRole {
     /// A role IAM holds, whose trust policy admits these principals.
     Held(&'static [&'static str]),
     /// An ARN naming no role of this account, built over this `role/…` resource — a bare

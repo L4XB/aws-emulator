@@ -13,8 +13,10 @@
 //!
 //! A suite that sends such a request to read the answer the OPERATION gives it therefore signs
 //! as a principal the policies allow: an IAM user holding an inline `Allow` of every action of
-//! this endpoint's namespace on every resource, recorded in the IAM store of the suite's own
-//! engine the way `iam:CreateUser`, `iam:CreateAccessKey` and `iam:PutUserPolicy` record one.
+//! this endpoint's namespace on every resource — and of the further actions a create of this
+//! endpoint performs on the caller's behalf, which are decided against the caller's own
+//! documents too ([`DEPENDENT_ACTIONS`]) — recorded in the IAM store of the suite's own engine
+//! the way `iam:CreateUser`, `iam:CreateAccessKey` and `iam:PutUserPolicy` record one.
 //! Nothing else about those suites changes: every grant is in force, so each one's calls reach
 //! the operation exactly as they did when they were signed with the published credential.
 
@@ -36,6 +38,13 @@ const POLICY_NAME: &str = "allow-agentcore";
 /// This endpoint's IAM action namespace: its `sigv4Name` and `arnNamespace`
 /// (`smithy_query(query="service_info")`).
 const ACTION_PREFIX: &str = "bedrock-agentcore";
+
+/// The actions BESIDE this endpoint's own that a create of it performs for the caller, and so
+/// decides against the caller's documents as well: handing this service a role it then runs as
+/// is `iam:PassRole` on that role, and resolving the function a code-based evaluator would
+/// invoke is `lambda:GetFunction` on that function
+/// (`src/service/dependent_grants.rs`). A principal whose calls are allowed holds them too.
+const DEPENDENT_ACTIONS: [&str; 2] = ["iam:PassRole", "lambda:GetFunction"];
 
 /// Record the IAM user [`AUTHORIZED_KEY_ID`] belongs to, with an inline policy allowing every
 /// action of this endpoint's namespace on every resource, in `engine`'s IAM store — and answer
@@ -77,7 +86,8 @@ pub(crate) fn given_authorized_caller(engine: &engine::InMemoryEngine) -> String
                 policy_name: POLICY_NAME.to_string(),
                 policy_document: format!(
                     r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow",
-                     "Action":"{ACTION_PREFIX}:*","Resource":"*"}}]}}"#
+                     "Action":["{ACTION_PREFIX}:*","{}","{}"],"Resource":"*"}}]}}"#,
+                    DEPENDENT_ACTIONS[0], DEPENDENT_ACTIONS[1]
                 ),
             },
         )]),

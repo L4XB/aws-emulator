@@ -368,6 +368,113 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     })
 }
 
+/// Which of IAM's rules withholds `action` on `resource` from the principal THIS REQUEST
+/// speaks for, and `None` when nothing this emulator holds withholds it.
+///
+/// The decision for a grant a request needs BESIDE this endpoint's own action — the
+/// `iam:PassRole` a caller performs by handing this service a role to run as, and the action
+/// of another service this service performs in the caller's name while it serves the request.
+/// Such a grant is a fact about the CALLING principal, so it is decided from the same three
+/// pieces every refusal here is ([`refusal`]): who the request speaks for ([`caller`]), the
+/// identity-based documents in force on it, and the tree's one shared evaluation of those
+/// documents — against the ARN the further action names rather than against the resource the
+/// route addressed.
+///
+/// The grant question is the resource-scoped one ([`Scope::Resource`]): the ARN is one the
+/// handler resolved from the request, so a statement whose resource element does not cover it
+/// grants nothing for it.
+///
+/// `None` where nothing can be SHOWN about the caller, the same reading [`refusal`] takes: a
+/// principal carrying no readable document at all, one carrying a grant this emulator cannot
+/// read, or the account's own published credential, which stands in for the authority the
+/// account has over its own resources.
+///
+/// Call it with no guard of this service's own store held: it reads the identity stores.
+#[must_use]
+pub fn caller_withheld<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    action: &str,
+    resource: &str,
+) -> Option<String> {
+    let caller = caller(engine, ctx);
+    if caller.documents.is_empty() && caller.boundary.is_none() && caller.identity_is_unbounded(true)
+    {
+        return None;
+    }
+    withheld(
+        &caller,
+        &iam::Request::new(action, resource, &[]),
+        action,
+        Scope::Resource,
+        true,
+    )
+}
+
+/// The principal a refusal of such a grant blames, beside the rule that withheld it: the one
+/// [`request_principal`] answers, so one request cannot be blamed on two principals.
+///
+/// Answered together with the rule so a handler that refuses a withheld grant states both
+/// without resolving the caller twice.
+#[must_use]
+pub fn caller_denial<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    action: &str,
+    resource: &str,
+) -> Option<String> {
+    let withheld = caller_withheld(engine, ctx, action, resource)?;
+    Some(iam::not_authorized_by_identity_policy(
+        &request_principal(engine, ctx),
+        action,
+        resource,
+        &withheld,
+    ))
+}
+
+/// Which of IAM's rules withholds `action` from the ROLE `role_arn` over EVERY resource, and
+/// `None` when nothing this emulator holds withholds it.
+///
+/// The weaker of the two grant questions ([`Scope`]), for a call this service makes as one of
+/// its resources' roles whose own resource ARN the decision cannot be matched against: the
+/// workload identity a create MINTS does not exist yet, so a statement the role's document
+/// scopes to identities named another way still grants the mint, while a role whose readable
+/// documents hold no `Allow` of the action at all is refused by IAM's default deny whatever
+/// resource the call would have named. An explicit `Deny` over every resource still refuses.
+///
+/// `None` wherever nothing can be SHOWN about the role, exactly as [`role_withheld`] answers it.
+///
+/// Call it with no guard of this service's own store held: it reads the IAM store.
+#[must_use]
+pub fn role_withheld_anywhere<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    role_arn: &str,
+    action: &str,
+) -> Option<String> {
+    let role_name = ::service_common::iam_role::role_name(role_arn)?;
+    let iam = iam_store::service_state(engine)?;
+    let mut caller = Caller::default();
+    {
+        let store = iam.lock();
+        let held = store
+            .roles
+            .get(&iam_store::name_key(role_name))
+            .map(|held| held.arn.clone())?;
+        caller.arn = held.clone();
+        caller.read_policies_of(&store, &held);
+    }
+    if caller.documents.is_empty() && caller.boundary.is_none() {
+        return None;
+    }
+    withheld(
+        &caller,
+        &iam::Request::new(action, EVERY_RESOURCE, &[]),
+        action,
+        Scope::EveryResource,
+        true,
+    )
+}
+
 /// Which of IAM's rules withholds `action` on `resource` from the ROLE `role_arn`, and `None`
 /// when nothing this emulator holds withholds it.
 ///

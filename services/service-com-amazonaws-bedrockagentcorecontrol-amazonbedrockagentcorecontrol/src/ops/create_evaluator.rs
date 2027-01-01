@@ -207,6 +207,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Asked before the store is touched, so a refused request leaves nothing behind.
         if let Some(lambda_arn) = crate::state::configured_evaluator_lambda(&input.evaluator_config)
         {
+            // The resolution is a read of ANOTHER service's resource made in the caller's
+            // name, so the caller's own grant of that read decides whether it may be made:
+            // a caller whose documents do not allow it on that function has the create
+            // refused over the member that names the function, ahead of any answer about
+            // whether the function is there (`crate::service::dependent_grants`).
+            if crate::service::dependent_grants::caller_withholds(
+                &*self.engine,
+                ctx,
+                crate::service::dependent_grants::LAMBDA_GET_FUNCTION,
+                lambda_arn,
+            ) {
+                return Err(CreateEvaluatorErrorModeled::ValidationException(
+                    crate::state::evaluator_lambda_access_denied(lambda_arn),
+                )
+                .into());
+            }
             if crate::state::lambda_function_is_absent(ctx, lambda_arn).await {
                 return Err(CreateEvaluatorErrorModeled::ValidationException(
                     crate::state::evaluator_lambda_not_found(lambda_arn),

@@ -226,6 +226,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(replayed);
         }
 
+        // The runtime RUNS AS the role the caller hands it, and handing a role to a
+        // service is the IAM action `iam:PassRole` on that role: a caller whose own
+        // documents do not allow the pass may not create the runtime at all, so the
+        // grant is decided ahead of everything the request asks to be resolved and
+        // nothing is written for a request it refuses
+        // (`crate::service::dependent_grants`).
+        if let Some(refused) = crate::service::dependent_grants::pass_role_denied(
+            &*self.engine,
+            ctx,
+            &input.role_arn,
+        ) {
+            return Err(CreateAgentRuntimeErrorModeled::AccessDeniedException(refused).into());
+        }
+
         // The runtime RUNS the code its artifact names, so a `codeConfiguration`
         // artifact's object-storage location is resolved before anything is
         // written: a location object storage holds no object at is the

@@ -1702,12 +1702,17 @@ mod resource_workload_identities;
 /// read of that memory reports. Re-exported, so a handler names `crate::state::…` for it
 /// exactly as it did when the record lived in this file.
 mod memory_record;
+/// How the sandbox and memory families word an execution role this service could not take
+/// on. Re-exported, so a handler names `crate::state::…` for it exactly as it does for the
+/// question behind it ([`execution_role_is_unassumable`]).
+pub mod execution_role_trust;
 /// The customer managed key a memory's data is encrypted under: whether AWS KMS would let
 /// this service encrypt anything under it, and the grant the memory holds on that key.
 /// Re-exported, so a handler names `crate::state::…` for it exactly as it does for the
 /// memory record it is about.
 pub mod memory_encryption_key;
 pub use memory_encryption_key::MemoryKeyGrant;
+pub use execution_role_trust::*;
 pub use memory_record::*;
 pub use gateway_target_record::*;
 pub use harness_default_model::*;
@@ -4679,8 +4684,10 @@ pub fn role_validation_failed(role_arn: &str) -> ValidationException {
 /// operations that store a role the service itself RUNS AS — an agent runtime's
 /// execution role (`CreateAgentRuntime`, `UpdateAgentRuntime`), an online
 /// evaluation's (`CreateOnlineEvaluationConfig`,
-/// `UpdateOnlineEvaluationConfig`) and a browser's (`CreateBrowser`, whose
-/// sessions reach object storage as it) — call this. Each family words its own
+/// `UpdateOnlineEvaluationConfig`), a browser's (`CreateBrowser`, whose
+/// sessions reach object storage as it), a code interpreter's
+/// (`CreateCodeInterpreter`) and a memory's (`CreateMemory`, `UpdateMemory`,
+/// whose strategies extract as it) — call this. Each family words its own
 /// refusal, which is why this answers only the question.
 ///
 /// `false` means the request may be written. That includes every case where

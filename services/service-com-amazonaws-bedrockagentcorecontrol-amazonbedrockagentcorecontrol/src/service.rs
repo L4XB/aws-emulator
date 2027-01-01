@@ -130,6 +130,7 @@ pub(crate) mod client_token;
 pub mod consent_portal;
 pub(crate) mod dataset_collection_reads;
 pub(crate) mod dataset_download;
+pub mod dependent_grants;
 pub mod entitlement;
 pub(crate) mod evaluator_metadata_projection;
 pub(crate) mod gateway_refusal;

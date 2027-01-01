@@ -193,6 +193,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+
+        // The portal RUNS AS the execution role the caller hands it, and handing a role to a
+        // service is the IAM action `iam:PassRole` on that role: a caller whose own documents do
+        // not allow the pass may not create the portal at all, so the grant is decided with no
+        // store of this service held and nothing is written for a request it refuses
+        // (`crate::service::dependent_grants`).
+        if let Some(refused) = crate::service::dependent_grants::pass_role_denied(
+            &*self.engine,
+            ctx,
+            &input.execution_role_arn,
+        ) {
+            return Err(CreateConsentPortalErrorModeled::AccessDeniedException(refused).into());
+        }
+
         let mut store = state.lock();
         // A portal whose deletion the clock has already made due is gone before this call
         // looks for it, so the name it held is free for the create below.

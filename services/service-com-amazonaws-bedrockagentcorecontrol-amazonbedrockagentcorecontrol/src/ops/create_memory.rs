@@ -222,6 +222,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateMemoryErrorModeled::ValidationException(refusal).into());
         }
 
+        // A memory's strategies extract and consolidate its records AS the execution role the
+        // create names, so two questions are settled before anything is written. First the
+        // hand-over: handing a role to a service is the IAM action `iam:PassRole` on that role,
+        // and a caller whose own documents do not allow it may not create the memory at all
+        // (`crate::service::dependent_grants`). Then what the role IS: a role this account does
+        // not hold, or whose trust policy does not let this service assume it, is one no
+        // extraction could ever run under, so the create is refused with the operation's
+        // modelled validation error rather than settling a memory whose first extraction fails
+        // (`crate::state::execution_role_is_unassumable`, the one reading every operation that
+        // stores a role this service runs as shares). Both are asked with no store of this
+        // service held.
+        if let Some(role_arn) = input.memory_execution_role_arn.as_deref() {
+            if let Some(refused) =
+                crate::service::dependent_grants::pass_role_denied(&*self.engine, ctx, role_arn)
+            {
+                return Err(CreateMemoryErrorModeled::AccessDeniedException(refused).into());
+            }
+            if crate::state::execution_role_is_unassumable(ctx, &region, role_arn).await {
+                return Err(CreateMemoryErrorModeled::ValidationException(
+                    crate::state::memory_role_validation_failed(Self::NAME),
+                )
+                .into());
+            }
+        }
+
         // A memory configured for stream delivery writes its records INTO the stream
         // the configuration names, so that stream is resolved against the account's
         // Kinesis before anything is written: a configuration naming a stream this

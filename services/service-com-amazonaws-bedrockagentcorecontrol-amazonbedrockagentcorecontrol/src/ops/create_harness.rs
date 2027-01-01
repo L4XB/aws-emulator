@@ -186,6 +186,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(output);
         }
 
+        // The harness, and the AgentCore Runtime the service provisions for it, RUN AS the
+        // execution role the caller hands over, and handing a role to a service is the IAM
+        // action `iam:PassRole` on that role: a caller whose own documents do not allow the pass
+        // may not create the harness at all, so the grant is decided before anything is
+        // resolved or written (`crate::service::dependent_grants`).
+        if let Some(refused) = crate::service::dependent_grants::pass_role_denied(
+            &*self.engine,
+            ctx,
+            &input.execution_role_arn,
+        ) {
+            return Err(CreateHarnessErrorModeled::AccessDeniedException(refused).into());
+        }
+
         // A harness AUTHENTICATES its inbound callers against the identity provider its
         // `authorizerConfiguration` names, so the provider's discovery document is resolved
         // before anything is written: a `discoveryUrl` whose provider publishes no document

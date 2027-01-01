@@ -495,9 +495,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // This update reads and writes the stores on the engine `self` holds; `ctx` carries
-        // request metadata this operation needs none of.
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateMemoryErrorModeled::ServiceException(ServiceException {
                 message: Some("the memory store is unavailable".to_string()),
@@ -547,6 +544,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.stream_delivery_resources.as_ref(),
         ) {
             return Err(invalid(crate::state::stream_delivery_inaccessible()));
+        }
+
+        // An update that NAMES an execution role stores a role the memory's strategies would
+        // extract AS, so what that role IS is resolved before anything is written, exactly as
+        // the create resolves it: a role this account does not hold, or whose trust policy does
+        // not let this service assume it, is one no extraction could ever run under, and the
+        // stored memory is left exactly as it was
+        // (`crate::state::execution_role_is_unassumable`, the one reading every operation that
+        // stores a role this service runs as shares). Asked before this service's own store is
+        // locked.
+        //
+        // What this update does NOT decide is the caller's `iam:PassRole` on that role, which
+        // `crate::service::dependent_grants` decides for the CREATE family: the hand-over is the
+        // same, and the grant belongs on this path too, but what the create family is held to is
+        // what the recorded refusals cover — the update family keeps the reading it already had
+        // until one records it.
+        if let Some(role_arn) = input.memory_execution_role_arn.as_deref() {
+            let region = crate::state::request_region(ctx.parts());
+            if crate::state::execution_role_is_unassumable(ctx, &region, role_arn).await {
+                return Err(invalid(crate::state::memory_role_validation_failed(
+                    Self::NAME,
+                )));
+            }
         }
 
         let requested = input.memory_strategies.unwrap_or_default();

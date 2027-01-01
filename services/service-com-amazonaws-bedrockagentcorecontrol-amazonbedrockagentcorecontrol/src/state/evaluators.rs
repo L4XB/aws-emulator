@@ -229,6 +229,44 @@ const EVALUATOR_LAMBDA_ABSENT_OPENING: &str = "Lambda function '";
 /// See [`EVALUATOR_LAMBDA_ABSENT_OPENING`].
 const EVALUATOR_LAMBDA_ABSENT_CLOSING: &str = "' does not exist. Verify the ARN and try again.";
 
+/// The sentence the EVALUATOR surface words a code-based configuration whose function the
+/// CALLER may not read with, around the function the request named.
+///
+/// A create resolves that function in the caller's name, so a caller whose own documents
+/// withhold the read cannot have it resolved at all — and the refusal is the operation's
+/// validation class over the member that carries the function, not an account-wide denial of
+/// the create: what failed is the value the request supplied. The sentence states the denial
+/// and the function it was denied for and nothing else, exactly as the absent-function sentence
+/// above states the absence and the remedy; the ARN is the request's own value, quoted
+/// verbatim.
+const EVALUATOR_LAMBDA_DENIED_OPENING: &str = "Access denied for Lambda function '";
+/// See [`EVALUATOR_LAMBDA_DENIED_OPENING`].
+const EVALUATOR_LAMBDA_DENIED_CLOSING: &str = "'";
+
+/// Why a function the caller may not read is refused, in the `fieldList` entry the refusal
+/// carries for the member that names it.
+const EVALUATOR_LAMBDA_DENIED: &str =
+    "names an AWS Lambda function the calling principal is not allowed to read";
+
+/// The modelled validation error for a code-based evaluator whose function the CALLER's own
+/// IAM documents do not let this service resolve.
+///
+/// The class, the member and the shape of the sentence are the absent-function refusal's
+/// ([`evaluator_lambda_not_found`]); what differs is WHAT it states, because nothing was
+/// established about whether the function is there: the read itself was withheld.
+pub fn evaluator_lambda_access_denied(lambda_arn: &str) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "{EVALUATOR_LAMBDA_DENIED_OPENING}{lambda_arn}{EVALUATOR_LAMBDA_DENIED_CLOSING}"
+        ),
+        reason: super::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: EVALUATOR_LAMBDA_ARN_MEMBER.to_string(),
+            message: EVALUATOR_LAMBDA_DENIED.to_string(),
+        }]),
+    }
+}
+
 /// The modelled validation error for a code-based evaluator whose configuration names a
 /// function Lambda does not hold.
 ///

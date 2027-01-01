@@ -223,6 +223,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The manager RUNS AS the role the caller hands it ("the IAM role that the payment
+        // manager assumes to access resources on your behalf"), and handing a role to a service
+        // is the IAM action `iam:PassRole` on that role: a caller whose own documents do not
+        // allow the pass may not create the manager at all, so the grant is decided ahead of
+        // everything the request asks to be resolved (`crate::service::dependent_grants`).
+        if let Some(refused) = crate::service::dependent_grants::pass_role_denied(
+            &*self.engine,
+            ctx,
+            &input.role_arn,
+        ) {
+            return Err(CreatePaymentManagerErrorModeled::AccessDeniedException(refused).into());
+        }
+
         // A manager whose accepted deletion the clock has already made due is gone
         // before this call reads the store, so it neither replays a token nor counts
         // against the ceiling below. A replayed request carrying the same
@@ -278,6 +291,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut store = state.lock();
             store.mint_payment_manager_id(&input.name, now)
         };
+
+        // The manager runs under a workload identity this create MINTS for it, and it mints it
+        // as the role the manager runs as: the mint is the action this endpoint publishes for
+        // it, so the permissions in force on that role decide whether it may be made, and a
+        // role whose own documents withhold it gets the modelled access denial with no identity
+        // and no manager written (`crate::service::dependent_grants`). The identity that mint
+        // would create is named by the MANAGER's own id — the name
+        // `materialise_workload_identity` puts it in the account's directory under, below — so
+        // that is the name the refusal states.
+        if let Some(refused) = crate::service::dependent_grants::identity_mint_denied(
+            &*self.engine,
+            &input.role_arn,
+            &payment_manager_id,
+        ) {
+            return Err(CreatePaymentManagerErrorModeled::AccessDeniedException(refused).into());
+        }
 
         // "The customer managed KMS key to use for encrypting sensitive payment manager
         // data": the connector material this manager holds is wrapped under it, so the

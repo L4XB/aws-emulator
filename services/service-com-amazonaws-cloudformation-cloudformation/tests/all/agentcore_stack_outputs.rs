@@ -28,7 +28,7 @@
 //! — never a literal taken from one recorded stack.
 
 use crate::stack_lifecycle::{
-    create_stack, describe_stack, router, wait_for_the_transition, xml_text,
+    create_stack, describe_stack, member, router, wait_for_the_transition, xml_text,
 };
 use crate::stack_outputs::{
     agentcore_id_parts, is_agentcore_arn, is_agentcore_runtime_id, output_for, wire_outputs,
@@ -110,8 +110,15 @@ struct Case {
     case: &'static str,
     stack_name: &'static str,
     template: &'static str,
+    /// The capabilities the request acknowledges: a template that declares an IAM resource of
+    /// its own is accepted only with them ("if you have IAM resources with custom names, you
+    /// must specify CAPABILITY_NAMED_IAM").
+    capabilities: &'static [&'static str],
     expected: Vec<(&'static str, Expect)>,
 }
+
+/// The acknowledgement a template that declares a NAMED IAM role carries.
+const NAMED_IAM: &[&str] = &["CAPABILITY_NAMED_IAM"];
 
 fn cases() -> Vec<Case> {
     vec![
@@ -128,6 +135,7 @@ fn cases() -> Vec<Case> {
             // interpreter, `PUBLIC` for a browser).
             case: "a named code interpreter and browser: id, arn and Ref",
             stack_name: "agentcore-sandboxes",
+            capabilities: &[],
             template: concat!(
                 "Resources:\n",
                 "  Interpreter:\n",
@@ -183,14 +191,26 @@ fn cases() -> Vec<Case> {
             // The JSON spelling with long-form intrinsics, and the whole of the property
             // document reaching the owning create: a sandbox declared with a description
             // and an execution role beside its network configuration still publishes the
-            // identifier and the ARN that service minted.
+            // identifier and the ARN that service minted. The role is DECLARED BY THE STACK,
+            // because the control plane resolves the role a sandbox runs as before it stores
+            // it — so the value the template hands over has to be a role this account's IAM
+            // really holds, with a trust policy admitting that service, exactly as
+            // `core/router/tests/all/cloudformation_provisions_agentcore_resources.rs`
+            // declares the role an agent runtime is handed.
             case: "json, long-form GetAtt: a fully configured code interpreter",
             stack_name: "agentcore-json-sandbox",
+            capabilities: NAMED_IAM,
             template: r#"{"Resources":{
+                 "SandboxRole":{"Type":"AWS::IAM::Role",
+                   "Properties":{"RoleName":"JsonSandboxRole",
+                     "AssumeRolePolicyDocument":{"Version":"2012-10-17","Statement":[{
+                       "Effect":"Allow",
+                       "Principal":{"Service":"bedrock-agentcore.amazonaws.com"},
+                       "Action":"sts:AssumeRole"}]}}},
                  "Interpreter":{"Type":"AWS::BedrockAgentCore::CodeInterpreter",
                    "Properties":{"Name":"jsonInterpreter",
                      "Description":"declared in the JSON spelling",
-                     "ExecutionRoleArn":"arn:aws:iam::000000000000:role/SandboxRole",
+                     "ExecutionRoleArn":{"Fn::GetAtt":["SandboxRole","Arn"]},
                      "NetworkConfiguration":{"NetworkMode":"SANDBOX"}}}},
                "Outputs":{
                  "InterpreterId":{"Value":{"Fn::GetAtt":["Interpreter","CodeInterpreterId"]}},
@@ -214,6 +234,7 @@ fn cases() -> Vec<Case> {
             // value, and never a name the owning model forbids.
             case: "an unnamed code interpreter still publishes a modelled arn",
             stack_name: "agentcore-unnamed",
+            capabilities: &[],
             template: concat!(
                 "Resources:\n",
                 "  Anon:\n",
@@ -240,7 +261,16 @@ async fn an_agentcore_stacks_declared_outputs_carry_their_resolved_values() {
     let router = router();
 
     for case in cases() {
-        let (status_code, body) = create_stack(&router, case.stack_name, case.template, &[]).await;
+        let acknowledged: Vec<(String, String)> = case
+            .capabilities
+            .iter()
+            .enumerate()
+            .map(|(index, capability)| {
+                member(&format!("Capabilities.member.{}", index + 1), capability)
+            })
+            .collect();
+        let (status_code, body) =
+            create_stack(&router, case.stack_name, case.template, &acknowledged).await;
         assert_eq!(
             status_code, 200,
             "case {:?}: expected CreateStack to succeed, got {status_code} {body}",

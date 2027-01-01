@@ -71,10 +71,17 @@ pub const BUILT_IN_PROVIDER_CHECKS: [(&str, &[&str]); 3] = [
     ),
     ("BedrockGuardrails::PromptAttack", &PROMPT_ATTACK_CATEGORIES),
     (
-        "BedrockGuardrails::SensitiveInformation",
+        SENSITIVE_INFORMATION_CHECK,
         &SENSITIVE_INFORMATION_CATEGORIES,
     ),
 ];
+
+/// The check that reports WHICH sensitive entity types the assessed content carries, named here
+/// because a policy's guardrails block is read against it: what that check answers is a
+/// detection per entity type rather than a confidence in a category, so a condition reads it
+/// through one of the aggregations the provider publishes on the result rather than by
+/// subscripting one detector ([`crate::service::mcp::policy_engine::guardrail_condition_defect`]).
+pub const SENSITIVE_INFORMATION_CHECK: &str = "BedrockGuardrails::SensitiveInformation";
 
 /// The harmful-content categories the content filter assesses: Amazon Bedrock Guardrails' own
 /// content-filter types, less the prompt-attack one, which the prompt-attack check reports

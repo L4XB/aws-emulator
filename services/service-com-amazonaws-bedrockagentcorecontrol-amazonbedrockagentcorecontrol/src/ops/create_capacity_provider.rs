@@ -217,6 +217,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(replayed);
         }
 
+        // The provider is MANAGED as the operator role the caller hands over, and handing a
+        // role to a service is the IAM action `iam:PassRole` on that role: a caller whose own
+        // documents do not allow the pass may not create the provider at all, so the grant is
+        // decided ahead of what the role itself is (`crate::service::dependent_grants`).
+        if let Some(refused) = crate::service::dependent_grants::pass_role_denied(
+            &*self.engine,
+            ctx,
+            &input
+                .permissions_configuration
+                .capacity_provider_operator_role_arn,
+        ) {
+            return Err(CreateCapacityProviderErrorModeled::AccessDeniedException(refused).into());
+        }
+
         // The provider is MANAGED as the operator role the caller names — the service
         // assumes it to launch, tag and terminate the instances and their network
         // interfaces — so the role is resolved against this account's IAM before anything

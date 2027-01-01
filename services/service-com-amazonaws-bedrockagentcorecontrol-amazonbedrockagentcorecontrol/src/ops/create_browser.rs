@@ -231,6 +231,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateBrowserErrorModeled::ValidationException(refusal).into());
         }
 
+        // The browser RUNS AS the execution role the caller hands it, and handing a role to a
+        // service is the IAM action `iam:PassRole` on that role: a caller whose own documents
+        // do not allow the pass may not create the browser at all, so the grant is decided
+        // ahead of what the role itself is (`crate::service::dependent_grants`).
+        if let Some(role_arn) = input.execution_role_arn.as_deref() {
+            if let Some(refused) =
+                crate::service::dependent_grants::pass_role_denied(&*self.engine, ctx, role_arn)
+            {
+                return Err(CreateBrowserErrorModeled::AccessDeniedException(refused).into());
+            }
+        }
+
         // The browser RUNS AS the execution role the caller names — it reaches object
         // storage and every other service under that role — so the role is resolved
         // against the account's IAM before anything is written: a role this service

@@ -238,6 +238,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The evaluation this configuration describes RUNS AS the role the caller hands it, and
+        // handing a role to a service is the IAM action `iam:PassRole` on that role: a caller
+        // whose own documents do not allow the pass may not create the configuration at all, so
+        // the grant is decided ahead of what the role itself is
+        // (`crate::service::dependent_grants`).
+        if let Some(refused) = crate::service::dependent_grants::pass_role_denied(
+            &*self.engine,
+            ctx,
+            &input.evaluation_execution_role_arn,
+        ) {
+            return Err(
+                CreateOnlineEvaluationConfigErrorModeled::AccessDeniedException(refused).into(),
+            );
+        }
+
         // The evaluation this configuration describes RUNS AS the role the caller names, so
         // the role is resolved against this account's IAM before anything is written — the
         // same gate every write of this service that stores an execution role applies

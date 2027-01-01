@@ -274,6 +274,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(output);
         }
 
+        // The gateway RUNS AS the role the caller hands it, and handing a role to a service is
+        // the IAM action `iam:PassRole` on that role: a caller whose own documents do not allow
+        // the pass may not create the gateway at all, so the grant is decided ahead of
+        // everything the request asks to be resolved and nothing is written for a request it
+        // refuses (`crate::service::dependent_grants`). Taken with no store of this service
+        // held.
+        if let Some(refused) =
+            crate::service::dependent_grants::pass_role_denied(&*self.engine, ctx, &input.role_arn)
+        {
+            return Err(CreateGatewayErrorModeled::AccessDeniedException(refused).into());
+        }
+
         // A gateway AUTHENTICATES its inbound callers against the identity
         // provider its `authorizerConfiguration` names, so the provider's
         // discovery document is resolved before anything is written: a

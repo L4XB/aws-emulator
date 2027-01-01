@@ -278,12 +278,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The change's definition is validated the way the create's is: a Cedar
         // statement whose resource position is the bare variable decides about
-        // every resource the engine evaluates, so it is refused and the stored
-        // policy is left exactly as it was.
+        // every resource the engine evaluates, and a Dogwood statement carrying a
+        // guardrail condition the engine could never evaluate says nothing about any
+        // call, so either is refused and the stored policy is left exactly as it was
+        // (`crate::state::policy_definition_defect`,
+        // `crate::service::mcp::policy_engine::guardrail_condition_defect`).
         if let Some(refusal) = input
             .definition
             .as_ref()
             .and_then(crate::state::policy_definition_defect)
+            .or_else(|| {
+                input
+                    .definition
+                    .as_ref()
+                    .and_then(crate::service::mcp::policy_engine::guardrail_condition_defect)
+            })
         {
             return Err(UpdatePolicyErrorModeled::ValidationException(refusal).into());
         }

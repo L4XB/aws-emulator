@@ -348,6 +348,18 @@ enum Effect {
     SuppressOutput,
 }
 
+impl Effect {
+    /// The keyword a statement of this effect opens with, which is how a refusal names the
+    /// effect the statement carries.
+    fn stated(&self) -> &'static str {
+        match self {
+            Self::Permit => "permit",
+            Self::Forbid => "forbid",
+            Self::SuppressOutput => "suppressOutput",
+        }
+    }
+}
+
 /// Whether a statement's condition held for the call.
 #[derive(Debug)]
 enum Held {
@@ -1173,6 +1185,215 @@ fn strip_annotations(text: &str) -> &str {
         rest = after.trim_start();
     }
     rest
+}
+
+/// The refusal a DOGWOOD policy statement's `when guardrails` conditions owe when one of them
+/// could never be evaluated, and `None` when every condition it carries can be.
+///
+/// # Why a create decides this
+///
+/// "The policy is validated during creation" (`smithy_query query=doc shape=CreatePolicy`), and
+/// a guardrails condition is part of what a statement states: the checks it calls, the
+/// categories it calls them for, the content it screens and the score it compares are all
+/// settled by the text, so a condition naming something the provider does not publish, reading
+/// a value the check it calls does not assess, or screening content that does not exist at the
+/// point the statement is evaluated, is one NO call could ever be decided by. The engine fails
+/// such a condition closed at evaluation ([`Held::Unevaluated`], which denies the call), and the
+/// service that accepted it is the one that should have refused it: a policy whose author
+/// cannot be told what is wrong with it is reported `ACTIVE` while deciding nothing.
+///
+/// # What is judged
+///
+/// ONLY a statement carrying a `when guardrails { … }` block. The Dogwood language carries plain
+/// Cedar conditions as well, and those are a grammar this surface resolves no entities for —
+/// not a defect in the statement — so a statement whose condition is not a guardrails block is
+/// left exactly as it was, and so is a Cedar definition, whose own create-time guard is
+/// [`state::policy_definition_defect`].
+///
+/// The defects, each reported in the sentence this plane words a statement it cannot read in
+/// ([`state::policy_statement_unparseable`]), naming the offending condition:
+///
+/// * a condition that screens the RESPONSE context (`context.output.…`) on a statement evaluated
+///   BEFORE the tool runs: only a `suppressOutput` statement is evaluated over the output a tool
+///   produced, so on a `permit` or a `forbid` that reference resolves to nothing, whatever the
+///   call carries;
+/// * a condition calling a check the BUILT-IN provider does not publish, or calling one of its
+///   checks for a category that check does not assess
+///   ([`state::policy_information_providers::BUILT_IN_PROVIDER_CHECKS`], the catalogue every read
+///   of a policy engine reports);
+/// * a condition reading ONE DETECTOR of the sensitive-information check by subscript: that check
+///   reports WHICH entity types the content carries rather than a confidence per type
+///   ([`super::guardrail_assessment`] assesses none), so it is read through one of the
+///   aggregations the provider publishes on the result (`count`, `allowed`, `categories`,
+///   `maxConfidenceScore`, `minConfidenceScore`).
+///
+/// What is NOT judged here is the GRAMMAR of the condition: the Dogwood language carries more
+/// of it than the evaluator reads, so a block this reading cannot take apart is left exactly as
+/// it was — the engine's own fail-closed reading decides such a call ([`Held::Unevaluated`]),
+/// and refusing the create on it would refuse statements the language admits. A check of a
+/// provider the engine's own registry carries is not judged either: its capabilities are that
+/// provider's to publish, and this service holds no catalogue of them.
+pub(crate) fn guardrail_condition_defect(
+    definition: &crate::ops::types::PolicyDefinition,
+) -> Option<crate::ops::types::ValidationException> {
+    let crate::ops::types::PolicyDefinition::Policy(statement) = definition else {
+        return None;
+    };
+    // The text reaches here already bounded by the model's own `Statement` length constraint;
+    // a text past the ceiling this reader accepts is left to the reader's own fail-closed
+    // reading rather than refused here on a length nothing published.
+    if statement.statement.len() > MAX_STATEMENT_BYTES {
+        return None;
+    }
+    let text = strip_comments(&statement.statement);
+    for fragment in split_top_level(&text, ';') {
+        let fragment = strip_annotations(fragment.trim());
+        let Some((head, rest)) = fragment.split_once('(') else {
+            continue;
+        };
+        let effect = match head.trim() {
+            "permit" => Effect::Permit,
+            "forbid" => Effect::Forbid,
+            "suppressOutput" => Effect::SuppressOutput,
+            _ => continue,
+        };
+        let Some((_, tail)) = split_at_close(rest, '(', ')') else {
+            continue;
+        };
+        let Some(block) = guardrails_block(tail.trim()) else {
+            continue;
+        };
+        if let Some(stated) = condition_defect(&effect, block.trim()) {
+            return Some(crate::ops::types::ValidationException {
+                message: stated,
+                reason: state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+                field_list: None,
+            });
+        }
+    }
+    None
+}
+
+/// The text inside a statement's `when guardrails { … }` block, or `None` for a tail that
+/// carries no such block — a plain Cedar condition, or no condition at all.
+fn guardrails_block(tail: &str) -> Option<String> {
+    let rest = tail.strip_prefix("when")?.trim_start();
+    let rest = rest.strip_prefix("guardrails")?.trim_start();
+    let rest = rest.strip_prefix('{')?;
+    let (block, _) = split_at_close(rest, '{', '}')?;
+    Some(block)
+}
+
+/// What is wrong with the guardrail condition `block` of a statement with this `effect`, worded
+/// as the sentence the refusal carries, and `None` when nothing about it can be shown to be
+/// wrong (see [`guardrail_condition_defect`]).
+fn condition_defect(effect: &Effect, block: &str) -> Option<String> {
+    let called = read_check_call(block)?;
+    // The sentence names the check whose call reads the response context, the kind of
+    // reference it read, WHEN the statement is evaluated — which is what makes the reference
+    // unreadable — and the references that ARE available to it. The effect is the statement's
+    // own keyword, so a `permit` states `permit` where a `forbid` states `forbid`.
+    if *effect != Effect::SuppressOutput
+        && called
+            .screened
+            .iter()
+            .any(|reference| matches!(reference, DataRef::Output(_)))
+    {
+        return Some(format!(
+            "Guardrail '{}' references '{OUTPUT_CONTEXT}' but a {} policy is evaluated on \
+             the request. Use '{INPUT_CONTEXT}.*' data paths for this effect.",
+            called.check,
+            effect.stated()
+        ));
+    }
+    // Only the BUILT-IN provider's catalogue is this service's to judge against.
+    if called
+        .check
+        .split_once("::")
+        .is_none_or(|(provider, _)| provider != state::BUILT_IN_POLICY_INFORMATION_PROVIDER)
+    {
+        return None;
+    }
+    let Some((_, assessed)) = state::policy_information_providers::BUILT_IN_PROVIDER_CHECKS
+        .iter()
+        .find(|(check, _)| *check == called.check)
+    else {
+        return Some(format!(
+            "Guardrail '{}' is not a check this provider offers.",
+            called.check
+        ));
+    };
+    if let Some(category) = called
+        .categories
+        .iter()
+        .find(|category| !assessed.contains(&category.as_str()))
+    {
+        return Some(format!(
+            "Guardrail '{}' does not assess '{category}'.",
+            called.check
+        ));
+    }
+    if called.check == state::policy_information_providers::SENSITIVE_INFORMATION_CHECK
+        && called.tail.starts_with('[')
+    {
+        // The sentence states what the check's result has to be read through, naming the
+        // aggregations the provider publishes on it, and what is not a reading of it.
+        return Some(NO_AGGREGATION.to_string());
+    }
+    None
+}
+
+/// The reference a condition reads the screened content from, as a policy writes it: the call's
+/// own arguments, and the output the tool produced.
+const INPUT_CONTEXT: &str = "context.input";
+/// See [`INPUT_CONTEXT`].
+const OUTPUT_CONTEXT: &str = "context.output";
+
+/// How the refusal above names the sensitive-information check: by the CHECK's own name in the
+/// provider's catalogue, without the provider that publishes it, and the aggregations its result
+/// is read through, which are the methods the provider publishes on every check's result.
+const NO_AGGREGATION: &str = "SensitiveInformation guardrail requires an aggregation method \
+     call (e.g. count(), categories(), maxConfidenceScore(), minConfidenceScore()). \
+     Per-category indexing is not supported for SensitiveInformation.";
+
+/// One call of a guardrail provider's check, as a `when guardrails` block writes it: the check,
+/// the categories it is called for, the content it screens, and the text that reads its result.
+///
+/// This is the create-time reading of the call, which is narrower than the evaluator's
+/// ([`GuardrailCondition::read`]) on purpose: it takes apart only what the statement NAMES — the
+/// parts a catalogue can be consulted about — and says nothing about how the result is compared,
+/// which is the language's own grammar and not this service's to judge.
+struct CheckCall {
+    check: String,
+    categories: Vec<String>,
+    screened: Vec<DataRef>,
+    /// What follows the call: a subscript of the result, or a method on it.
+    tail: String,
+}
+
+/// The check call `block` states, or `None` for a block this reading cannot take apart — which
+/// is not a defect in it (see [`guardrail_condition_defect`]).
+fn read_check_call(block: &str) -> Option<CheckCall> {
+    let (name, rest) = block.split_once('(')?;
+    let check = name.trim();
+    check.contains("::").then_some(())?;
+    let (arguments, rest) = split_at_close(rest, '(', ')')?;
+    let mut called = split_top_level(&arguments, ',');
+    (called.len() == 2).then_some(())?;
+    let screened = read_list(&called.pop()?)?
+        .iter()
+        .map(|element| read_data_ref(element))
+        .collect::<Option<Vec<_>>>()?;
+    let categories = read_list(&called.pop()?)?
+        .iter()
+        .map(|element| unquote(element.trim()).map(str::to_string))
+        .collect::<Option<Vec<_>>>()?;
+    Some(CheckCall {
+        check: check.to_string(),
+        categories,
+        screened,
+        tail: rest.trim().to_string(),
+    })
 }
 
 #[cfg(test)]

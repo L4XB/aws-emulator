@@ -283,6 +283,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreatePolicyErrorModeled::ValidationException(refusal).into());
         }
 
+        // The other half of that validation, for the DOGWOOD member: a `when guardrails` block
+        // states the checks the statement holds under, and a condition the engine that would
+        // run it could never evaluate — one outside the grammar a check is called with, one
+        // reading the response context on a statement evaluated before the tool runs, or one
+        // naming a check, a category or a score the provider does not report — is refused here
+        // rather than stored as a policy that decides nothing
+        // (`crate::service::mcp::policy_engine::guardrail_condition_defect`, the very reader
+        // that evaluates the condition, so the two cannot disagree about it).
+        if let Some(refusal) =
+            crate::service::mcp::policy_engine::guardrail_condition_defect(&input.definition)
+        {
+            return Err(CreatePolicyErrorModeled::ValidationException(refusal).into());
+        }
+
         // A definition that names a GENERATED asset carries no statement of its
         // own, so it is RESOLVED against the generation that produced the asset
         // before anything is stored: the policy is created from the statement

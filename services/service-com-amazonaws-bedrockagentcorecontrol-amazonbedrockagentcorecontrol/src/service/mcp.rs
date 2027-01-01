@@ -173,8 +173,12 @@ mod inference;
 mod passthrough;
 
 /// The POLICY ENGINE a gateway carries: the authorization decision a `tools/call` is taken
-/// under, and what a call its policies deny is answered with; in a file of its own.
-mod policy_engine;
+/// under, and what a call its policies deny is answered with; in a file of its own. It also
+/// holds the create-time reading of a statement's guardrail conditions
+/// ([`policy_engine::guardrail_condition_defect`]), which `CreatePolicy` asks: the statement is
+/// judged by the very reader that would evaluate it, so a condition the engine could never
+/// evaluate is refused rather than stored.
+pub(crate) mod policy_engine;
 
 /// What the built-in guardrail provider answers when a policy's guardrails block calls one of
 /// its checks on the content a call carries; in a file of its own.

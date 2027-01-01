@@ -584,7 +584,7 @@ fn an_acceptance_awaiting_approval_follows_its_session() {
     let address = "approved@example.com";
     let mut update = PrimaryEmailUpdate::started(address.to_string(), "a1B2c3".to_string(), now);
     let session_arn = team("the team", APPROVAL_TEAMS[0].0).new_session_arn();
-    update.accept_pending_approval(session_arn.clone(), now);
+    update.accept_pending_approval(session_arn.clone(), None, now);
 
     let approved_at = now + MPA_APPROVAL_DECISION;
     let completed_at = approved_at + PRIMARY_EMAIL_UPDATE_COMPLETION;

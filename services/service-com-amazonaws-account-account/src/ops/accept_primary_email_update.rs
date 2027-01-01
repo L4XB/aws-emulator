@@ -77,6 +77,10 @@
 //! * `PrimaryEmail` (PrimaryEmailAddress, len 5..64) **required** — The new primary email
 //!   address for use with the specified account. This must match the PrimaryEmail from the
 //!   StartPrimaryEmailUpdate API call.
+//! * `RequesterComment` (RequesterComment, len ..200) — An optional comment, up to 200
+//!   characters. When multi-party approval protects the account, accepting the update starts
+//!   an approval session for the associated team, and the approvers see this comment with the
+//!   approval request.
 //!
 //! ## Output
 //!
@@ -347,10 +351,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the address change follows its decision. With no team associated,
         // nothing gates the change and the acceptance owes the completion
         // itself.
+        // `RequesterComment` is what the request says about itself, and the
+        // model ties it to the session this call starts: "when multi-party
+        // approval protects the account, accepting the update starts an approval
+        // session for the associated team, and the approvers see this comment
+        // with the approval request". So the comment is recorded WITH that
+        // session, the way a configuration request records the comment its own
+        // sessions were started with; it is `@sensitive`, so it stays in the
+        // store and no output of this service reports it. With no team
+        // associated there is no approval request for it to accompany.
         let mpa_session_arn = match approval_team {
             Some(team) => {
                 let session_arn = team.new_session_arn();
-                update.accept_pending_approval(session_arn.clone(), now);
+                update.accept_pending_approval(
+                    session_arn.clone(),
+                    input.requester_comment.clone(),
+                    now,
+                );
                 Some(session_arn)
             }
             None => {

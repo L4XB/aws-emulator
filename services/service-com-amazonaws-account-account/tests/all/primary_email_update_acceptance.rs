@@ -42,6 +42,11 @@
 //!    caller is the management account of an organization that has multi-party
 //!    approval enabled"; otherwise it is the modelled HTTP 403
 //!    `AccessDeniedException`.
+//! 8. `RequesterComment` is "an optional comment, up to 200 characters" whose
+//!    approvers "see this comment with the approval request" the acceptance
+//!    starts (the model's own member documentation): the comment a request
+//!    carries is recorded with that approval session, and — being `@sensitive`
+//!    with no output member modelled for it — is reported by nothing.
 //!
 //! Every table spans the class rather than one request: the rows differ in the
 //! account, in the address's length and form (both published `@length` bounds
@@ -52,7 +57,9 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_account_account::state::{default_account_id, service_state};
+use service_com_amazonaws_account_account::state::{
+    default_account_id, service_state, PrimaryEmailApprovalSession,
+};
 use service_com_amazonaws_account_account::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1061,4 +1068,241 @@ async fn the_standalone_primary_email_call_needs_multi_party_approval() {
             answer.body
         );
     }
+}
+
+/// `RequesterComment`'s modelled `@length(max: 200)`, from
+/// `smithy_query(query="operation", operation="AcceptPrimaryEmailUpdate")`.
+const REQUESTER_COMMENT_MAX: usize = 200;
+
+impl Emulator {
+    /// The approval session the acceptance of `account_id`'s update started, and
+    /// `None` while no acceptance started one. Read out of the store, the way
+    /// the passcode is: the comment a session carries is `@sensitive` and no
+    /// output of this service models a member for it.
+    fn session(&self, account_id: &str) -> Option<PrimaryEmailApprovalSession> {
+        let state = service_state(&*self.engine).expect("the account store is mounted");
+        let store = state.lock();
+        store
+            .account(account_id)
+            .and_then(|account| account.primary_email_update.as_ref())
+            .and_then(|update| update.mpa.clone())
+    }
+}
+
+/// Accept the update of `account_id`, carrying `RequesterComment` only when the
+/// call supplies one — an omitted optional member is not an empty one.
+async fn accept_with_comment(
+    router: &Emulator,
+    account_id: &str,
+    address: &str,
+    passcode: &str,
+    comment: Option<&str>,
+) -> Answer {
+    let mut request = json!({
+        "AccountId": account_id,
+        "PrimaryEmail": address,
+        "Otp": passcode,
+    });
+    if let Some(comment) = comment {
+        request["RequesterComment"] = json!(comment);
+    }
+    call(router, "/acceptPrimaryEmailUpdate", request).await
+}
+
+/// The comments the table walks, each with an account and an address of its own.
+/// The rows span what the member admits: absent altogether, empty, a single
+/// character, ordinary prose, prose outside ASCII, and exactly the published
+/// `@length(max: 200)` maximum.
+fn comment_rows() -> Vec<(&'static str, &'static str, String, Option<String>)> {
+    let rows = vec![
+        (
+            "no comment at all",
+            MEMBER_ACCOUNTS[0],
+            "ada@example.com".to_string(),
+            None,
+        ),
+        (
+            "an empty comment",
+            MEMBER_ACCOUNTS[1],
+            "grace@example.com".to_string(),
+            Some(String::new()),
+        ),
+        (
+            "a one-character comment",
+            MEMBER_ACCOUNTS[2],
+            "alan@example.com".to_string(),
+            Some("x".to_string()),
+        ),
+        (
+            "an ordinary comment",
+            MEMBER_ACCOUNTS[3],
+            "root+aws@example.co.uk".to_string(),
+            Some("rotating the root user mailbox".to_string()),
+        ),
+        (
+            "a comment outside ASCII",
+            MEMBER_ACCOUNTS[4],
+            "securite@example.com".to_string(),
+            Some("rotation du courriel — dossier n°42".to_string()),
+        ),
+        (
+            "the longest comment the member admits",
+            MEMBER_ACCOUNTS[5],
+            address_of_length(PRIMARY_EMAIL_MAX),
+            Some("c".repeat(REQUESTER_COMMENT_MAX)),
+        ),
+    ];
+    let longest = rows[5]
+        .3
+        .as_ref()
+        .map(|comment| comment.chars().count())
+        .unwrap_or_default();
+    assert_eq!(
+        longest, REQUESTER_COMMENT_MAX,
+        "the longest row must sit on the published maximum, got {longest}"
+    );
+    rows
+}
+
+/// The comment an acceptance carries is recorded with the approval session that
+/// acceptance starts — whatever form it takes, and none when the call carries
+/// none — while no answer of this service reports it back.
+#[tokio::test]
+async fn the_comment_an_acceptance_carries_is_recorded_with_the_session_it_starts() {
+    let router = Emulator::new();
+    protect_the_organization(&router, "the recorded comment").await;
+
+    for (case, account_id, address, comment) in comment_rows() {
+        start_pending(&router, case, account_id, &address).await;
+        let passcode = router.outstanding_passcode(case, account_id);
+        let accepted =
+            accept_with_comment(&router, account_id, &address, &passcode, comment.as_deref()).await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {case:?}: AcceptPrimaryEmailUpdate must answer 200, got {} with {:?}",
+            accepted.status, accepted.body
+        );
+        assert_eq!(
+            accepted.reported_status(),
+            PENDING_APPROVAL,
+            "case {case:?}: a protected acceptance must report {PENDING_APPROVAL}, got {:?}",
+            accepted.body
+        );
+        let answered_session = accepted.body["MpaSessionArn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !answered_session.is_empty(),
+            "case {case:?}: a protected acceptance must answer the session it started, got {:?}",
+            accepted.body
+        );
+
+        // The comment belongs to the approval request this call started: the
+        // session the update now carries is the one that was answered, and it
+        // holds exactly what the request asked the approvers to be shown.
+        let session = router.session(account_id).unwrap_or_else(|| {
+            panic!("case {case:?}: a protected acceptance must record an approval session")
+        });
+        assert_eq!(
+            session.session_arn, answered_session,
+            "case {case:?}: expected the recorded session to be the one answered, got {:?}",
+            session.session_arn
+        );
+        assert_eq!(
+            session.status, PENDING_APPROVAL,
+            "case {case:?}: expected the session to start {PENDING_APPROVAL}, got {:?}",
+            session.status
+        );
+        assert_eq!(
+            session.requester_comment, comment,
+            "case {case:?}: expected the session to carry {comment:?}, got {:?}",
+            session.requester_comment
+        );
+
+        // `RequesterComment` is `@sensitive` and no output models it: neither
+        // the acceptance nor the status read may carry it back.
+        let reported = status_read(&router, json!({"AccountId": account_id})).await;
+        if let Some(carried) = comment.as_deref().filter(|comment| !comment.is_empty()) {
+            for (answer, operation) in [
+                (&accepted, "AcceptPrimaryEmailUpdate"),
+                (&reported, "GetPrimaryEmailUpdateStatus"),
+            ] {
+                assert!(
+                    !answer.body.to_string().contains(carried),
+                    "case {case:?}: {operation} must not report the comment back, got {:?}",
+                    answer.body
+                );
+            }
+        }
+        assert_eq!(
+            reported.body["MpaStatus"]["SessionArn"].as_str(),
+            Some(answered_session.as_str()),
+            "case {case:?}: the status read must report the session that was started, got {:?}",
+            reported.body
+        );
+    }
+}
+
+/// A comment one character past the published `@length(max: 200)` is refused
+/// with HTTP 400 `ValidationException` and records nothing — the update is still
+/// waiting for its passcode — so the same acceptance with a comment exactly ON
+/// the bound confirms it and records that comment.
+#[tokio::test]
+async fn a_comment_past_the_published_maximum_is_refused_and_records_nothing() {
+    let router = Emulator::new();
+    protect_the_organization(&router, "the comment length bound").await;
+
+    let account_id = MEMBER_ACCOUNTS[6];
+    let address = "owner@example.com";
+    let on_the_bound = "b".repeat(REQUESTER_COMMENT_MAX);
+    let past_the_bound = "b".repeat(REQUESTER_COMMENT_MAX + 1);
+
+    let case = "one character past the published maximum";
+    start_pending(&router, case, account_id, address).await;
+    let passcode = router.outstanding_passcode(case, account_id);
+    let refused = accept_with_comment(
+        &router,
+        account_id,
+        address,
+        &passcode,
+        Some(&past_the_bound),
+    )
+    .await;
+    assert_refused(case, &refused, 400, "ValidationException");
+    assert!(
+        router.session(account_id).is_none(),
+        "case {case:?}: a refused acceptance must start no approval session, got {:?}",
+        router.session(account_id)
+    );
+    assert_eq!(
+        router.passcode(account_id).as_deref(),
+        Some(passcode.as_str()),
+        "case {case:?}: a refused acceptance must consume nothing, got {:?}",
+        router.passcode(account_id)
+    );
+
+    let case = "exactly the published maximum";
+    let accepted = accept_with_comment(
+        &router,
+        account_id,
+        address,
+        &passcode,
+        Some(&on_the_bound),
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 200,
+        "case {case:?}: AcceptPrimaryEmailUpdate must answer 200, got {} with {:?}",
+        accepted.status, accepted.body
+    );
+    let session = router.session(account_id).unwrap_or_else(|| {
+        panic!("case {case:?}: a protected acceptance must record an approval session")
+    });
+    assert_eq!(
+        session.requester_comment.as_deref(),
+        Some(on_the_bound.as_str()),
+        "case {case:?}: expected the session to carry the comment on the bound, got {:?}",
+        session.requester_comment
+    );
 }

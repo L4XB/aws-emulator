@@ -67,7 +67,7 @@ fn an_update_carries_only_statuses_the_modelled_enum_declares() {
     let session_arn = MpaTeam::from_arn(APPROVAL_TEAM_ARN, PROTECTED_ACTIONS_VERSION)
         .expect("the ARN must name an approval team")
         .new_session_arn();
-    awaiting_approval.accept_pending_approval(session_arn, now);
+    awaiting_approval.accept_pending_approval(session_arn, None, now);
 
     let completes_at = now + PRIMARY_EMAIL_UPDATE_COMPLETION;
     let approves_at = now + MPA_APPROVAL_DECISION;

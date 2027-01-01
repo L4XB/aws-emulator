@@ -992,19 +992,33 @@ impl PrimaryEmailUpdate {
     /// Confirm this update at `now` on an account protected by multi-party
     /// approval: the passcode is consumed exactly as [`accept`](Self::accept)
     /// consumes it, and the update becomes `PENDING_APPROVAL` with the approval
-    /// session `session_arn` outstanding.
+    /// session `session_arn` outstanding, explained to its approvers by
+    /// `requester_comment`.
+    ///
+    /// The comment travels with the SESSION, which is the approval request the
+    /// acceptance started — see
+    /// [`PrimaryEmailApprovalSession::requester_comment`].
     ///
     /// The address change follows the SESSION: the model states that when the
     /// update requires approval "the primary email address changes only after
     /// the session is approved", so the completion this update owes is counted
     /// from the session's decision ([`completion_due_at`](Self::completion_due_at))
     /// rather than from this call.
-    pub fn accept_pending_approval(&mut self, session_arn: String, now: SystemTime) {
+    pub fn accept_pending_approval(
+        &mut self,
+        session_arn: String,
+        requester_comment: Option<String>,
+        now: SystemTime,
+    ) {
         self.otp = None;
         self.status = PENDING_APPROVAL_PRIMARY_EMAIL_UPDATE_STATUS.to_string();
         self.updated_at = now;
         self.completes_at = None;
-        self.mpa = Some(PrimaryEmailApprovalSession::started(session_arn, now));
+        self.mpa = Some(PrimaryEmailApprovalSession::started(
+            session_arn,
+            requester_comment,
+            now,
+        ));
     }
 
     /// The instant this update's completion came DUE, once it is owed as of

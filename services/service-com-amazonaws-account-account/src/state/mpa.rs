@@ -466,6 +466,19 @@ pub enum MpaRequestAdmission<'a> {
 pub struct PrimaryEmailApprovalSession {
     /// The session's ARN, minted for the team protecting the organization.
     pub session_arn: String,
+    /// The `RequesterComment` the acceptance that started this session carried,
+    /// and `None` when the caller supplied none.
+    ///
+    /// Held because the comment belongs to the approval request this session IS:
+    /// the member's own documentation states that accepting an update on a
+    /// protected account starts an approval session "and the approvers see this
+    /// comment with the approval request", so the session the acceptance
+    /// records is where it is kept, exactly as a configuration request keeps the
+    /// comment its own sessions were started with
+    /// ([`MpaConfigurationRequest::requester_comment`]). It is `@sensitive` and
+    /// never leaves the store — no response and no log carries it, and neither
+    /// the acceptance's output nor the status read models a member for it.
+    pub requester_comment: Option<String>,
     /// One of `PrimaryEmailMpaSessionStatus`'s values; see
     /// [`PENDING_APPROVAL_SESSION_STATUS`].
     pub status: String,
@@ -476,11 +489,17 @@ pub struct PrimaryEmailApprovalSession {
 }
 
 impl PrimaryEmailApprovalSession {
-    /// The session started at `now` for `session_arn`: pending, with its
-    /// decision due [`MPA_APPROVAL_DECISION`] later.
-    pub fn started(session_arn: String, now: SystemTime) -> Self {
+    /// The session started at `now` for `session_arn`, explained to its
+    /// approvers by `requester_comment`: pending, with its decision due
+    /// [`MPA_APPROVAL_DECISION`] later.
+    pub fn started(
+        session_arn: String,
+        requester_comment: Option<String>,
+        now: SystemTime,
+    ) -> Self {
         Self {
             session_arn,
+            requester_comment,
             status: PENDING_APPROVAL_SESSION_STATUS.to_string(),
             approves_at: Some(now + MPA_APPROVAL_DECISION),
         }

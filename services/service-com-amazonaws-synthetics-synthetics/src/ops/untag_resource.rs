@@ -67,6 +67,9 @@
 use super::types::*;
 use std::time::SystemTime;
 
+use crate::state::reserved_tag_keys::{
+    reserved_tag_key_refusal, tag_key_origin, RESERVED_TAG_KEY_REMOVE_MESSAGE,
+};
 use crate::state::{request_caller, AUDIT_TARGET, STORE_UNAVAILABLE, TAGGED_RESOURCE_NOT_FOUND};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -145,6 +148,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = SystemTime::now();
         let region = crate::state::request_region(&ctx.parts().headers);
 
+        // The namespace `TagKey`'s pattern keeps for the records AWS's own services write
+        // (`crate::state::reserved_tag_keys`): a key a CALLER names in it is invalid input,
+        // so the request is refused before the ARN is resolved and before any tag state is
+        // read — nothing of the removal happens, not even for the keys beside it.
+        if let Some(refusal) = reserved_tag_key_refusal(
+            RESERVED_TAG_KEY_REMOVE_MESSAGE,
+            tag_key_origin(ctx),
+            &mut input.tag_keys.iter().map(String::as_str),
+        ) {
+            audit(ctx, &region, "rejected_reserved_tag_key");
+            return Err(UntagResourceErrorModeled::BadRequestException(refusal).into());
+        }
+
         let mut guard = state.lock();
         // Only what the clock already owed on the canary records; the removal is this
         // call's own write.
@@ -164,7 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // states that those keys are absent afterwards, so repeating it answers the same.
         tags.retain(|key, _| !input.tag_keys.iter().any(|dropped| dropped == key));
         drop(guard);
-        audit(ctx, &region);
+        audit(ctx, &region, "untagged");
         Ok(UntagResourceOutput {})
     }
 }
@@ -173,13 +189,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// Metadata only — no ARN and no tag key — so nothing a caller supplied can reach the
 /// trail, and `Debug`-escaped values cannot split a record.
-fn audit(ctx: &smithy_server_runtime::OperationContext<'_>, region: &str) {
+fn audit(ctx: &smithy_server_runtime::OperationContext<'_>, region: &str, outcome: &str) {
     ::tracing::info!(
         target: AUDIT_TARGET,
         operation = "UntagResource",
         caller = ?request_caller(ctx.parts()),
         region = ?region,
-        outcome = "untagged",
+        outcome = outcome,
         "synthetics resource tag write",
     );
 }

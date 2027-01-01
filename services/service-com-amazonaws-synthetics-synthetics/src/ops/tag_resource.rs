@@ -76,6 +76,9 @@
 use super::types::*;
 use std::time::SystemTime;
 
+use crate::state::reserved_tag_keys::{
+    reserved_tag_key_refusal, tag_key_origin, RESERVED_TAG_KEY_SET_MESSAGE,
+};
 use crate::state::{
     request_caller, AUDIT_TARGET, MAX_TAGS_PER_RESOURCE, STORE_UNAVAILABLE,
     TAGGED_RESOURCE_NOT_FOUND,
@@ -156,6 +159,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(internal_error)?;
         let now = SystemTime::now();
         let region = crate::state::request_region(&ctx.parts().headers);
+
+        // The namespace `TagKey`'s pattern keeps for the records AWS's own services write
+        // (`crate::state::reserved_tag_keys`): a key a CALLER names in it is invalid input,
+        // so the request is refused before the ARN is resolved and before anything is
+        // merged — the pairs beside it are not written either.
+        if let Some(refusal) = reserved_tag_key_refusal(
+            RESERVED_TAG_KEY_SET_MESSAGE,
+            tag_key_origin(ctx),
+            &mut input.tags.keys().map(String::as_str),
+        ) {
+            audit(ctx, &region, "rejected_reserved_tag_key");
+            return Err(TagResourceErrorModeled::BadRequestException(refusal).into());
+        }
 
         let mut guard = state.lock();
         // Only what the clock already owed on the canary records (a canary that finished

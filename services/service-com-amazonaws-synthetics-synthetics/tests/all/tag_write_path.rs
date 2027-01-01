@@ -19,6 +19,11 @@
 //!    the previous value", `smithy_query(query="doc",shape="TagResource")`) and
 //!    `UntagResource` removes the named keys and nothing else — and both are visible
 //!    through every reader of that resource, because the tags are stored ON the resource.
+//! 3. A tag key a CALLER names in the reserved `aws:` namespace — the one `TagKey`'s
+//!    `@pattern` excludes with its leading negative lookahead
+//!    (`smithy_query(query="shape",shape="TagKey")`) — is invalid input to either direction
+//!    of this plane, refused with the modelled 400 and the fixed sentence for what the call
+//!    asked of that namespace, leaving the resource's tags exactly as they were.
 //!
 //! Every assertion goes over the wire through the same `MultiServiceRouter` the emulator
 //! boots, through the harness the lifecycle suite already defines.
@@ -498,6 +503,201 @@ async fn a_write_that_would_exceed_the_documented_tag_count_is_refused_and_write
             "case {case}/re-value-at-the-maximum: expected the re-valued key, got {:?}",
             listed.at("Tags")
         );
+    }
+}
+
+/// The tag-key prefix `TagKey`'s `@pattern` excludes with its leading negative lookahead,
+/// `^(?!aws:)[a-zA-Z+-=._:/]+$` (`smithy_query(query="shape",shape="TagKey")`): the
+/// namespace AWS keeps for the records its own services write.
+const RESERVED_PREFIX: &str = "aws:";
+
+/// The two fixed sentences the tag plane refuses a caller's reserved key with, one per
+/// thing a caller may not do to such a key. Spelled out here rather than read back out of
+/// the crate, so the test pins the wording instead of agreeing with it by construction.
+const RESERVED_SET_MESSAGE: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+const RESERVED_REMOVE_MESSAGE: &str =
+    "Invalid tag key. Customers cannot remove tag keys starting with aws: (case insensitive)";
+
+/// One key set a tag-plane call names, and whether any of its keys lies in the reserved
+/// namespace.
+#[derive(Debug)]
+struct KeyRow {
+    case: &'static str,
+    keys: Vec<String>,
+    reserved: bool,
+}
+
+/// Owned keys from literals, so a row reads as the keys it names.
+fn keys(entries: &[&str]) -> Vec<String> {
+    entries.iter().map(|key| (*key).to_string()).collect()
+}
+
+/// The key classes the reserved-namespace rule generalises over: how the prefix is CASED,
+/// what follows it, how many keys one call names and where the reserved one sits among
+/// them — beside the near misses that merely resemble the prefix, which are keys of the
+/// customer's own and stay admitted.
+fn reserved_key_rows() -> Vec<KeyRow> {
+    vec![
+        KeyRow {
+            case: "the-prefix-alone",
+            keys: keys(&[RESERVED_PREFIX]),
+            reserved: true,
+        },
+        KeyRow {
+            case: "a-record-aws-writes-itself",
+            keys: keys(&["aws:cloudformation:stack-name"]),
+            reserved: true,
+        },
+        KeyRow {
+            case: "the-prefix-in-capitals",
+            keys: keys(&["AWS:owner"]),
+            reserved: true,
+        },
+        KeyRow {
+            case: "the-prefix-with-its-first-letter-capitalised",
+            keys: keys(&["Aws:owner"]),
+            reserved: true,
+        },
+        KeyRow {
+            case: "the-prefix-cased-letter-by-letter",
+            keys: keys(&["aWs:owner"]),
+            reserved: true,
+        },
+        KeyRow {
+            // A reserved key beside one the resource really carries: the call is refused
+            // whole, so that key is neither removed nor re-valued.
+            case: "a-reserved-key-beside-a-key-the-resource-carries",
+            keys: keys(&["env", "aws:owner"]),
+            reserved: true,
+        },
+        KeyRow {
+            case: "the-reserved-key-last-of-three",
+            keys: keys(&["never-set", "also.absent", "AWS:cost"]),
+            reserved: true,
+        },
+        KeyRow {
+            // The prefix's letters without its separator is a key of the customer's own.
+            case: "the-prefix-letters-without-the-separator",
+            keys: keys(&["awsome"]),
+            reserved: false,
+        },
+        KeyRow {
+            case: "the-prefix-letters-alone",
+            keys: keys(&["aws"]),
+            reserved: false,
+        },
+        KeyRow {
+            // The prefix inside the key rather than at its start.
+            case: "the-prefix-inside-the-key",
+            keys: keys(&["owner:aws:team"]),
+            reserved: false,
+        },
+        KeyRow {
+            case: "the-prefix-one-character-into-the-key",
+            keys: keys(&["_aws:owner"]),
+            reserved: false,
+        },
+    ]
+}
+
+/// Assert the modelled 400 a reserved key earns, carrying `expected` as its whole `Message`.
+fn expect_reserved_refusal(case: &str, answer: &Answer, expected: &str) {
+    assert_eq!(
+        answer.status, 400,
+        "case {case}: expected 400, got {} ({:?})",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_code.as_deref(),
+        Some("BadRequestException"),
+        "case {case}: expected BadRequestException, got {:?}",
+        answer.error_code
+    );
+    let message = answer.at("Message").as_str().unwrap_or_default().to_string();
+    assert_eq!(
+        message, expected,
+        "case {case}: expected the fixed reserved-namespace sentence, got {message:?}"
+    );
+}
+
+/// RULE: a tag key a CALLER names in the reserved `aws:` namespace — the namespace
+/// `TagKey`'s pattern excludes, matched however the prefix is cased — is invalid input, so
+/// the ARN-addressed tag plane refuses the whole call with the modelled 400 and the fixed
+/// sentence for what it asked of that namespace, and the resource's tags are left exactly
+/// as they were.
+///
+/// Asserted over a table of key sets in BOTH directions of the plane (`TagResource` and
+/// `UntagResource`) and for both resource kinds `ResourceArn` admits, with every key set
+/// that merely resembles the prefix admitted — the rule is about the namespace a key opens
+/// with, not about the letters it contains.
+#[tokio::test]
+async fn the_tag_plane_refuses_a_caller_a_tag_key_in_the_reserved_namespace() {
+    let region = "us-east-2";
+    let aws = Synthetics::new(region);
+    let account = emulator_server::emulator_account_id();
+
+    // The tags each resource starts with, and the set every call below must leave behind.
+    let baseline = pairs(&[("env", "prod"), ("team", "core"), ("tier:level", "gold")]);
+
+    for kind in [Kind::Canary, Kind::Group] {
+        let name = format!("{}-reserved-tag-keys", kind.case());
+        let (_, arn) = seed(&aws, kind, &name, Some(baseline.clone()), region, account).await;
+
+        for row in reserved_key_rows() {
+            let case = format!("{}/{}", kind.case(), row.case);
+
+            // The REMOVAL direction: `DELETE /tags/{ResourceArn}?tagKeys=…`.
+            let removal = untag(&aws, &arn, &row.keys).await;
+            if row.reserved {
+                expect_reserved_refusal(
+                    &format!("{case}/untag"),
+                    &removal,
+                    RESERVED_REMOVE_MESSAGE,
+                );
+            } else {
+                expect_ok(&format!("{case}/untag"), &removal);
+            }
+
+            // The WRITE direction: `POST /tags/{ResourceArn}` with the same keys.
+            let written: Vec<(String, String)> = row
+                .keys
+                .iter()
+                .map(|key| (key.clone(), "v".to_string()))
+                .collect();
+            let write = tag(&aws, &arn, written).await;
+            if row.reserved {
+                expect_reserved_refusal(&format!("{case}/tag"), &write, RESERVED_SET_MESSAGE);
+            } else {
+                // A key of the customer's own is written, and removing it again takes the
+                // resource back to the set the next row starts from.
+                expect_ok(&format!("{case}/tag"), &write);
+                let restored = untag(&aws, &arn, &row.keys).await;
+                expect_ok(&format!("{case}/restore"), &restored);
+            }
+
+            let listed = list_tags(&aws, &arn).await;
+            expect_ok(&case, &listed);
+            assert_eq!(
+                listed.at("Tags"),
+                &tag_map(baseline.clone()),
+                "case {case}: expected the resource to carry exactly the tags it was seeded \
+                 with, got {:?}",
+                listed.at("Tags")
+            );
+
+            // The refusal is answered from the request alone, so it does not depend on the
+            // ARN naming a resource at all.
+            if row.reserved {
+                let missing = format!("arn:aws:synthetics:{region}:{account}:canary:no-such-probe");
+                let removal = untag(&aws, &missing, &row.keys).await;
+                expect_reserved_refusal(
+                    &format!("{case}/untag-unresolvable-arn"),
+                    &removal,
+                    RESERVED_REMOVE_MESSAGE,
+                );
+            }
+        }
     }
 }
 

@@ -34,6 +34,11 @@ pub mod canary_run;
 /// observable in, beside its own record.
 pub mod run_metrics;
 
+/// The tag-key namespace AWS keeps for the records its own services write, and the refusal
+/// a caller naming a key in it gets — the rule the tag plane holds every key it reads off a
+/// request to.
+pub mod reserved_tag_keys;
+
 /// Mint a fresh identifier for a canary or a canary run.
 ///
 /// `Canary$Id` and `CanaryRun$Id` are modelled as `UUID`

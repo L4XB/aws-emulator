@@ -49,12 +49,17 @@
 //! broke. Which members those are, and what their elements require, is read off the model in
 //! [`element_sets`].
 //!
-//! Several clauses are ordered by the MEMBER they name, in the order the input shape
-//! declares those members — which is the order the framework's validating walk finds them
-//! in — and a member that broke several constraints at once states its `@pattern` clause
-//! before the rest. That order is the fleet's, so it is taken from
-//! `service_common::validation_message::in_pattern_first_order` rather than written again
-//! here. A request carrying a value past a member's maximum length states that length
+//! Several clauses are ordered by the MEMBER of the input they name, in the order a TABLE
+//! keyed on those members is walked ([`crate::service::submitted_members`]) — by ascending
+//! bucket of the member's own string hash — and a member that broke several constraints at once
+//! states its `@pattern` clause before the rest. The framework's walk reports violations in the
+//! order it reached them, which is the input shape's member order, so the violations are placed
+//! in the table's order first and the clauses of ONE member are then grouped by the fleet's
+//! reading of that second order
+//! (`service_common::validation_message::in_pattern_first_order`) rather than by one written
+//! again here.
+//!
+//! A request carrying a value past a member's maximum length states that length
 //! alone: no `@pattern` clause is stated beside a maximum-length one, for that member or
 //! for any other, because such a request's expressions are not evaluated at all. A value
 //! short of a member's MINIMUM length is still matched against the pattern, so it states
@@ -65,25 +70,34 @@
 //! here, for every operation of this service, because it is a property of how the validator
 //! accumulates and reports failures rather than of one operation.
 //!
-//! An earlier reading of this module had the clauses in the REVERSE of the declaration
-//! order, read off ONE recorded `ListTagsForResource` refusal naming two malformed ARNs.
-//! Recorded refusals of five more operations put the clauses in declaration order —
-//! including two naming two different members each, one of them nested — so the reversal
-//! was a misreading of that single refusal (whose two clauses the same request can also
-//! produce in the order the caller wrote the members in), and declaration order is what
-//! this module states. The claim about another service's validator went with it: nothing
-//! here speaks for a service this crate does not serve.
+//! Two earlier readings of this module ordered the clauses by the MODEL instead: first in the
+//! reverse of the input shape's declaration order, then in that order itself. Each was read off
+//! recorded refusals that happened to agree with it — a refusal naming two malformed ARNs
+//! resource-ARN-first, then refusals of five more operations naming their members as the model
+//! declares them. Recorded refusals of this service now show both, and also show a refusal
+//! naming a nested collection before a top-level member, so no order over the model's
+//! declaration explains them and neither does the order the REQUEST wrote its members in (the
+//! two refusals that disagree with the declaration wrote their members in exactly that order).
+//! What holds over all of them is the table above.
 //!
-//! The accepted values inside an enum clause are published as a SET, in ascending order
-//! whatever order the model declares them in — the fleet's reading again
-//! (`service_common::validation_message::in_sorted_enum_order`).
+//! The accepted values inside an enum clause are published as a SET, in the order the
+//! admissible values sit in a table keyed on each value's own text rather than in the order the
+//! model declares them or in ascending order — the fleet's reading of that order
+//! (`service_common::validation_message::in_hashed_enum_order`), which is the one reading the
+//! recorded sets of this service agree on: two of them are stated as declared
+//! (`ApplicationVisibility`, `ApplicationStatus`; `ProvisionTargetType`) and one is not
+//! (`ProvisioningStatus`, declared provisioned-first and stated not-provisioned-first), while
+//! ascending order states that last one alone correctly. So both orders one of these messages
+//! publishes — the members it names and the values it admits — are a table's rather than a
+//! model's or a sort's.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use aws_smithy_types::body::SdkBody;
 use serde_json::Value;
+use crate::service::submitted_members::in_member_table_order;
 use service_common::validation_message::{
-    in_pattern_first_order, in_sorted_enum_order, requirement,
+    in_hashed_enum_order, in_pattern_first_order, requirement,
 };
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
@@ -127,10 +141,11 @@ pub fn refused(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    // The order this service states them in — the members as the input shape declares them,
-    // a member's `@pattern` clause before its others — is the tree's one reading of that
-    // order, over the violations this service states at all ([`pattern_checked_violations`]).
-    let pattern_checked = pattern_checked_violations(violations);
+    // The order this service states them in — the members in the order the table a validator
+    // holds its findings in is walked ([`in_member_table_order`]), a member's `@pattern` clause
+    // before its others — over the violations this service states at all
+    // ([`pattern_checked_violations`]).
+    let pattern_checked = in_member_table_order(&pattern_checked_violations(violations));
     let mut clauses: Vec<String> = Vec::new();
     // One offending COLLECTION is ONE validation error: every element of it, and every
     // constraint one element broke, earns the same clause about the member it sat at
@@ -321,12 +336,12 @@ fn requirement_of(violation: &Violation) -> String {
     if let ViolationKind::Pattern(pattern) = &violation.kind {
         return pattern_requirement(pattern);
     }
-    // The accepted values of an enum are published as a SET, which this service lists in
-    // ascending order whatever order the model declares them in — the fleet's one reading
-    // of that order, taken from where it lives.
+    // The accepted values of an enum are published as a SET, which this service lists in the
+    // order they sit in a table keyed on each value's own text rather than in the order the
+    // model declares them — the fleet's one reading of that order, taken from where it lives.
     let valueless = Violation {
         value: None,
-        ..in_sorted_enum_order(violation)
+        ..in_hashed_enum_order(violation)
     };
     let rendered = valueless.message();
     match rendered.rsplit_once(CONSTRAINT_MARKER) {
@@ -534,8 +549,9 @@ mod tests {
                  value greater than or equal to 1",
             ),
             (
-                // The accepted values are published as a SET, in ascending order — the
-                // model declares `USER` before `GROUP`.
+                // The accepted values are published as a SET, in the order they sit in a
+                // table keyed on each value's own text — the model declares `USER` first and
+                // that is where the table holds it too.
                 "an enum value set",
                 violation(
                     "principalType",
@@ -543,7 +559,7 @@ mod tests {
                     Some("ROBOT"),
                 ),
                 "Value of input 'principalType' failed to satisfy constraint: Member must \
-                 satisfy enum value set: [GROUP, USER]",
+                 satisfy enum value set: [USER, GROUP]",
             ),
             (
                 "a nested member, named by its own path",
@@ -771,6 +787,8 @@ mod tests {
                 )],
             ),
             (
+                // The collection's clause and another member's, in the order the table holds
+                // the two members.
                 "an offending element beside another refused member",
                 vec![
                     violation(
@@ -781,13 +799,13 @@ mod tests {
                     tag_keys(1, ViolationKind::MaxLength(128)),
                 ],
                 vec![
-                    "Value of input 'resourceArn' failed to satisfy constraint: Member must \
-                     satisfy regular expression pattern: arn:aws:sso::.*"
-                        .to_owned(),
                     format!(
                         "Value of input 'tagKeys' failed to satisfy constraint: \
                          {TAG_KEY_ELEMENT_SET}"
                     ),
+                    "Value of input 'resourceArn' failed to satisfy constraint: Member must \
+                     satisfy regular expression pattern: arn:aws:sso::.*"
+                        .to_owned(),
                 ],
             ),
         ];
@@ -852,45 +870,16 @@ mod tests {
         }
     }
 
-    /// Several clauses are joined by `"; "`, ordered by the member they name in the order
-    /// the input shape declares those members (the order the walk reports them in), with a
-    /// member's `@pattern` clause before its others — and no `@pattern` clause at all
-    /// beside a maximum-length one.
+    /// WHICH clauses a refusal states: a member that broke several constraints at once states
+    /// its `@pattern` clause before the rest, and no `@pattern` clause is stated at all beside
+    /// a maximum-length one — for that member or for any other. The ORDER the members
+    /// themselves come in is asserted by the table test below.
     #[test]
-    fn several_clauses_are_ordered_by_member_declaration_then_pattern_first() {
+    fn no_pattern_clause_is_stated_beside_a_maximum_length_one() {
         // The walk reports violations in the input shape's member declaration order, a
         // member's length bound before its pattern; each row is one such sequence, with
         // the clauses the message must state, in order, as `<member>:<class>`.
         let rows: Vec<(&str, Vec<Violation>, &str)> = vec![
-            (
-                "two malformed ARNs, as ListTagsForResource declares them",
-                vec![
-                    violation(
-                        "instanceArn",
-                        ViolationKind::Pattern(INSTANCE_ARN_PATTERN.to_owned()),
-                        Some("not-an-arn"),
-                    ),
-                    violation(
-                        "resourceArn",
-                        ViolationKind::Pattern(r"^arn:aws:sso::.*$".to_owned()),
-                        Some("not-an-arn"),
-                    ),
-                ],
-                "instanceArn:pattern|resourceArn:pattern",
-            ),
-            (
-                "three members of mixed constraint classes",
-                vec![
-                    violation("instanceArn", ViolationKind::MissingRequiredMember, None),
-                    violation("name", ViolationKind::MinLength(1), Some("")),
-                    violation(
-                        "maxResults",
-                        ViolationKind::MaxValue("100".to_owned()),
-                        Some("1000"),
-                    ),
-                ],
-                "instanceArn:null|name:minLength|maxResults:maxValue",
-            ),
             (
                 // One member, two constraints: the pattern is stated first, whichever
                 // order the walk found them in.
@@ -962,6 +951,112 @@ mod tests {
         }
     }
 
+    /// The clauses are ordered by the MEMBER of the input they name, in the order the table
+    /// keyed on those members is walked: a member the table holds in a lower bucket is stated
+    /// first, whatever order the walk reported the two in, and a finding about a member nested
+    /// inside another — or inside an element of a collection — is stated with the member that
+    /// holds it.
+    #[test]
+    fn several_clauses_are_ordered_by_the_member_table() {
+        let malformed = |path: &str| {
+            violation(
+                path,
+                ViolationKind::Pattern(INSTANCE_ARN_PATTERN.to_owned()),
+                Some("not-an-arn"),
+            )
+        };
+        // (case, the violations as the walk reports them — the input shape's member order —
+        // and the clauses the message must state, in order, as `<member>:<class>`)
+        let rows: Vec<(&str, Vec<Violation>, &str)> = vec![
+            (
+                // `ListTagsForResourceRequest` declares `InstanceArn` first; the table holds
+                // `resourceArn` in a lower bucket, so its clause is stated first.
+                "two members the table holds the other way round from the model",
+                vec![malformed("instanceArn"), malformed("resourceArn")],
+                "resourceArn:pattern|instanceArn:pattern",
+            ),
+            (
+                // The SAME two members reported the other way round by the walk: the order
+                // is the table's, so the message does not move.
+                "the same two members reported the other way round",
+                vec![malformed("resourceArn"), malformed("instanceArn")],
+                "resourceArn:pattern|instanceArn:pattern",
+            ),
+            (
+                // A finding about an element of a collection nested inside a structure is
+                // held under that structure, which the table holds ahead of `instanceArn`.
+                "a nested collection and a top-level member",
+                vec![
+                    malformed("instanceArn"),
+                    violation(
+                        "networkConfiguration.excludeApplicationArns.1.member",
+                        ViolationKind::MinLength(10),
+                        Some("x"),
+                    ),
+                ],
+                "networkConfiguration.excludeApplicationArns:pattern|instanceArn:pattern",
+            ),
+            (
+                // The other way round for another nested member: the table holds
+                // `instanceArn` ahead of `customerManagedPolicyReference`.
+                "a nested member the table holds behind a top-level one",
+                vec![
+                    malformed("customerManagedPolicyReference.path"),
+                    malformed("instanceArn"),
+                ],
+                "instanceArn:pattern|customerManagedPolicyReference.path:pattern",
+            ),
+            (
+                // A member inside the element of a list, held under the list.
+                "a member inside a list element, beside another top-level member",
+                vec![
+                    violation("tags.1.member.key", ViolationKind::MaxLength(128), Some("y")),
+                    violation("name", ViolationKind::MaxLength(255), Some("x")),
+                ],
+                "name:maxLength|tags.1.member.key:maxLength",
+            ),
+            (
+                "three refused members at once",
+                vec![
+                    malformed("instanceArn"),
+                    violation("tags.1.member.key", ViolationKind::MinLength(1), Some("")),
+                    malformed("resourceArn"),
+                ],
+                "resourceArn:pattern|instanceArn:pattern|tags.1.member.key:minLength",
+            ),
+            (
+                // Two findings about ONE member keep the order the walk collected them in,
+                // with the expression stated first.
+                "one member short of its minimum AND outside its pattern",
+                vec![
+                    violation("instanceArn", ViolationKind::MinLength(10), Some("")),
+                    malformed("instanceArn"),
+                ],
+                "instanceArn:pattern|instanceArn:minLength",
+            ),
+            (
+                // An absent `@required` member is a finding about that member like any
+                // other, and is held under it.
+                "an absent required member beside a refused one",
+                vec![
+                    violation("tags", ViolationKind::MissingRequiredMember, None),
+                    malformed("resourceArn"),
+                ],
+                "resourceArn:pattern|tags:null",
+            ),
+        ];
+
+        for (case, walked, expected) in rows {
+            let message = stated(walked).message;
+            let named: Vec<String> = message.split(CLAUSE_JOINER).map(clause_summary).collect();
+            assert_eq!(
+                named.join("|"),
+                expected,
+                "case {case:?}: expected the clauses to state {expected:?}, got {message:?}"
+            );
+        }
+    }
+
     /// One clause as `<member>:<constraint class>`, read back off the wording.
     fn clause_summary(clause: &str) -> String {
         let member = clause
@@ -983,16 +1078,18 @@ mod tests {
         format!("{member}:{class}")
     }
 
-    /// The accepted values inside an enum clause are published as a SET, in ascending
-    /// order — over every enum this model puts on an input member, whatever order it
-    /// declares them in
-    /// (`smithy_query(query="shape",shape="ProvisioningStatus,PrincipalType,StatusValues,ProvisionTargetType",model_path="services/service-com-amazonaws-ssoadmin-swbexternalservice/smithy-model/com-amazonaws-ssoadmin-swbexternalservice.json")`).
+    /// The accepted values inside an enum clause are published as a SET, in the order the
+    /// admissible values sit in a table keyed on each value's own text — over every enum this
+    /// model puts on an input member, whatever order it declares them in
+    /// (`smithy_query(query="shape",shape="ProvisioningStatus,PrincipalType,StatusValues,ProvisionTargetType,ApplicationStatus,ApplicationVisibility",model_path="services/service-com-amazonaws-ssoadmin-swbexternalservice/smithy-model/com-amazonaws-ssoadmin-swbexternalservice.json")`).
     #[test]
-    fn an_enum_value_set_is_published_in_ascending_order() {
+    fn an_enum_value_set_is_published_in_the_value_tables_order() {
         // (case, the member, the values as the model declares them, the set as stated)
-        let rows: [(&str, &str, &[&str], &str); 4] = [
+        let rows: [(&str, &str, &[&str], &str); 6] = [
             (
-                "a two-value set the model declares out of order",
+                // Stated the other way round from the declaration, and the one set of this
+                // model that ascending order also states correctly.
+                "a two-value set the model declares provisioned-first",
                 "provisioningStatus",
                 &[
                     "LATEST_PERMISSION_SET_PROVISIONED",
@@ -1004,20 +1101,33 @@ mod tests {
                 "the principal types",
                 "principalType",
                 &["USER", "GROUP"],
-                "[GROUP, USER]",
+                "[USER, GROUP]",
             ),
             (
                 "a three-value set",
                 "filter.status",
                 &["IN_PROGRESS", "FAILED", "SUCCEEDED"],
-                "[FAILED, IN_PROGRESS, SUCCEEDED]",
+                "[SUCCEEDED, IN_PROGRESS, FAILED]",
             ),
             (
-                // Already ascending: the set is stated exactly as declared.
-                "a set the model already declares in order",
+                "the provisioning target types",
                 "targetType",
-                &["ALL_PROVISIONED_ACCOUNTS", "AWS_ACCOUNT"],
-                "[ALL_PROVISIONED_ACCOUNTS, AWS_ACCOUNT]",
+                &["AWS_ACCOUNT", "ALL_PROVISIONED_ACCOUNTS"],
+                "[AWS_ACCOUNT, ALL_PROVISIONED_ACCOUNTS]",
+            ),
+            (
+                "an application's status",
+                "status",
+                &["ENABLED", "DISABLED"],
+                "[ENABLED, DISABLED]",
+            ),
+            (
+                // The same two values from another member, at another depth: the order
+                // belongs to the VALUES, so it is stated alike wherever they are carried.
+                "an application's portal visibility",
+                "portalOptions.visibility",
+                &["ENABLED", "DISABLED"],
+                "[ENABLED, DISABLED]",
             ),
         ];
 

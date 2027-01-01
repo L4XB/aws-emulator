@@ -11,11 +11,12 @@
 //! Value of input '<member path>' failed to satisfy constraint: <requirement>
 //! ```
 //!
-//! with several clauses joined by `"; "` and ordered by the member they name, in the
-//! order the input shape declares those members; a member that broke several constraints
-//! at once states its `@pattern` clause first; a request carrying a value past a member's
-//! MAXIMUM length states that length alone, with no `@pattern` clause beside it for that
-//! member or for any other; and a `@pattern` requirement is quoted as the service publishes
+//! with several clauses joined by `"; "` and ordered by the MEMBER of the input they name, in
+//! the order a table keyed on those members is walked — which is neither the input shape's
+//! declaration order nor the order the request wrote them in; a member that broke several
+//! constraints at once states its `@pattern` clause first; a request carrying a value past a
+//! member's MAXIMUM length states that length alone, with no `@pattern` clause beside it for
+//! that member or for any other; and a `@pattern` requirement is quoted as the service publishes
 //! the expression — without the `^…$` pair the model wraps it in. The clause names the
 //! member and the constraint it broke and does not quote the rejected value back.
 //!
@@ -24,8 +25,8 @@
 //! `@length` at both bounds, `@range` at both published bounds, an enum value set, and an
 //! absent `@required` member), the same member refused from several operations, operations
 //! whose refusal names TWO members, a nested member inside a filter and inside a list, and
-//! the same two members submitted in both body orders — so the message can only come from
-//! the rule and not from the request's own order. Each quoted pattern is the member's
+//! the same two members submitted in both body orders — which state the same message, because
+//! the order is neither the request's nor the model's. Each quoted pattern is the member's
 //! modelled one, named in the constant that holds it
 //! (`smithy_query(query="operation",operation="DescribeInstance,DeleteInstance,ListTagsForResource,TagResource,ListInstances",model_path="services/service-com-amazonaws-ssoadmin-swbexternalservice/smithy-model/com-amazonaws-ssoadmin-swbexternalservice.json")`).
 //!
@@ -118,36 +119,37 @@ const CASES: &[Case] = &[
         message: || clause("instanceArn", &pattern_requirement(INSTANCE_ARN_PATTERN)),
     },
     Case {
-        // TWO members refused by one request: the clauses come in the order
-        // `ListTagsForResourceRequest` declares them (`InstanceArn`, `ResourceArn`).
+        // TWO members refused by one request: the clauses come in the order the TABLE keyed on
+        // the members holds them, which puts `resourceArn` ahead of `instanceArn` though
+        // `ListTagsForResourceRequest` declares `InstanceArn` first.
         label: "two malformed ARNs, the resource ARN written first",
         operation: "ListTagsForResource",
         body: || r#"{"ResourceArn":"not-an-arn","InstanceArn":"not-an-arn"}"#.to_owned(),
         message: || {
             format!(
                 "{}; {}",
-                clause("instanceArn", &pattern_requirement(INSTANCE_ARN_PATTERN)),
                 clause(
                     "resourceArn",
                     &pattern_requirement(TAGGABLE_RESOURCE_ARN_PATTERN)
-                )
+                ),
+                clause("instanceArn", &pattern_requirement(INSTANCE_ARN_PATTERN))
             )
         },
     },
     Case {
-        // The SAME message from the same two members written the other way round: the
-        // order is the model's, so the request's own order cannot change it.
+        // The SAME message from the same two members written the other way round: the order
+        // is the table's, so the request's own order cannot change it.
         label: "two malformed ARNs, the instance ARN written first",
         operation: "ListTagsForResource",
         body: || r#"{"InstanceArn":"not-an-arn","ResourceArn":"not-an-arn"}"#.to_owned(),
         message: || {
             format!(
                 "{}; {}",
-                clause("instanceArn", &pattern_requirement(INSTANCE_ARN_PATTERN)),
                 clause(
                     "resourceArn",
                     &pattern_requirement(TAGGABLE_RESOURCE_ARN_PATTERN)
-                )
+                ),
+                clause("instanceArn", &pattern_requirement(INSTANCE_ARN_PATTERN))
             )
         },
     },
@@ -162,23 +164,43 @@ const CASES: &[Case] = &[
         message: || {
             format!(
                 "{}; {}",
-                clause("instanceArn", &pattern_requirement(INSTANCE_ARN_PATTERN)),
                 clause(
                     "resourceArn",
                     &pattern_requirement(TAGGABLE_RESOURCE_ARN_PATTERN)
-                )
+                ),
+                clause("instanceArn", &pattern_requirement(INSTANCE_ARN_PATTERN))
             )
         },
     },
     Case {
-        // Two members of one request, both outside their pattern: `InstanceArn` is
-        // declared before `CustomerManagedPolicyReference`, so its clause is stated first
-        // even though the nested member was written first.
+        // Two members of one request, both outside their pattern, one of them nested: the
+        // table holds `instanceArn` ahead of the structure holding the other, so its clause
+        // is stated first even though the nested member was written first.
         label: "two members outside their pattern, one of them nested",
         operation: "AttachCustomerManagedPolicyReferenceToPermissionSet",
         body: || {
             format!(
                 r#"{{"CustomerManagedPolicyReference":{{"Name":"policy","Path":"engineering/"}},"InstanceArn":"not-an-arn","PermissionSetArn":"{WELL_FORMED_PERMISSION_SET_ARN}"}}"#
+            )
+        },
+        message: || {
+            format!(
+                "{}; {}",
+                clause("instanceArn", &pattern_requirement(INSTANCE_ARN_PATTERN)),
+                clause(
+                    "customerManagedPolicyReference.path",
+                    &pattern_requirement(MANAGED_POLICY_PATH_PATTERN)
+                )
+            )
+        },
+    },
+    Case {
+        // The same two members with the nested one written second: the same message.
+        label: "two members outside their pattern, the nested one written second",
+        operation: "AttachCustomerManagedPolicyReferenceToPermissionSet",
+        body: || {
+            format!(
+                r#"{{"InstanceArn":"not-an-arn","PermissionSetArn":"{WELL_FORMED_PERMISSION_SET_ARN}","CustomerManagedPolicyReference":{{"Name":"policy","Path":"engineering/"}}}}"#
             )
         },
         message: || {
@@ -243,7 +265,7 @@ const CASES: &[Case] = &[
     },
     Case {
         // Two members past their maximum, one of them inside a list: both lengths are
-        // stated, in the order `CreateInstanceRequest` declares them (`Name`, `Tags`).
+        // stated, in the order the table holds the members (`name` ahead of `tags`).
         label: "two members past their maximum, one of them in a list",
         operation: "CreateInstance",
         body: || {
@@ -304,8 +326,9 @@ const CASES: &[Case] = &[
         },
     },
     Case {
-        // An enum member: the accepted values are published as a SET, in ascending order,
-        // where the model declares `LATEST_PERMISSION_SET_PROVISIONED` first.
+        // An enum member: the accepted values are published as a SET, in the order they sit
+        // in a table keyed on each value's own text, where the model declares
+        // `LATEST_PERMISSION_SET_PROVISIONED` first.
         label: "a value outside an enum's value set",
         operation: "ListAccountsForProvisionedPermissionSet",
         body: || {

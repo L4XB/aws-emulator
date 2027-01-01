@@ -59,9 +59,13 @@
 //! engine cannot compile, which that walk therefore never applies. [`declared_patterns`]
 //! holds the rule and the handler that carries such a member asks it, in this service's one
 //! clause form.
+//!
+//! The ORDER a refusal naming several members states its clauses in is a third thing, about the
+//! members rather than about one clause's words, and lives in [`submitted_members`].
 
 pub mod declared_patterns;
 pub mod refusal;
+pub mod submitted_members;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,

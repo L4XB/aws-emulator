@@ -181,19 +181,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The status is judged against the value set the service accepts on the
-        // WIRE, which is wider than the published model's enum — so the member's
-        // enum trait is kept off the generated schema (`skip_validation`) and the
-        // refusal of a value outside the wire set advertises that set. Checked
-        // first, before anything about the call is derived or stored.
-        if let Some(refused) = crate::service::not_in_enum(
-            "status",
-            &input.status,
-            crate::state::ENROLLMENT_STATUS_WIRE_VALUES,
-        ) {
-            return Err(UpdateEnrollmentStatusErrorModeled::ValidationException(refused).into());
-        }
-
         let account_id = crate::state::caller_account_id().to_string();
         let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now());
         // An absent `includeMemberAccounts` is a request that does not ask for the
@@ -266,5 +253,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(UpdateEnrollmentStatusOutput {
             status: Some(stored_status),
         })
+    }
+}
+
+/// The constraint this operation's input carries that the generated schema does
+/// not: `status` is judged against the value set the service accepts on the
+/// WIRE, which is wider than the published model's enum, so the member's enum
+/// trait is kept off that schema (`skip_validation`) and the refusal of a value
+/// outside the wire set advertises that set.
+///
+/// Answered here rather than in `handle` so it is found beside the violations the
+/// constraint walk finds, and before anything about the call is derived or
+/// stored (`crate::service::UnwalkedConstraints`).
+impl crate::service::UnwalkedConstraints for UpdateEnrollmentStatusInput {
+    fn unwalked_violations(&self) -> Vec<::smithy_server_runtime::Violation> {
+        crate::service::outside_value_set(
+            "status",
+            &self.status,
+            crate::state::ENROLLMENT_STATUS_WIRE_VALUES,
+        )
+        .into_iter()
+        .collect()
     }
 }

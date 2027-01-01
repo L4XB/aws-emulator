@@ -172,3 +172,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// This operation's input declares no member at all, so it keeps no constraint
+/// off its generated schema and adds no violation of its own.
+impl crate::service::UnwalkedConstraints for GetPreferencesInput {}

@@ -175,17 +175,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The page size is judged against the `@range` THIS operation's own
-        // `maxResults` member declares (0..1000), not the narrower bound of the
-        // shape it targets: the member's traits are kept off the generated
-        // schema (`skip_validation`) so the boundary walk cannot apply the wrong
-        // one, and the refusal states the bound actually applied.
-        if let Some(refused) =
-            crate::service::out_of_range("maxResults", input.max_results, 0, MAX_RESULTS_MAX)
-        {
-            return Err(ListRecommendationsErrorModeled::ValidationException(refused).into());
-        }
-
         // An `orderBy` the request SETS is honoured as a whole, or the request is
         // refused rather than silently served in another order: `dimension` is
         // the member that says which values the rows are put in order of, so an
@@ -259,8 +248,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The constraints this operation's input carries that the generated schema does
+/// not: its own page-size bound ([`MAX_RESULTS_MAX`]) and the rules the shared
+/// `Filter` members kept off that schema are judged by
+/// (`crate::service::filter_violations`), in the order the model declares the
+/// members.
+///
+/// Answered here rather than in `handle` so a request outside one of these AND
+/// outside a constraint the schema does carry is refused once, naming every
+/// member it was invalid in (`crate::service::UnwalkedConstraints`).
+impl crate::service::UnwalkedConstraints for ListRecommendationsInput {
+    fn unwalked_violations(&self) -> Vec<::smithy_server_runtime::Violation> {
+        let mut violations = crate::service::filter_violations(self.filter.as_ref());
+        violations.extend(crate::service::outside_range(
+            "maxResults",
+            self.max_results,
+            MAX_RESULTS_MIN,
+            MAX_RESULTS_MAX,
+        ));
+        violations
+    }
+}
+
 /// The list a `nextToken` from this operation belongs to.
 const PAGE_KIND: &str = "recommendations";
+
+/// The smallest page this operation accepts, from the same `@range`: a page of
+/// no rows.
+const MAX_RESULTS_MIN: i64 = 0;
 
 /// The largest page this operation accepts, from the `@range` its OWN
 /// `maxResults` member declares — which overrides the narrower range of the
@@ -269,7 +284,7 @@ const PAGE_KIND: &str = "recommendations";
 /// `maxResults` `range` min 0 max 1000). The member is excluded from the
 /// schema's constraint walk (`skip_validation` on `ListRecommendationsInput`)
 /// because that walk reads the target shape's bound, so the bound is enforced
-/// here against the operation's own.
+/// against the operation's own beside the walk's findings.
 const MAX_RESULTS_MAX: i64 = 1000;
 
 /// The `Order` value that reverses the sort; the other value (`Asc`) is the

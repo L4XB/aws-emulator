@@ -294,6 +294,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// This operation keeps no constraint off its generated schema: every member it
+/// declares targets an enumerated type the walk judges against the published
+/// value set, which is the set this service accepts for each of them, so this
+/// input adds no violation of its own.
+impl crate::service::UnwalkedConstraints for UpdatePreferencesInput {}
+
 /// Refuse a caller the organization-wide member-account discount-visibility
 /// preference where the preference is not the caller's: it belongs to the
 /// account that pays for the member accounts' spend it is about, the management

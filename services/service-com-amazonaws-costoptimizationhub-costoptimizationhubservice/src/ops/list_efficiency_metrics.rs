@@ -231,16 +231,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // This operation's own `@range` on `maxResults` (min 0, max 1000), which
-        // overrides the narrower range of the `MaxResults` shape it targets and
-        // so is not enforced by the schema's constraint walk (`skip_validation`
-        // on `ListEfficiencyMetricsInput`).
-        if let Some(refused) =
-            crate::service::out_of_range("maxResults", input.max_results, 0, MAX_RESULTS_MAX)
-        {
-            return Err(ListEfficiencyMetricsErrorModeled::ValidationException(refused).into());
-        }
-
         // `granularity` targets the modelled `GranularityType` enum, whose value
         // set the constraint walk refuses outside of before this handler runs;
         // the same set is stated here so the interval the series is built from
@@ -373,8 +363,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// The constraints this operation's input carries that the generated schema does
+/// not: its own page-size bound ([`MAX_RESULTS_MAX`]), which overrides the
+/// narrower range of the `MaxResults` shape the member targets and is therefore
+/// kept off that schema (`skip_validation` on `ListEfficiencyMetricsInput`).
+///
+/// Answered here rather than in `handle` so a request outside this bound AND
+/// outside a constraint the schema does carry is refused once, naming both
+/// members (`crate::service::UnwalkedConstraints`).
+impl crate::service::UnwalkedConstraints for ListEfficiencyMetricsInput {
+    fn unwalked_violations(&self) -> Vec<::smithy_server_runtime::Violation> {
+        crate::service::outside_range(
+            "maxResults",
+            self.max_results,
+            MAX_RESULTS_MIN,
+            MAX_RESULTS_MAX,
+        )
+        .into_iter()
+        .collect()
+    }
+}
+
 /// The list a `nextToken` from this operation belongs to.
 const PAGE_KIND: &str = "efficiency-metrics";
+
+/// The smallest page this operation accepts, from the same `@range`: a page of
+/// no rows.
+const MAX_RESULTS_MIN: i64 = 0;
 
 /// The largest page this operation accepts, from the `@range` its OWN
 /// `maxResults` member declares

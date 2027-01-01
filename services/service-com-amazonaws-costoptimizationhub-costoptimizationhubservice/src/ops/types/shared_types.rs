@@ -65,7 +65,17 @@ pub struct OrderBy {
     pub order: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.costoptimizationhub#Filter")]
+// `resourceTypes` carries `skip_validation`: the value set the service accepts
+// on the wire is wider than the published `ResourceType` enum
+// (`crate::state::RESOURCE_TYPE_WIRE_VALUES`), so the member is kept off the
+// schema's constraint walk, which would judge it against the narrow published
+// set and refuse values the service serves. Its own `@length` goes off the walk
+// with it, so both are judged by `crate::service::filter_violations`, beside the
+// violations that walk does find.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.costoptimizationhub#Filter",
+    skip_validation = ["resourceTypes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
     pub restart_needed: Option<bool>,

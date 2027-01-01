@@ -107,6 +107,63 @@ pub const ENROLLMENT_STATUS_WIRE_VALUES: &[&str] = &["Active", "Inactive", "Fail
 /// as before it ever calls `UpdateEnrollmentStatus`.
 pub const STATUS_INACTIVE: &str = "Inactive";
 
+/// The `ResourceType` values a `Filter.resourceTypes` is judged against: the set
+/// the service accepts on the WIRE, which is wider than the published enum.
+///
+/// The published model lists twenty-five
+/// (`shared_types::RESOURCE_TYPE_VALUES`), but the service's own validator
+/// admits seven more — `ApplicationELB`, `DatabaseSavingsPlans`, `EMRCluster`,
+/// `MSKCluster`, `NetworkELB`, `OpenSearchDomain` and `RedshiftCluster`, the
+/// idle-resource and savings-plan types the wire enum carries ahead of the
+/// published model: a request narrowing by one of them is SERVED, and the
+/// service's recorded rejection of a value outside the set advertises all
+/// thirty-two. The wire set is what a request is judged against
+/// (`crate::service::filter_violations`) and what the refusal of a value outside
+/// it advertises.
+///
+/// The order is the one the values reach a refusal's clause in, which is the
+/// order the wire enum declares them: the published twenty-five in the model's
+/// own order (`smithy_query(query="shape", shape="ResourceType")`), with each of
+/// the seven beside the types it belongs with — the savings-plan type among the
+/// other savings plans and the idle-resource types among the other idle
+/// resources. That ORDER decides nothing but the listing of two values sharing a
+/// bucket of the table the clause is listed from (`crate::service::value_sets`),
+/// where the service's recorded listing pins it.
+pub const RESOURCE_TYPE_WIRE_VALUES: &[&str] = &[
+    "Ec2Instance",
+    "LambdaFunction",
+    "EbsVolume",
+    "EcsService",
+    "Ec2AutoScalingGroup",
+    "Ec2InstanceSavingsPlans",
+    "ComputeSavingsPlans",
+    "SageMakerSavingsPlans",
+    "DatabaseSavingsPlans",
+    "Ec2ReservedInstances",
+    "RdsReservedInstances",
+    "OpenSearchReservedInstances",
+    "RedshiftReservedInstances",
+    "ElastiCacheReservedInstances",
+    "RdsDbInstanceStorage",
+    "RdsDbInstance",
+    "AuroraDbClusterStorage",
+    "DynamoDbReservedCapacity",
+    "MemoryDbReservedInstances",
+    "NatGateway",
+    "DynamoDBTable",
+    "ElastiCacheCluster",
+    "MemoryDBCluster",
+    "DocumentDBCluster",
+    "WorkSpaces",
+    "OpenSearchDomain",
+    "RedshiftCluster",
+    "EMRCluster",
+    "MSKCluster",
+    "ApplicationELB",
+    "NetworkELB",
+    "SageMakerEndpoint",
+];
+
 /// How long after an account enrolls its recommendations are due.
 ///
 /// Cost Optimization Hub derives recommendations from the enrolled account's

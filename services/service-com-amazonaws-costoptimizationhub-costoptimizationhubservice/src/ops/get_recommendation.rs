@@ -270,3 +270,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// This operation keeps no constraint off its generated schema: the one member
+/// its input declares is `@required` and carries no other constraint, so the
+/// walk finds everything and this input adds no violation of its own.
+impl crate::service::UnwalkedConstraints for GetRecommendationInput {}

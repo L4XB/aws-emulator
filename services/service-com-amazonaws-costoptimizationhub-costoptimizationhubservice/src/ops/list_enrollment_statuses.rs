@@ -254,6 +254,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// This operation keeps no constraint off its generated schema: every member it
+/// declares — the `@pattern` on `accountId` and the `@range` on `maxResults`,
+/// which is the one the `MaxResults` shape it targets already carries
+/// (`smithy_query(query="operation", operation="ListEnrollmentStatuses")`: min
+/// 0, max 100) — is walked there, so this input adds no violation of its own.
+impl crate::service::UnwalkedConstraints for ListEnrollmentStatusesInput {}
+
 /// The list a `nextToken` from this operation belongs to.
 const PAGE_KIND: &str = "enrollment-statuses";
 

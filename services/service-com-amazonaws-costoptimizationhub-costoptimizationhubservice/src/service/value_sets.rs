@@ -89,6 +89,49 @@ mod tests {
             &["Active", "Inactive", "Failed"],
             &["Active", "Inactive", "Failed"],
         ),
+        // The widest set of this model, and the one whose listing the
+        // derivation re-orders most: eight of its thirty-two values share a
+        // bucket with another, so this row pins the chain direction over the
+        // order the wire enum declares them in
+        // (`crate::state::RESOURCE_TYPE_WIRE_VALUES`).
+        (
+            "the ResourceType wire set",
+            crate::state::RESOURCE_TYPE_WIRE_VALUES,
+            &[
+                "EcsService",
+                "DocumentDBCluster",
+                "ElastiCacheReservedInstances",
+                "Ec2ReservedInstances",
+                "NatGateway",
+                "OpenSearchReservedInstances",
+                "RedshiftReservedInstances",
+                "ElastiCacheCluster",
+                "DynamoDBTable",
+                "RdsDbInstanceStorage",
+                "ComputeSavingsPlans",
+                "RedshiftCluster",
+                "SageMakerSavingsPlans",
+                "Ec2Instance",
+                "DynamoDbReservedCapacity",
+                "ApplicationELB",
+                "DatabaseSavingsPlans",
+                "SageMakerEndpoint",
+                "NetworkELB",
+                "EMRCluster",
+                "EbsVolume",
+                "RdsDbInstance",
+                "MSKCluster",
+                "RdsReservedInstances",
+                "OpenSearchDomain",
+                "MemoryDbReservedInstances",
+                "Ec2InstanceSavingsPlans",
+                "MemoryDBCluster",
+                "Ec2AutoScalingGroup",
+                "WorkSpaces",
+                "AuroraDbClusterStorage",
+                "LambdaFunction",
+            ],
+        ),
     ];
 
     /// Enums of this model no refusal is recorded listing, whose listing follows

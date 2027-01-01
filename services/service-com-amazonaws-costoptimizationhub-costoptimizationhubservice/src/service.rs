@@ -102,9 +102,13 @@
 //! `@range` written on the member overrides the one on the shape it targets, and
 //! the value set an enum member is judged against is the set the SERVICE accepts
 //! on the wire, which can be wider than the published enum. Such a member's
-//! traits are kept off the schema (`skip_validation`) and the operation checks
-//! it through [`out_of_range`] or [`not_in_enum`], so the refusal is worded
-//! exactly as the boundary walk would word it.
+//! traits are kept off the schema (`skip_validation`) and are judged beside the
+//! walk's own findings instead ([`UnwalkedConstraints`]), so one refusal reports
+//! every invalid member of a request — the ones the schema carries and the ones
+//! it does not — and each is worded exactly as the boundary walk would word it
+//! ([`requirement`]). A rule of the OPERATION that no member declares is a
+//! different thing and stays in the handler ([`not_in_enum`] over a set the
+//! handler resolves a value from).
 //!
 //! # Every call is authorized, and every call is audited
 //!
@@ -174,7 +178,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 use crate::ops::types::shared_types::{
-    ValidationException, ValidationExceptionDetail, SCHEMA_VALIDATION_EXCEPTION,
+    Filter, ValidationException, ValidationExceptionDetail, SCHEMA_VALIDATION_EXCEPTION,
 };
 
 /// The wire error code this service answers a refused request with: the shape
@@ -200,6 +204,12 @@ pub(crate) const FIELD_VALIDATION_SUMMARY: &str =
 /// of its elements with (`aws_smithy_schema_server::constraints::path`), so
 /// `filter.accountIds.1.member` is the first element of the `accountIds` list.
 const COLLECTION_STEP: &str = "member";
+
+/// The smallest and largest number of values every narrowing list of `Filter`
+/// declares (`smithy_query(query="shape", shape="Filter")`: each list member
+/// carries `@length` min 1 max 100).
+const FILTER_LIST_MIN_LENGTH: i64 = 1;
+const FILTER_LIST_MAX_LENGTH: i64 = 100;
 
 /// The `com-amazonaws-costoptimizationhub-costoptimizationhubservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -257,6 +267,7 @@ impl<O> InModelledEnvelope<O> {
 impl<O> ErasedOperation for InModelledEnvelope<O>
 where
     O: Operation + ErasedOperation,
+    O::Input: UnwalkedConstraints,
 {
     fn run<'r>(
         &'r self,
@@ -292,12 +303,30 @@ where
 /// Both classes come from the framework's own machinery (the protocol's
 /// deserializer and `constraints::validate` over the built input), so this cannot
 /// find a different set of violations from the walk that follows it.
-fn refused_by<O: Operation>(protocol: &dyn ServerHttpProtocol, req: &RtRequest) -> Vec<Violation> {
+///
+/// A constraint the generated schema does not CARRY is found here too
+/// ([`UnwalkedConstraints`]): it is a constraint of the same request, so leaving
+/// it to the handler would answer a request invalid in two members by naming one
+/// of them and refusing the corrected retry for the other.
+///
+/// Those are found on the built input BEFORE the walk descends into it, which is
+/// the order a member's own rule and a rule of the shape it targets reach the
+/// entry table in — all the arrival order decides ([`field_details`]) — and the
+/// order this service's recorded refusal of a request invalid in one of each
+/// carries.
+fn refused_by<O: Operation>(protocol: &dyn ServerHttpProtocol, req: &RtRequest) -> Vec<Violation>
+where
+    O::Input: UnwalkedConstraints,
+{
     let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
         return Vec::new();
     };
     match <O::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
-        Ok(input) => constraints::validate(&input, O::INPUT_SCHEMA),
+        Ok(input) => {
+            let mut violations = input.unwalked_violations();
+            violations.extend(constraints::validate(&input, O::INPUT_SCHEMA));
+            violations
+        }
         // Absence is found while READING the request and a bad value while walking
         // what was read; to a caller they are one refusal, so they are one here.
         Err(SerdeError::MissingMember { member_name }) => vec![Violation {
@@ -339,9 +368,10 @@ fn validation_exception(
 /// `FieldValidationFailed`, and the per-member diagnosis in `fields`.
 ///
 /// This is the envelope of a refusal whose whole diagnosis is the field list —
-/// the constraint walk's own, and a bound or value set a handler enforces in the
-/// walk's place ([`out_of_range`], [`not_in_enum`]) — so a handler-enforced
-/// constraint reads exactly like a walk-enforced one.
+/// the constraint walk's own, the constraints the schema does not carry
+/// ([`UnwalkedConstraints`]) found beside them, and a value set a handler
+/// enforces ([`not_in_enum`]) — so a constraint the schema never saw reads
+/// exactly like a walk-enforced one.
 pub(crate) fn field_validation_exception(
     fields: Vec<ValidationExceptionDetail>,
 ) -> ValidationException {
@@ -455,63 +485,186 @@ pub(crate) fn compute_optimizer_opt_in_required(operation: &str) -> ValidationEx
     }
 }
 
-/// This service's refusal of a numeric member outside the range the calling
-/// OPERATION declares for it, or `None` when the value is inside that range (and
+/// The constraints an operation's input members must satisfy that the GENERATED
+/// SCHEMA does not carry, found on the built input so they are answered in the
+/// one refusal the constraint walk's own findings are answered in.
+///
+/// Two classes of member are kept off the schema (`skip_validation`, see the
+/// module docs) because the schema would otherwise carry the wrong rule for
+/// them: one whose own `@range` overrides the range of the shape it targets
+/// ([`outside_range`]), and one the service accepts a WIDER value set for than
+/// the published enum ([`outside_value_set`]). Keeping a member off the schema
+/// removes every constraint it declares from the walk, so the member's own
+/// length bound comes back here too ([`outside_length`]).
+///
+/// Every input of this service answers this, because every operation is served
+/// through [`InModelledEnvelope`]: one that keeps nothing off its schema takes
+/// the default, which is no violation of its own, and says so where it is
+/// implemented.
+pub(crate) trait UnwalkedConstraints {
+    /// Every violation of those constraints this input holds, in the order the
+    /// model declares the members they are found on — the order the walk would
+    /// have reached them in.
+    fn unwalked_violations(&self) -> Vec<Violation> {
+        Vec::new()
+    }
+}
+
+/// The violation a numeric member outside the range the calling OPERATION
+/// declares for it earns, or `None` when the value is inside that range (and
 /// when the member was absent, which is no value to bound).
 ///
 /// A member's own `@range` is what bounds it, which for `maxResults` is the
 /// operation's own page-size bound rather than the one the shared `MaxResults`
 /// shape carries
 /// (`smithy_query(query="operation", operation="ListRecommendations")`: `range`
-/// min 0 max 1000). The clause the entry states comes from the same
-/// [`requirement`] wording the constraint walk uses, so a handler-enforced
-/// bound reads like a walk-enforced one.
-pub(crate) fn out_of_range(
+/// min 0 max 1000).
+pub(crate) fn outside_range(
     member: &str,
     value: Option<i32>,
     min: i64,
     max: i64,
-) -> Option<ValidationException> {
-    let value = i64::from(value?);
-    let kind = if value < min {
+) -> Option<Violation> {
+    let held = i64::from(value?);
+    let kind = if held < min {
         ViolationKind::MinValue(min.to_string())
-    } else if value > max {
+    } else if held > max {
         ViolationKind::MaxValue(max.to_string())
     } else {
         return None;
     };
-    // `requirement` words both numeric kinds; the fallback is unreachable, and
-    // is here only because `ViolationKind` is `#[non_exhaustive]`.
-    let message = requirement(&kind)
-        .unwrap_or_else(|| format!("Member must have value between {min} and {max}"));
-    Some(field_validation_exception(vec![ValidationExceptionDetail {
-        field_name: member.to_string(),
-        message,
-    }]))
+    Some(Violation {
+        path: member.to_string(),
+        kind,
+        value: Some(held.to_string()),
+        sensitive: false,
+    })
 }
 
-/// This service's refusal of a string member whose value is outside the set the
-/// service ACCEPTS for it, or `None` when the value is one of them.
+/// The violation a string member whose value is outside the set the service
+/// ACCEPTS for it earns, or `None` when the value is one of them.
 ///
 /// `accepted` is the set the service takes on the wire, which is not always the
 /// published enum's: `UpdateEnrollmentStatus.status` admits a terminal state the
 /// model's `EnrollmentStatus` does not list
-/// (`crate::state::ENROLLMENT_STATUS_WIRE_VALUES`). The accepted set is also the
-/// set the entry advertises, and the clause comes from the same [`requirement`]
-/// wording the constraint walk uses, so a handler-enforced value set reads like
-/// a walk-enforced one.
+/// (`crate::state::ENROLLMENT_STATUS_WIRE_VALUES`), and `Filter.resourceTypes`
+/// admits resource types the model's `ResourceType` does not list
+/// (`crate::state::RESOURCE_TYPE_WIRE_VALUES`). The accepted set is also the set
+/// the refusal ADVERTISES, so a client reading it to drive a picker is offered
+/// what the service takes.
+///
+/// `path` is the position the walk would have reported the value at, which for
+/// an element of a list is that element's own position, so the entry built from
+/// it is attributed to the member holding the element ([`attributed_member`]).
+pub(crate) fn outside_value_set(
+    path: &str,
+    value: &str,
+    accepted: &[&str],
+) -> Option<Violation> {
+    if accepted.contains(&value) {
+        return None;
+    }
+    Some(Violation {
+        path: path.to_string(),
+        kind: ViolationKind::EnumValue(accepted.iter().map(|v| (*v).to_string()).collect()),
+        // The value is the caller's, so it is quoted under the same ceiling as
+        // every value the walk echoes.
+        value: Some(::service_common::validation::quoted_echo(value).into_owned()),
+        sensitive: false,
+    })
+}
+
+/// The violation a collection outside the `@length` its member declares earns,
+/// or `None` when it holds an admissible number of values.
+///
+/// `held` is how many values the collection carries, which is what a collection's
+/// `@length` bounds.
+pub(crate) fn outside_length(
+    path: &str,
+    held: usize,
+    min: i64,
+    max: i64,
+) -> Option<Violation> {
+    let count = i64::try_from(held).unwrap_or(i64::MAX);
+    let kind = if count < min {
+        ViolationKind::MinLength(min)
+    } else if count > max {
+        ViolationKind::MaxLength(max)
+    } else {
+        return None;
+    };
+    Some(Violation {
+        path: path.to_string(),
+        kind,
+        value: Some(count.to_string()),
+        sensitive: false,
+    })
+}
+
+/// Every violation of the constraints `filter` carries that the generated schema
+/// does not walk, for each operation that takes one.
+///
+/// `Filter` is one shape both recommendation readers narrow by
+/// (`smithy_query(query="operation", operation="ListRecommendations,ListRecommendationSummaries")`),
+/// so the rules its members are judged by are written once here rather than per
+/// reader: `resourceTypes` is judged against the set the service accepts on the
+/// wire ([`crate::state::RESOURCE_TYPE_WIRE_VALUES`]), and, because keeping that
+/// member off the schema takes its own bound off the walk with it, against the
+/// length its member declares.
+///
+/// The elements come before the list's own bound, which is the order the walk
+/// reports a collection's violations in — it descends into the elements and
+/// checks the collection's `@length` on the way out — so a member that fails
+/// both states them in that order.
+pub(crate) fn filter_violations(filter: Option<&Filter>) -> Vec<Violation> {
+    let Some(resource_types) = filter.and_then(|filter| filter.resource_types.as_ref()) else {
+        return Vec::new();
+    };
+    let member = "filter.resourceTypes";
+    let mut violations: Vec<Violation> = Vec::new();
+    // One entry names a member once however many of its values failed
+    // ([`field_details`]), and every element of this member is judged against
+    // one set, so the first value outside that set states the requirement for
+    // the member and the walk's remaining elements would add nothing.
+    if let Some((position, value)) = resource_types
+        .iter()
+        .enumerate()
+        .find(|(_, value)| !crate::state::RESOURCE_TYPE_WIRE_VALUES.contains(&value.as_str()))
+    {
+        violations.extend(outside_value_set(
+            // A list element names its 1-based position, then the collection
+            // step (`aws_smithy_schema_server::constraints::path::element`).
+            &format!("{member}.{}.{COLLECTION_STEP}", position + 1),
+            value,
+            crate::state::RESOURCE_TYPE_WIRE_VALUES,
+        ));
+    }
+    violations.extend(outside_length(
+        member,
+        resource_types.len(),
+        FILTER_LIST_MIN_LENGTH,
+        FILTER_LIST_MAX_LENGTH,
+    ));
+    violations
+}
+
+/// This service's refusal of a string member whose value is outside the set the
+/// service ACCEPTS for it, or `None` when the value is one of them — for a rule
+/// of the OPERATION a handler resolves a value against rather than a constraint
+/// the input declares, which [`UnwalkedConstraints`] answers.
+///
+/// The clause comes from the same [`requirement`] wording the constraint walk
+/// uses, so a handler-enforced value set reads like a walk-enforced one.
 pub(crate) fn not_in_enum(
     member: &str,
     value: &str,
     accepted: &[&str],
 ) -> Option<ValidationException> {
-    if accepted.contains(&value) {
-        return None;
-    }
-    let kind = ViolationKind::EnumValue(accepted.iter().map(|v| (*v).to_string()).collect());
+    let violation = outside_value_set(member, value, accepted)?;
     // `requirement` words this kind; the fallback is unreachable, and is here
     // only because `ViolationKind` is `#[non_exhaustive]`.
-    let message = requirement(&kind).unwrap_or_else(|| enum_value_set_clause(accepted));
+    let message =
+        requirement(&violation.kind).unwrap_or_else(|| enum_value_set_clause(accepted));
     Some(field_validation_exception(vec![ValidationExceptionDetail {
         field_name: member.to_string(),
         message,
@@ -582,7 +735,9 @@ pub(crate) fn page<'a, T>(
 /// ([`service_common::submitted_collections::map_entry_bucket`], sixteen buckets
 /// doubling past three quarters full, the bucket being the low bits of the
 /// name's string hash folded by its own high half), and two members that share a
-/// bucket keep the order the walk reached them in. The model declares no ordering
+/// bucket keep the order they were FOUND in — the constraints the schema does not
+/// carry first ([`refused_by`]), then the walk's own in the order the model
+/// declares the members. The model declares no ordering
 /// for `ValidationException.fields` (`smithy_query(query="shape",
 /// shape="ValidationException")` carries no ordering trait), and this is the
 /// order this service's recorded refusal of a request invalid in two members of

@@ -57,6 +57,8 @@ aws-sdk-dynamodbstreams = { version = "1", default-features = false }
 # `StartingPosition` names, `GetRecords` for the records themselves, and
 # `DescribeStreamSummary` for whether the stream a pipe names is there at all.
 aws-sdk-kinesis = { version = "1", default-features = false }
+# Place Fargate tasks through the same in-process poller client.
+aws-sdk-ecs = { version = "1", default-features = false }
 # The CloudWatch Logs surface a pipe whose target is a log group delivers through:
 # `PutLogEvents` with each event of the batch as one log event of the stream its
 # `CloudWatchLogsParameters` configure.

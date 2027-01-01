@@ -22692,6 +22692,7 @@ dependencies = [
  "aws-sdk-batch",
  "aws-sdk-cloudwatchlogs",
  "aws-sdk-dynamodbstreams",
+ "aws-sdk-ecs",
  "aws-sdk-eventbridge",
  "aws-sdk-kinesis",
  "aws-sdk-kms",

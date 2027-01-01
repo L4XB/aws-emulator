@@ -182,6 +182,7 @@ mod batch_target;
 mod bisect;
 mod called_service;
 mod dead_letter;
+mod ecs_target;
 mod enrichment;
 mod event_bus;
 mod execution_log;
@@ -1544,10 +1545,17 @@ async fn deliver_records(
     // asked about it once per RESOURCE those calls act on — and only when there is an event
     // to deliver, because a batch the enrichment emptied makes no target call at all.
     if !events.is_empty() {
-        let action = decided.target.delivery_action();
-        for resource in decided.target.delivery_resources(&decided.target_arn, &events) {
-            if let Some(detail) = record.refusal(action, &resource) {
-                return Err(FailedAttempt::withheld(Stage::Target, detail));
+        if let Target::Ecs(task) = &decided.target {
+            // RunTask is authorized on a definition, not the cluster ARN of the pipe.
+            ecs_target::authorize(callback, clients, record, &decided.target_arn, task)
+                .await
+                .map_err(|detail| FailedAttempt::withheld(Stage::Target, detail))?;
+        } else {
+            let action = decided.target.delivery_action();
+            for resource in decided.target.delivery_resources(&decided.target_arn, &events) {
+                if let Some(detail) = record.refusal(action, &resource) {
+                    return Err(FailedAttempt::withheld(Stage::Target, detail));
+                }
             }
         }
     }
@@ -3681,6 +3689,10 @@ async fn deliver_batch(
             log_group_target::put(callback, clients, record, group, payloads).await?;
             Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
         }
+        Target::Ecs(task) => {
+            ecs_target::launch(callback, clients, target_arn, task, payloads).await?;
+            Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
+        }
         Target::BatchJob(job) => {
             // `SubmitJob` submits ONE job per call and answers that job's own id — nothing
             // about the source record the submit was made for — so a batch of N events comes
@@ -4045,6 +4057,8 @@ enum Target {
     /// call, each under the partition key its `KinesisStreamParameters` configure
     /// ([`kinesis_target`]).
     Stream(kinesis_target::Stream),
+    /// An ECS cluster places the requested revision with event-specific overrides.
+    Ecs(Box<ecs_target::Task>),
     /// A CloudWatch Logs log group: the events are PUT into it as log events, up to ten
     /// thousand per call, in the stream its `CloudWatchLogsParameters` configure
     /// ([`log_group_target`]).
@@ -4081,6 +4095,7 @@ impl Target {
             Self::StateMachine(machine) => machine.delivery_action(),
             Self::Stream(_) => kinesis_target::PUT_RECORDS_ACTION,
             Self::LogGroup(_) => log_group_target::PUT_LOG_EVENTS_ACTION,
+            Self::Ecs(_) => ecs_target::ACTION,
             Self::BatchJob(_) => batch_target::SUBMIT_JOB_ACTION,
         }
     }
@@ -4308,6 +4323,13 @@ fn resolve_run(pipe: &PipeRecord) -> Result<RunningPipe, String> {
         &pipe.name,
     )?;
 
+    // A RunTask result acknowledges only the single event that triggered the placement.
+    let batch_size = if matches!(target, Target::Ecs(_)) {
+        1
+    } else {
+        batch_size
+    };
+
     Ok(RunningPipe {
         pipe_arn: pipe.arn.clone(),
         pipe_name: pipe.name.clone(),
@@ -4434,6 +4456,7 @@ fn resolve_target(
                 pipe_name,
             )?,
         )),
+        ("ecs", "cluster") => ecs_target::resolve(&parsed, parameters).map(Target::Ecs),
         (BATCH_NAMESPACE, batch_target::JOB_QUEUE_RESOURCE) => Ok(Target::BatchJob(
             batch_target::resolve(
                 arn,
@@ -4444,7 +4467,7 @@ fn resolve_target(
         (vendor, _) => Err(format!(
             "its Target names a {vendor} resource, and only an Amazon SQS queue, an Amazon SNS \
              topic, an EventBridge event bus, a Kinesis data stream, a CloudWatch Logs log \
-             group, an AWS Batch job queue, a Lambda function or a Step Functions state machine \
+             group, an ECS cluster, an AWS Batch job queue, a Lambda function or a Step Functions state machine \
              target is delivered to by this emulator"
         )),
     }
@@ -4690,6 +4713,7 @@ struct Clients {
     sns: Option<(String, ::aws_sdk_sns::Client)>,
     batch: Option<(String, ::aws_sdk_batch::Client)>,
     eventbridge: Option<(String, ::aws_sdk_eventbridge::Client)>,
+    ecs: Option<(String, ::aws_sdk_ecs::Client)>,
     lambda: Option<(String, ::aws_sdk_lambda::Client)>,
     sfn: Option<(String, ::aws_sdk_sfn::Client)>,
     dynamodbstreams: Option<(String, ::aws_sdk_dynamodbstreams::Client)>,
@@ -4834,6 +4858,7 @@ impl Clients {
     callback_client!(batch, aws_sdk_batch, "batch");
     // EventBridge publishes its endpoint and signs under `events`.
     callback_client!(eventbridge, aws_sdk_eventbridge, "events");
+    callback_client!(ecs, aws_sdk_ecs, "ecs");
     callback_client!(lambda, aws_sdk_lambda, "lambda");
     // Step Functions publishes its endpoint and signs under `states`.
     callback_client!(sfn, aws_sdk_sfn, "states");

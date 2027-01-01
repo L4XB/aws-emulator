@@ -175,6 +175,17 @@ pub fn call_refusal(
     resource: &str,
     iam: &IamState,
 ) -> Option<String> {
+    call_refusal_with_context(role_arn, action, resource, iam, &[])
+}
+
+/// Evaluate service-specific condition keys on both the role and its boundary.
+pub(super) fn call_refusal_with_context(
+    role_arn: &str,
+    action: &str,
+    resource: &str,
+    iam: &IamState,
+    context: &[(String, String)],
+) -> Option<String> {
     // A role this account does not hold shows nothing: it may belong to another account.
     iam.roles.values().find(|role| role.arn == role_arn)?;
     // The trust document first: a role this service cannot assume never reaches its
@@ -190,7 +201,7 @@ pub fn call_refusal(
     if !policies.uncarried.is_empty() {
         return None;
     }
-    let request = iam::Request::new(action, resource, &[]);
+    let request = iam::Request::new(action, resource, &[]).with_context(context);
     let decision = iam::identity_decision(&policies.documents, &request);
     if decision != Decision::Allowed {
         let because = if decision == Decision::Denied {

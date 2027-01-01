@@ -276,6 +276,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Identifiers must begin with a letter and must contain only ASCII letters,
         // digits, and hyphens. They can't end with a hyphen, or contain two consecutive
         // hyphens" (`EndpointIdentifier` doc), which publishes no maximum length.
+        crate::state::endpoint_settings::check_s3_encryption(
+            input.s3_settings.as_ref(),
+            Some(input.endpoint_type.as_str()),
+        )?;
         let identifier = input.endpoint_identifier;
         if let Some(refusal) =
             crate::state::identifier_refusal("EndpointIdentifier", &identifier, None)

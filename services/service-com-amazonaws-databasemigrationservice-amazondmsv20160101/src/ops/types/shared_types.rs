@@ -399,7 +399,11 @@ pub struct DynamoDbSettings {
     pub service_access_role_arn: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.databasemigrationservice#S3Settings")]
+// The exact SDK and CLI value sets are checked by check_s3_encryption on both writes.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.databasemigrationservice#S3Settings",
+    skip_validation = ["EncryptionMode"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct S3Settings {
     pub service_access_role_arn: Option<String>,

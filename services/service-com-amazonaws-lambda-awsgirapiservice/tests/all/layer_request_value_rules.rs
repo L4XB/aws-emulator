@@ -44,8 +44,12 @@ const REFUSAL_STATUS: u16 = 400;
 
 /// The error type the framework's envelope names for a value the protocol could not
 /// convert — NOT one of this model's error shapes, because the request never became an
-/// input.
-const SERIALIZATION_EXCEPTION: &str = "SerializationException";
+/// input. The shape belongs to the front end's own namespace rather than to this service's
+/// model, and `x-amzn-errortype` names such a shape as `<ShapeName>:<the URI of the
+/// namespace that declares it>`, which is how a client tells a framework-level refusal from
+/// one of the error shapes this service declares.
+const SERIALIZATION_EXCEPTION: &str =
+    "SerializationException:http://internal.amazon.com/coral/com.amazon.coral.service/";
 
 /// The error shape a modelled parameter refusal of these operations is answered as
 /// (`smithy_query(query="operation", operation="GetLayerVersion")`: `httpError` 400).

@@ -127,6 +127,11 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// How a value the request BODY carries that the protocol cannot READ into its member's
+/// modelled type is refused, which is not the class of failure a broken constraint is; see
+/// the module's own header.
+mod body_value_coercion;
+
 /// WHY a read of a function's code-signing association that finds none still answers a
 /// 200, and why that answer still carries both of the read's members; see the module's own
 /// header.
@@ -1274,6 +1279,14 @@ async fn served_per_operation<'r>(
     // violations for that walk to state (see [`uri_value_coercion`]).
     if let Some(unconvertible) = uri_value_coercion::refusal_for(input_schema, req.uri()) {
         return uri_value_coercion::serialization_exception(&unconvertible);
+    }
+    // And the same for a value the request BODY carries: a JSON value the modelled member it
+    // is bound to cannot be read from never became a value either, so it is answered in that
+    // same envelope, ahead of the constraint walk below (see [`body_value_coercion`]).
+    if let Some(unreadable) =
+        body_value_coercion::refusal_for(input_schema, req.body().bytes().unwrap_or_default())
+    {
+        return uri_value_coercion::serialization_exception(&unreadable);
     }
     // The definition is read, used and dropped inside this statement:
     // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await

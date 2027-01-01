@@ -51,10 +51,9 @@ use super::{
     S3_OBJECT_STORAGE_MODE_REFERENCE, SNAP_START_APPLY_ON_NONE,
     SNAP_START_APPLY_ON_PUBLISHED_VERSIONS, SNAP_START_OPTIMIZATION_STATUS_OFF,
     SNAP_START_OPTIMIZATION_STATUS_ON, STATE_ACTIVE, STATE_ACTIVE_NON_INVOCABLE, STATE_DELETING,
-    STATE_PENDING, STATE_REASON_CODE_CREATING, STATE_REASON_CODE_RESTORING,
+    STATE_PENDING, STATE_REASON_CODE_CREATING,
     STATE_REASON_CODE_DRAINING_DURABLE_EXECUTIONS, STATE_REASON_CREATING,
     STATE_REASON_DRAINING_DURABLE_EXECUTIONS, STATE_REASON_RELEASING_MANAGED_INSTANCES,
-    STATE_REASON_RESTORING,
     FUNCTION_TEARDOWN_DELAY, UPDATE_DELAY,
     VERSION_LATEST, VERSION_LATEST_PUBLISHED,
 };
@@ -774,14 +773,16 @@ impl FunctionRecord {
     /// not settled yet: a function still being provisioned is [`STATE_PENDING`] whatever
     /// it will be invocable as.
     ///
-    /// A configuration whose DEPLOYMENT PACKAGE is still being put in place has not settled
-    /// either: the function has been given a package it is not yet running, so it reports
-    /// [`STATE_PENDING`] with [`STATE_REASON_RESTORING`] for the window the change opened
-    /// ([`Self::code_deployment_in_flight`]) and settles back when the clock makes the change
-    /// due. It is the UNPUBLISHED configuration that is being replaced, so that is the
-    /// configuration reporting it, beside a version whose own creation the same window still
-    /// owes ([`Self::version_being_created`]) — a version published before it froze its own
-    /// package and reports the state of that one.
+    /// Replacing a function's DEPLOYMENT PACKAGE does not move `State`: the deployment is
+    /// tracked by `LastUpdateStatus` ("The status of the last update that was performed on the
+    /// function"), so a function that was settled when the package arrived keeps the state it
+    /// was in and `State` carries no reason beside it. The one qualifier the window does speak
+    /// for is a VERSION whose own creation it still owes
+    /// ([`Self::version_being_created`]): such a version was frozen out of a package that is
+    /// not in place yet, so it is still being created ([`STATE_PENDING`]) until the clock
+    /// makes that deployment due. `State` returns to [`STATE_PENDING`] for the unpublished
+    /// configuration only where the function's own lifecycle state says so — the restore of
+    /// an idled function, which is a state of the function rather than of an update.
     ///
     /// `version` is read through [`Self::resolved_version`], so an alias reports the state
     /// of the version it invokes.
@@ -798,9 +799,7 @@ impl FunctionRecord {
             return lifecycle.state().to_string();
         }
         let addresses_latest = self.resolved_version(version).as_deref() == Some(VERSION_LATEST);
-        if self.code_deployment_in_flight()
-            && (addresses_latest || self.version_being_created(version))
-        {
+        if self.code_deployment_in_flight() && self.version_being_created(version) {
             return STATE_PENDING.to_string();
         }
         if self.state == STATE_ACTIVE
@@ -810,21 +809,6 @@ impl FunctionRecord {
             return STATE_ACTIVE_NON_INVOCABLE.to_string();
         }
         self.state.clone()
-    }
-
-    /// The `(StateReason, StateReasonCode)` the qualifier `version` reports while a DEPLOYMENT
-    /// PACKAGE it has been given is still being put in place, and `None` for every qualifier
-    /// that is not in that window.
-    ///
-    /// It is the pair the model's `StateReasonCode` declares for that phase
-    /// ([`STATE_REASON_CODE_RESTORING`]), reported for exactly the configuration
-    /// [`Self::reported_state`] reports [`STATE_PENDING`] for on the same ground, so the state
-    /// and the reason beside it always name one phase.
-    #[must_use]
-    pub fn restoring_reason(&self, version: &str) -> Option<(&'static str, &'static str)> {
-        (self.code_deployment_in_flight()
-            && self.resolved_version(version).as_deref() == Some(VERSION_LATEST))
-        .then_some((STATE_REASON_RESTORING, STATE_REASON_CODE_RESTORING))
     }
 
     /// The lifecycle the qualifier `version` names carries of its OWN, and `None` for one whose
@@ -1385,8 +1369,9 @@ impl FunctionRecord {
         // the same provisioning of a new instance of the function that creation performs
         // ("When you update a function, Lambda provisions an instance of the function and
         // its supporting resources"), which is what [`STATE_REASON_CODE_CREATING`] and its
-        // sentence name. A settled or failed status has no work in flight to report, so it
-        // carries neither member.
+        // sentence name — RECORDED: an update still being applied answers that pair beside
+        // the in-flight status. A settled or failed status has no work in flight to report,
+        // so it carries neither member.
         let update_in_flight = last_update_status.as_deref() == Some(LAST_UPDATE_STATUS_IN_PROGRESS);
         CreateFunctionOutput {
             function_name: Some(config.name.clone()),
@@ -1463,9 +1448,7 @@ impl FunctionRecord {
             // SnapStart version whose snapshot failed reports the failure of the function's
             // initialization ([`crate::state::VersionLifecycle::state_reason`]) — then the
             // CREATION of a version a publish has just minted, for the span the clock owes it
-            // ([`FunctionVersionRecord::creating_due`]), then the DEPLOYMENT PACKAGE the
-            // unpublished configuration is still being given
-            // ([`FunctionRecord::code_deployment_in_flight`]), and the function's otherwise.
+            // ([`FunctionVersionRecord::creating_due`]), and the function's otherwise.
             state_reason: self
                 .version_lifecycle(version)
                 .and_then(crate::state::VersionLifecycle::state_reason)
@@ -1474,7 +1457,6 @@ impl FunctionRecord {
                     self.version_being_created(version)
                         .then(|| STATE_REASON_CREATING.to_string())
                 })
-                .or_else(|| self.restoring_reason(version).map(|(reason, _)| reason.to_string()))
                 .or_else(|| self.state_reason.clone()),
             state_reason_code: self
                 .version_lifecycle(version)
@@ -1484,7 +1466,6 @@ impl FunctionRecord {
                     self.version_being_created(version)
                         .then(|| STATE_REASON_CODE_CREATING.to_string())
                 })
-                .or_else(|| self.restoring_reason(version).map(|(_, code)| code.to_string()))
                 .or_else(|| self.state_reason_code.clone()),
             last_update_status,
             last_update_status_reason: update_in_flight

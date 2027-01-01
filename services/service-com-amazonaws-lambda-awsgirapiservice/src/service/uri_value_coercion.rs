@@ -65,6 +65,23 @@ use aws_smithy_types::body::SdkBody;
 /// then broke a modelled constraint.
 pub const SERIALIZATION_EXCEPTION: &str = "SerializationException";
 
+/// The namespace URI the shape above is declared in, which `x-amzn-errortype` names a shape
+/// by: `<ShapeName>:<the URI of the namespace that declares it>`.
+///
+/// A shape of THIS service's model is named by its bare name, because the client resolving it
+/// already knows the model it belongs to. The shape here belongs to no model of this service
+/// — it is the front end's own, in `com.amazon.coral.service` — so the header carries the
+/// namespace beside the name, which is how a client tells a framework-level refusal from one
+/// of the error shapes this service declares.
+const SERIALIZATION_EXCEPTION_NAMESPACE: &str =
+    "http://internal.amazon.com/coral/com.amazon.coral.service/";
+
+/// [`SERIALIZATION_EXCEPTION`] as `x-amzn-errortype` names it.
+#[must_use]
+pub fn serialization_error_type() -> String {
+    format!("{SERIALIZATION_EXCEPTION}:{SERIALIZATION_EXCEPTION_NAMESPACE}")
+}
+
 /// The body member the framework's error envelope carries its sentence in.
 ///
 /// Capital `Message`, which is what distinguishes that envelope from a modelled error of
@@ -81,10 +98,15 @@ const JSON_CONTENT_TYPE: &str = "application/json";
 /// The header restJson1 resolves an error type from.
 const ERRORTYPE_HEADER: &str = "x-amzn-errortype";
 
-/// The wire answer to a URI value this service cannot convert: `400` naming
+/// The wire answer to a value of the request this service cannot read — one bound into the
+/// URI, or one the BODY carries ([`crate::service::body_value_coercion`]): `400` naming
 /// [`SERIALIZATION_EXCEPTION`] in the header restJson1 reads an error type from, with the
 /// sentence under the capital-[`MESSAGE_MEMBER`] body member the framework's envelope words
 /// a protocol error with.
+///
+/// ONE envelope for both layers: the two differ only in WHERE the unreadable value arrived,
+/// and a client branching on the error type must not have to know which half of the request
+/// carried it.
 ///
 /// The body carries that member ALONE: it is the framework's envelope rather than an error
 /// shape of this model, so it names neither a shape of this service nor the class of fault
@@ -101,7 +123,7 @@ pub fn serialization_exception(message: &str) -> RtResponse {
         .insert("content-type", JSON_CONTENT_TYPE);
     response
         .headers_mut()
-        .insert(ERRORTYPE_HEADER, SERIALIZATION_EXCEPTION);
+        .insert(ERRORTYPE_HEADER, serialization_error_type());
     response
 }
 

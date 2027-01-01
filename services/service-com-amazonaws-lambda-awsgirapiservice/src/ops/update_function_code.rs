@@ -503,7 +503,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "When the code is Creating, you can't invoke or modify the function" (the
         // model's own `StateReasonCode` documentation), and a function that is still
         // being provisioned is in exactly that state.
-        if record.state == crate::state::STATE_PENDING {
+        //
+        // Both this gate and the update window below forbid MODIFYING the function. A dry run
+        // modifies nothing — it is the call "to validate the request parameters and access
+        // permissions without modifying the function code" — so neither window closes it: a
+        // caller validating a request while the function is still being provisioned, or while
+        // an earlier change is still being applied, gets the validation it asked for. Every
+        // refusal the request earns ON ITS OWN TERMS is still answered below, which is what a
+        // dry run is for.
+        if record.state == crate::state::STATE_PENDING && !input.dry_run {
             return Err(resource_conflict(format!(
                 "The operation cannot be performed at this time. The function is currently in \
                  the following state: {}",
@@ -553,8 +561,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "When you update a function, Lambda provisions an instance of the function and
         // its supporting resources. [...] During this time, you can't modify the
-        // function, but you can still invoke it."
-        if record.update_in_progress() {
+        // function, but you can still invoke it." A dry run is not such a modification; see
+        // the note on the state gate above.
+        if record.update_in_progress() && !input.dry_run {
             return Err(resource_conflict(crate::state::update_in_progress_message(
                 &record.arn,
             )));
@@ -627,12 +636,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What it REPORTS is the package it validated: a dry run is the pre-deploy
         // validation step, so `CodeSha256` and `CodeSize` are the submitted package's —
         // the artifact this call checked — and `State` with the reason beside it is the
-        // phase that same deployment puts the function through, because the deployment is
-        // what this call answers about (`FunctionRecord::restoring_reason`). Every other
-        // member is the configuration the store still holds, `LastUpdateStatus` among them:
-        // it is "the status of the last update that was PERFORMED on the function", and a
-        // dry run performs none. Nothing is persisted either, so the next read of the
-        // function reports it exactly as it still stands.
+        // phase the deployment it validated would put the function through, because the
+        // deployment is what this call answers about: the function is brought back up on the
+        // package this call checked, which the model's `StateReasonCode` names `Restoring`.
+        // Every other member is the configuration the store still holds, `LastUpdateStatus`
+        // among them: it is "the status of the last update that was PERFORMED on the
+        // function", and a dry run performs none. Nothing is persisted either, so the next
+        // read of the function reports it exactly as it still stands.
         if input.dry_run {
             let mut config = record.config.clone();
             config.code_size = code_size;

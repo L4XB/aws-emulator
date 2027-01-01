@@ -3,20 +3,21 @@
 //! The window a DEPLOYMENT PACKAGE replacement opens, what the function reports for it, and
 //! which refusal a request carrying a stale `RevisionId` earns while it is open.
 //!
-//! RULE 1: replacing a function's deployment package puts the function back into a
-//! non-terminal lifecycle state until the clock makes the change due — "When you update a
-//! function, Lambda provisions an instance of the function and its supporting resources. [...]
-//! During this time, you can't modify the function, but you can still invoke it"
-//! (`smithy_query(query="operation", operation="UpdateFunctionConfiguration")`). So the call
-//! and every read inside the window answer `State` `Pending` with the reason the model's
-//! `StateReasonCode` declares for that phase (`Restoring`), and the identity the answer
-//! describes is the one the deployment landed on: the unpublished configuration for a plain
-//! update, and the version a publishing update minted — whose `FunctionArn` carries that
-//! version's qualifier, whose `Version` names it, and which is itself still being created, so
-//! it reports `Creating` and no `LastUpdateStatus` at all until the same instant falls due. A
-//! `DryRun` persists nothing and reports the deployment it VALIDATED, the state that
-//! deployment would put the function through included, so the next read of the function finds
-//! it exactly as it still stands.
+//! RULE 1: replacing a function's deployment package does not move the function's `State`:
+//! the deployment is tracked by `LastUpdateStatus` — "The LastUpdateStatus,
+//! LastUpdateStatusReason, and LastUpdateStatusReasonCode fields in the response from
+//! GetFunctionConfiguration indicate when the update is complete"
+//! (`smithy_query(query="operation", operation="UpdateFunctionConfiguration")`) — so a
+//! function that was settled when the package arrived keeps `State` `Active` with no reason
+//! beside it, and the call and every read inside the window report the update as `InProgress`
+//! until the clock makes it due. The identity the answer describes is the one the deployment
+//! landed on: the unpublished configuration for a plain update, and the version a publishing
+//! update minted — whose `FunctionArn` carries that version's qualifier, whose `Version` names
+//! it, and which is itself still being created, so it reports `Pending`/`Creating` and no
+//! `LastUpdateStatus` at all until the same instant falls due. A `DryRun` persists nothing and
+//! reports the deployment it VALIDATED — the restore that deployment would put the function
+//! through included, the phase the model's `StateReasonCode` declares as `Restoring` — so the
+//! next read of the function finds it exactly as it still stands.
 //!
 //! RULE 2: a `RevisionId` precondition is decided independently of that window: a revision the
 //! function has moved past is refused `PreconditionFailedException` (412) whether or not an
@@ -400,10 +401,10 @@ async fn a_code_deployment_reports_the_window_it_opens() {
             text(&answer)
         );
         // A version a publishing update minted is still being CREATED, and reports no status
-        // for an update that was never applied to it; the unpublished configuration reports
-        // the restore the deployment is, with the update in flight beside it. A validation
-        // reports the restore it validated and the status of the last update really
-        // performed, because it performed none.
+        // for an update that was never applied to it; the unpublished configuration stays
+        // settled — a code update is tracked by `LastUpdateStatus`, not by `State` — with the
+        // update in flight beside it. A validation reports the restore it validated and the
+        // status of the last update really performed, because it performed none.
         let (expected_phase, expected_status) = if row.publish {
             (phase(CREATING_REASON, CREATING_CODE), None)
         } else if row.dry_run {
@@ -412,10 +413,7 @@ async fn a_code_deployment_reports_the_window_it_opens() {
                 Some(UPDATE_SUCCESSFUL),
             )
         } else {
-            (
-                phase(RESTORING_REASON, RESTORING_CODE),
-                Some(UPDATE_IN_PROGRESS),
-            )
+            (settled(), Some(UPDATE_IN_PROGRESS))
         };
         assert_eq!(
             lifecycle(&answer),

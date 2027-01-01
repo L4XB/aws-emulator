@@ -19,7 +19,10 @@
 //!    a power of two, and no more than the ceiling the named card publishes. Both bounds hold
 //!    wherever a count is written — the attach and the launch alike — and a count at fault on
 //!    both is reported for whichever the operation reports first: its own shape on an attachment
-//!    write, the card's published ceiling on a launch.
+//!    write, the card's published ceiling on a launch. A launch refused for that ceiling leaves no
+//!    instance behind, names the card the offending interface asked for rather than any one card,
+//!    and a launch served at the ceiling reports the count straight back off the attachment of the
+//!    interface it made.
 //! 3. A card hands its queues out of a POOL: the counts of the interfaces attached to one card
 //!    add up to at most the queues that card publishes, so an attach that would take the total
 //!    past it is refused until an interface is detached and gives its queues back — and a LAUNCH
@@ -725,6 +728,262 @@ async fn the_queue_counts_of_a_launchs_interfaces_are_held_to_the_cards_pool() {
             );
         }
     }
+}
+
+/// Rule 2, the whole of it on the LAUNCH: an interface asking for more queues than its card may
+/// give one is refused for that published ceiling and leaves NO instance behind, while the same
+/// launch at the ceiling is served and the count it asked for is reported straight back off the
+/// attachment of the interface the launch made.
+///
+/// Every figure is read off the type's own card, so the rows assert the rule rather than one
+/// recorded number: the rows are five published per-interface ceilings — the narrowest flexible
+/// size of the Intel Xeon 6 host, the next one up, the width of a flexible size whose card gives
+/// an interface four queues, the full-share family at that same width, which gives one eight, and
+/// a whole-host Graviton size of another adapter entirely, which gives one far more. The read-back
+/// is taken IMMEDIATELY after the launch answers, never polled for: an instance a launch reports
+/// is readable when it reports it.
+#[tokio::test]
+async fn a_launched_interface_is_held_to_its_cards_ceiling_and_reports_the_count_back() {
+    let (router, _engine) = ec2_query::emulator();
+    let subnet = default_subnet(&router).await;
+    for instance_type in [
+        "m8i-flex.large",
+        "m8i-flex.xlarge",
+        "m8i-flex.2xlarge",
+        "m8i.2xlarge",
+        "m8gb.48xlarge",
+    ] {
+        let case = instance_type;
+        let (_default_queues, ceiling, pool) =
+            card_queue_figures(case, &router, instance_type).await;
+        // The over-the-ceiling count below still fits the card's POOL, so the refusal this row
+        // asserts is the per-interface ceiling's rather than the pool's whatever order the two
+        // are read in.
+        assert!(
+            ceiling * 2 <= pool,
+            "case {case:?}: the published figures leave this row no room (ceiling {ceiling}, \
+             pool {pool})"
+        );
+
+        // The instances the account holds before the refused launch, so what it holds after it can
+        // be compared against them.
+        let before = ok(case, &router, "DescribeInstances", &[]).await;
+        let held = ec2_query::elements(&before, "instanceId").len();
+
+        // A power of two above the ceiling, so the only thing wrong with it is the ceiling: the
+        // card index is the one the request asked for and the maximum is the card's published one.
+        let over_the_ceiling = ceiling * 2;
+        let expected = format!(
+            "The ENA queue count for an interface on network card 0 exceeds the maximum allowed \
+             value of {ceiling}"
+        );
+        let (status, body) = launch_asking_for_queues(
+            &router,
+            instance_type,
+            &subnet,
+            &[(0, 0, Some(over_the_ceiling))],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a launch asking one interface for {over_the_ceiling} of the \
+             card's {ceiling} queues to be refused, got {status} with body {body}"
+        );
+        let (code, message) = (error_code(&body), error_message(&body));
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (INVALID_PARAMETER_VALUE, expected.as_str()),
+            "case {case:?}: expected the launch to be refused ({INVALID_PARAMETER_VALUE}, \
+             {expected:?}), got ({code:?}, {message:?})"
+        );
+        assert!(
+            element(&body, "instanceId").is_none(),
+            "case {case:?}: a refused launch reported an instance: {body}"
+        );
+        let after = ok(case, &router, "DescribeInstances", &[]).await;
+        let still_held = ec2_query::elements(&after, "instanceId").len();
+        assert_eq!(
+            still_held, held,
+            "case {case:?}: the refused launch left an instance behind ({held} before, \
+             {still_held} after): {after}"
+        );
+
+        // And the same launch at the ceiling is served, with the count on the attachment the
+        // instance reports for the interface the launch made.
+        let (status, body) =
+            launch_asking_for_queues(&router, instance_type, &subnet, &[(0, 0, Some(ceiling))])
+                .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected a launch asking one interface for the card's {ceiling} queues \
+             to be served, got {status} with body {body}"
+        );
+        let instance = element(&body, "instanceId")
+            .unwrap_or_else(|| panic!("case {case:?}: the launch reported no instance: {body}"));
+        let reported = primary_attachment_queue_count(case, &router, &instance).await;
+        assert_eq!(
+            reported,
+            Some(ceiling),
+            "case {case:?}: expected {instance} to report enaQueueCount {ceiling} on its primary \
+             interface's attachment, got {reported:?}"
+        );
+    }
+}
+
+/// One launch of `instance_type` into `subnet_id` whose interfaces are `interfaces` — each entry
+/// the device index, the network card index and the ENA queue count that interface asks for
+/// (`None` for one that asks for no count) — as the status and body it is answered with.
+async fn launch_asking_for_queues(
+    router: &MultiServiceRouter,
+    instance_type: &str,
+    subnet_id: &str,
+    interfaces: &[(i32, i32, Option<i32>)],
+) -> (u16, String) {
+    let mut params = vec![
+        param("ImageId", AMI),
+        param("InstanceType", instance_type),
+        param("MinCount", "1"),
+        param("MaxCount", "1"),
+    ];
+    for (position, (device_index, network_card_index, queues)) in interfaces.iter().enumerate() {
+        let device_index = device_index.to_string();
+        let network_card_index = network_card_index.to_string();
+        let queues = queues.map(|queues| queues.to_string());
+        let mut members = vec![
+            ("DeviceIndex", device_index.as_str()),
+            ("NetworkCardIndex", network_card_index.as_str()),
+            ("SubnetId", subnet_id),
+        ];
+        if let Some(queues) = queues.as_deref() {
+            members.push(("EnaQueueCount", queues));
+        }
+        params.extend(launch_interface(position + 1, &members));
+    }
+    call(router, REGION, "RunInstances", &params).await
+}
+
+/// Rule 2, on the network card the request NAMES: the card index in the refusal is the one the
+/// offending interface asked for, not a constant — so an interface on a type's SECOND card is
+/// refused for that card.
+///
+/// The type is one AWS publishes two network cards for, and both the index and the ceiling are
+/// read off the card the request named, so the sentence is assembled from the request and the
+/// published figure rather than written out.
+#[tokio::test]
+async fn the_refused_card_is_the_one_the_request_named() {
+    let case = "the second network card of a two-card type";
+    let instance_type = "m8gb.48xlarge";
+    let (router, _engine) = ec2_query::emulator();
+    let subnet = default_subnet(&router).await;
+    let body = described_instance_type(case, &router, REGION, instance_type).await;
+    let cards = reported_network_cards(case, &body);
+    assert!(
+        cards.len() > 1,
+        "case {case:?}: this row stands for a type with more than one network card, got \
+         {cards:?}"
+    );
+    let second = &cards[1];
+    let index: i32 = second
+        .get("networkCardIndex")
+        .unwrap_or_else(|| panic!("case {case:?}: the second card reports no index: {second:?}"))
+        .parse()
+        .unwrap_or_else(|_| panic!("case {case:?}: networkCardIndex must be a number"));
+    let ceiling: i32 = second
+        .get("maximumEnaQueueCountPerInterface")
+        .unwrap_or_else(|| panic!("case {case:?}: the second card publishes no ceiling: {second:?}"))
+        .parse()
+        .unwrap_or_else(|_| panic!("case {case:?}: the ceiling must be a number"));
+
+    // The primary interface takes what its own card gives it by default; the one on the second
+    // card asks for more than that card may give one.
+    let (status, refused) = launch_asking_for_queues(
+        &router,
+        instance_type,
+        &subnet,
+        &[(0, 0, None), (1, index, Some(ceiling * 2))],
+    )
+    .await;
+    let expected = format!(
+        "The ENA queue count for an interface on network card {index} exceeds the maximum allowed \
+         value of {ceiling}"
+    );
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the interface on card {index} to be refused, got {status} with \
+         body {refused}"
+    );
+    let (code, message) = (error_code(&refused), error_message(&refused));
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        (INVALID_PARAMETER_VALUE, expected.as_str()),
+        "case {case:?}: expected ({INVALID_PARAMETER_VALUE}, {expected:?}), got ({code:?}, \
+         {message:?})"
+    );
+    assert_ne!(
+        index, 0,
+        "case {case:?}: the refusal must name a card other than the default one to show the \
+         index tracks the request"
+    );
+
+    // And the same launch at that card's ceiling is served.
+    let (status, body) = launch_asking_for_queues(
+        &router,
+        instance_type,
+        &subnet,
+        &[(0, 0, None), (1, index, Some(ceiling))],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the interface on card {index} at its {ceiling}-queue ceiling to \
+         be served, got {status} with body {body}"
+    );
+}
+
+/// The `EnaQueueCount` the instance `instance_id` reports on the attachment of its PRIMARY network
+/// interface — the one at the lowest device index — read back through `DescribeInstances`.
+///
+/// `None` when that attachment reports no count at all, which is what an interface nothing asked a
+/// count of reports.
+async fn primary_attachment_queue_count(
+    case: &str,
+    router: &MultiServiceRouter,
+    instance_id: &str,
+) -> Option<i32> {
+    let body = ok(
+        case,
+        router,
+        "DescribeInstances",
+        &indexed("InstanceId", &[instance_id]),
+    )
+    .await;
+    let parsed = super::wire::document(case, &body);
+    let instance = parsed
+        .descendants()
+        .find(|node| {
+            node.is_element() && super::wire::child(*node, "networkInterfaceSet").is_some()
+        })
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: {instance_id} reports no network interfaces: {body}")
+        });
+    let mut attachments: Vec<(i32, Option<i32>)> =
+        super::wire::set_items(instance, "networkInterfaceSet")
+            .into_iter()
+            .filter_map(|interface| {
+                let attachment = super::wire::child(interface, "attachment")?;
+                let device_index = super::wire::child_text(attachment, "deviceIndex")?
+                    .parse()
+                    .ok()?;
+                let queues = super::wire::child_text(attachment, "enaQueueCount")
+                    .and_then(|count| count.parse().ok());
+                Some((device_index, queues))
+            })
+            .collect();
+    attachments.sort();
+    let (_device_index, queues) = attachments.first().copied().unwrap_or_else(|| {
+        panic!("case {case:?}: {instance_id} reports no attached interface: {body}")
+    });
+    queues
 }
 
 /// Rule 5: the queue count of an ATTACHED interface is written only while its instance is

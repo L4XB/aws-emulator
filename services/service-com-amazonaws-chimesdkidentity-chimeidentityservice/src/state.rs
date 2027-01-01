@@ -56,6 +56,12 @@ use crate::ops::types::{
 /// generic tagging handlers resolve through rather than each stating it again.
 pub mod tagging_arn;
 
+/// The one refusal a request that would write or remove a tag key in the platform's reserved
+/// namespace earns, which every route of this service that carries a caller's tag keys — the
+/// two generic tagging writes and each create that carries `Tags` — resolves through rather
+/// than each stating it again.
+pub mod system_tag_keys;
+
 /// The one rule that decides how a call addressed by an ARN this store holds no live
 /// resource under is refused, which every handler that makes that distinction resolves
 /// through rather than each stating it again.
@@ -86,6 +92,8 @@ pub use tagging_arn::{
     too_many_tags_message, withdrawal_for, write_tags, TaggingArnRefusal, TooManyTagsRefusal,
     BAD_REQUEST_CODE,
 };
+
+pub use system_tag_keys::{system_tag_mutation_refusal, SYSTEM_TAG_MUTATION_REFUSED};
 
 pub use endpoint_id::{unheld_endpoint_refusal, UnheldEndpointRefusal};
 

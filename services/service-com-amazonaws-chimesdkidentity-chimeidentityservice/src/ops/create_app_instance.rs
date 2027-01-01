@@ -181,6 +181,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some("the AppInstance directory is unavailable".to_string()),
                 })
             })?;
+        // A create carrying `Tags` WRITES those keys, so it asks the same question the crate's
+        // tagging routes ask: a key in the namespace the platform reserves for its own tags is
+        // refused as a WHOLE — before any store is taken — so an ordinary key sent in the same
+        // list is not written either and no app instance is minted. One decision for every
+        // route of this crate that takes a caller's tag keys
+        // ([`crate::state::system_tag_mutation_refusal`]); this handler only lifts the payload
+        // into the variant of its own error enum.
+        if let Some(payload) = crate::state::system_tag_mutation_refusal(
+            input.tags.iter().flatten().map(|tag| tag.key.as_str()),
+        ) {
+            return Err(CreateAppInstanceErrorModeled::BadRequestException(payload).into());
+        }
+
         let mut state = state.lock();
 
         // The pairs this create APPLIES, through the one statement of the create-time `Tags`

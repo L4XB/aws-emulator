@@ -222,6 +222,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The reserved tag-key namespace is the platform's own: a call that would MUTATE a key
+        // in it — REMOVE one here, write one in `TagResource` or at a create that carries
+        // `Tags` — is refused as a WHOLE before the directory is touched, so an ordinary key
+        // sent in the same list is not removed either. One decision for every route of this
+        // crate that takes a caller's tag keys
+        // ([`crate::state::system_tag_mutation_refusal`]); this handler only lifts the payload
+        // into the variant of its own error enum.
+        if let Some(payload) =
+            crate::state::system_tag_mutation_refusal(input.tag_keys.iter().map(String::as_str))
+        {
+            return Err(UntagResourceErrorModeled::BadRequestException(payload).into());
+        }
+
         // Untagging is stated by what the resource carries AFTERWARDS: a key the
         // resource does not have is nothing to remove, so repeating the call answers the
         // same as making it once.

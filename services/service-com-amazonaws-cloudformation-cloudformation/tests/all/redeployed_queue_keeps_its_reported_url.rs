@@ -41,10 +41,10 @@ use crate::stack_lifecycle::acknowledging_iam;
 const SERVED_AT: &str = "https://127.0.0.1:9297";
 
 /// The endpoint root Amazon SQS reports a queue url at for an emulator served at
-/// [`SERVED_AT`]: that service's host for the queue's own region, written in the zone the
-/// served address resolves in and carrying its port — so the url names the service and the
-/// region and still leads back to this process.
-const REPORTED_ROOT: &str = "https://sqs.us-east-1.localhost:9297/";
+/// [`SERVED_AT`]: that very address, because a reported queue url is a string the client sends
+/// back and so has to name an endpoint this emulator answers on — never a host composed under it,
+/// which no resolver answers.
+const REPORTED_ROOT: &str = "https://127.0.0.1:9297/";
 
 /// A router carrying CloudFormation, AWS Lambda, Amazon SQS and IAM on ONE engine — the shape
 /// `core/router/src/lib.rs` mounts every service in.

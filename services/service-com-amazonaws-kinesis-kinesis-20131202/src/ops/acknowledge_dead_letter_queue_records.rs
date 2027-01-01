@@ -7,10 +7,11 @@
 //! (`AcknowledgeDeadLetterQueueRecords`): the queue stops tracking each one
 //! ([`crate::state::Queue::acknowledge_on`]).
 //!
-//! The SAME rule the receive path's acknowledgement follows, over the dead-letter path: an
-//! entry whose receipt handle names no dead-letter record of this queue is reported in
-//! `Failed` under the `ResourceNotFoundException` code its own member documents
-//! (`AcknowledgeDeadLetterQueueRecordsErrorEntry$ErrorCode`), and "because the request can
+//! An entry whose receipt handle names no dead-letter record of this queue is reported in
+//! `Failed` under the code its own member documents for a fault about the VALUE the entry
+//! carried (`AcknowledgeDeadLetterQueueRecordsErrorEntry$ErrorCode`), in the ONE fixed sentence
+//! this operation states that whole class in
+//! ([`crate::state::dead_letter_acknowledgement_entry_message`]) — and "because the request can
 //! result in a combination of successful and unsuccessful entries, check the Failed list even
 //! when the call returns an HTTP status code of 200".
 //!
@@ -245,17 +246,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             receipt_handle: handle,
                         });
                     }
-                    // The sentences EVERY batch of this surface states an unusable handle in, one
-                    // place for them all
-                    // ([`crate::state::record_entry_failure_message`]): the sentence the value's
-                    // own form earns for one the addressed queue holds no record under, and the
-                    // other for a handle whose record this queue is
-                    // still delivering on its receive path — which this call leaves in flight under
-                    // that same handle rather than discarding. The entry reports the handle it
-                    // carried beside the sentence.
+                    // The sentences the DEAD-LETTER acknowledgement states an entry it could not
+                    // act on in, one place for them all
+                    // ([`crate::state::dead_letter_acknowledgement_entry_message`]): ONE fixed
+                    // sentence for every handle this queue holds no dead-letter record under,
+                    // whatever the value is written like, and the other-path sentence for a handle
+                    // whose record this queue is still delivering on its receive path — which this
+                    // call leaves in flight under that same handle rather than discarding. The
+                    // entry reports the handle it carried beside the sentence.
                     failure => {
                         let message =
-                            crate::state::record_entry_failure_message(failure, &handle);
+                            crate::state::dead_letter_acknowledgement_entry_message(failure);
                         failed.push(AcknowledgeDeadLetterQueueRecordsErrorEntry {
                             receipt_handle: handle,
                             error_code: crate::state::ENTRY_ERROR_CODE_INVALID_ARGUMENT

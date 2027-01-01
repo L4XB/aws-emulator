@@ -568,7 +568,7 @@ async fn a_declared_connection_and_host_round_trip_and_are_deleted_with_the_stac
         );
         assert_eq!(
             error_message(&answered),
-            format!("Connection with ARN {connection_arn} was not found"),
+            "No connection exists with the ARN",
             "case {:?}: expected the sentence that service answers for an absent connection, got \
              {answered}",
             row.case

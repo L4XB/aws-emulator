@@ -5,9 +5,9 @@
 //! receipt handles a queue can act on — a value it holds no record under resolves on NO path,
 //! whatever it is written like, and the entry carrying it is reported in the sentence its batch
 //! family words that fault with: the visibility updates and the restore in the one the FORM of the
-//! value selects ([`unresolvable_receipt_handle_message`]), the two acknowledgements in the ONE
-//! fixed sentence that whole class earns from them
-//! ([`acknowledgement_entry_failure_message`]), while a handle this queue
+//! value selects ([`unresolvable_receipt_handle_message`]), the dead-letter acknowledgement in the
+//! ONE fixed sentence that whole class earns from it
+//! ([`dead_letter_acknowledgement_entry_message`]), while a handle this queue
 //! DID issue whose record has left flight earns the other sentence a visibility update states
 //! ([`RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE`]). The same
 //! wording is pinned on the wire — through real requests, over every batch operation and every
@@ -433,10 +433,12 @@ fn delivery_begins_at_the_configured_position_raised_to_the_trim_horizon() {
 }
 
 /// RULE: a receipt handle a queue holds no record under resolves on NEITHER record path, however
-/// the value is written — so the entry carrying it fails — and the sentence it is reported in is
-/// selected on the FORM of the value alone, on every operation of the surface and whichever record
-/// path it addresses: a value written as one of the tokens a receive hands a handle out as is
-/// quoted back, and any other value earns the fixed invalid-input sentence.
+/// the value is written — so the entry carrying it fails — and the sentence it is reported in is the
+/// one its operation's own family words that fault in: the visibility updates and the restore select
+/// on the FORM of the value alone, whichever record path they address (a value written as one of the
+/// tokens a receive hands a handle out as is quoted back, and any other value earns the fixed
+/// invalid-input sentence), while the dead-letter acknowledgement states ONE fixed sentence for the
+/// whole class.
 #[test]
 fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_its_sentence() {
     // The two sentences, spelled out rather than borrowed: the text is what a client matches on.
@@ -532,9 +534,9 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_its_se
                 );
             }
             // ...and the sentences that miss is reported in, spelled out here rather than borrowed
-            // from the producer. Every operation of the surface — the acknowledgements, the
-            // visibility updates and the restore — reads the value's form alone, whichever path
-            // the operation addresses.
+            // from the producer. The visibility updates and the restore read the value's form
+            // alone, whichever path the operation addresses, while the dead-letter acknowledgement
+            // states ONE fixed sentence for the whole class.
             let expected = if written_as_a_token {
                 quoted(&value)
             } else {
@@ -544,6 +546,13 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_its_se
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the entry to state {expected:?}, got {stated:?}"
+            );
+            let acknowledged =
+                dead_letter_acknowledgement_entry_message(RecordEntry::HandleNotValid);
+            assert_eq!(
+                acknowledged, "The receipt handle is not valid.",
+                "case {case:?}: expected the dead-letter acknowledgement's own fixed sentence, \
+                 got {acknowledged:?}"
             );
             // The contrast on the same queue: the handle it DID issue names its record on that
             // path, so the misses above are misses of the VALUE and not of the path.

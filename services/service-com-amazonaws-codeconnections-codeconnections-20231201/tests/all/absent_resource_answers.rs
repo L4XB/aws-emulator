@@ -51,11 +51,11 @@ use super::host_association::create_plain_host;
 const SYNC_TYPE: &str = "CFN_STACK_SYNC";
 
 /// The sentence CodeConnections answers an unresolvable connection ARN with, written out
-/// here as the LITERAL TEMPLATE the recorded service returns rather than read off the
-/// implementation's own formatter, so editing that formatter fails this test. The wording
-/// itself is asserted in `refusal_messages.rs`.
-fn connection_not_found_message(connection_arn: &str) -> String {
-    format!("Connection with ARN {connection_arn} was not found")
+/// here as the LITERAL the recorded service returns rather than read off the
+/// implementation's own formatter, so editing that formatter fails this test. It carries no part
+/// of the request. The wording itself is asserted in `refusal_messages.rs`.
+fn connection_not_found_message(_connection_arn: &str) -> String {
+    "No connection exists with the ARN".to_string()
 }
 
 /// The published bounds of the modeled `ResourceName` member (`length 1..100`,

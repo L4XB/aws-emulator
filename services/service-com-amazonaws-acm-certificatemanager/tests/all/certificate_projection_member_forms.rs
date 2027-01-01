@@ -192,17 +192,15 @@ async fn a_dns_challenge_carries_the_cname_the_detail_publishes() {
 
         for name in *names {
             let row = format!("{case}/{name}");
-            let entry = described(&row, &detail, name);
-            let record = entry["ResourceRecord"].clone();
             let requested = summary(&router, &row, &arn, name).await
                 ["RequestedValidationConfiguration"]
                 .clone();
             assert_eq!(
                 requested["ValidationChallenge"],
-                json!({ "DnsValidationChallenge": { "ResourceRecord": record } }),
+                json!({ "DnsValidationChallenge": {} }),
                 "case {row}: the requested configuration names the DNS arm the request stated, \
-                 carrying the CNAME ACM minted with the validation, got \
-                 {requested}"
+                 carrying nothing under a configuration ACM is not validating the name under \
+                 yet, got {requested}"
             );
         }
 

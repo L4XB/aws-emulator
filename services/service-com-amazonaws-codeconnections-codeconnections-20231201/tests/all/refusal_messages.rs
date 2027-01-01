@@ -48,13 +48,10 @@ fn sync_blocker_does_not_exist_message(blocker_id: &str) -> String {
 
 /// The sentence CodeConnections answers for an ARN that resolves to no CONNECTION,
 /// written out as the LITERAL the recorded service returns rather than read off the
-/// implementation's own constant, so rewording that constant fails this suite.
-/// The sentence CodeConnections answers an unresolvable connection ARN with: the two fixed
-/// halves around the `ConnectionArn` the request supplied, written out here as the LITERAL
-/// TEMPLATE the recorded service returns rather than read off the implementation's own
-/// formatter.
-fn connection_not_found_message(connection_arn: &str) -> String {
-    format!("Connection with ARN {connection_arn} was not found")
+/// implementation's own constant, so rewording that constant fails this suite. It is all fixed
+/// text: the `ConnectionArn` the request supplied reaches no part of it.
+fn connection_not_found_message(_connection_arn: &str) -> String {
+    "No connection exists with the ARN".to_string()
 }
 
 /// The sentence the ARN-addressed tagging surface answers for an ARN of neither kind — a
@@ -239,7 +236,8 @@ fn assert_tailed_refusal(
 
 /// Assert one refusal of the connection surface: the status, the wire code, and the exact
 /// sentence — with no framework tail, and with nothing of the request in the text but
-/// `must_echo`, the identifier the sentence's template names.
+/// `must_echo`, the identifier the sentence's template names, where it names one at all; a
+/// sentence that is ALL fixed text passes `None` and is held to naming nothing of the request.
 fn assert_bare_refusal(
     case: &str,
     status: u16,
@@ -247,7 +245,7 @@ fn assert_bare_refusal(
     expect_status: u16,
     expect_wire_code: &str,
     expect_message: &str,
-    must_echo: &str,
+    must_echo: Option<&str>,
 ) {
     assert_eq!(
         status, expect_status,
@@ -263,10 +261,16 @@ fn assert_bare_refusal(
         message, expect_message,
         "case {case:?}: expected the message {expect_message:?}, got {message:?}"
     );
-    assert!(
-        message.contains(must_echo),
-        "case {case:?}: the refusal must name {must_echo:?}, got {message:?}"
-    );
+    match must_echo {
+        Some(echoed) => assert!(
+            message.contains(echoed),
+            "case {case:?}: the refusal must name {echoed:?}, got {message:?}"
+        ),
+        None => assert!(
+            !message.contains("arn:"),
+            "case {case:?}: this refusal is all fixed text and names no ARN, got {message:?}"
+        ),
+    }
     assert!(
         !message.contains("(Service:"),
         "case {case:?}: this refusal carries no framework tail, got {message:?}"
@@ -364,8 +368,8 @@ async fn create_sync_configuration(
 }
 
 /// CAUSE 1 — every connection-addressed refusal states the service's one sentence for an ARN
-/// that resolves to no connection: `Connection with ARN <the ConnectionArn supplied> was not
-/// found`.
+/// that resolves to no connection: `No connection exists with the ARN`, which is all fixed text
+/// and carries no part of the request.
 ///
 /// The rows are the ways an ARN can fail to name a connection this service holds: an id
 /// never minted, a connection that was deleted, a live connection's id in another region,
@@ -373,7 +377,7 @@ async fn create_sync_configuration(
 /// resource kinds this service mints. `GetConnection` and `DeleteConnection` address a
 /// CONNECTION through the modelled `ConnectionArn`, whose `@pattern` is the
 /// connection-scoped expression, so a row that expression ADMITS is resolved by the handler
-/// and refused with that sentence, carrying the ARN it was handed, while a row it
+/// and refused with that sentence, whatever the ARN it was handed, while a row it
 /// does not admit (a host or repository-link ARN) never reaches the handler and is refused
 /// at the boundary in the validation dialect — the fourth column of each row.
 /// `ListTagsForResource` is addressed by RESOURCE ARN, which the model holds to the generic
@@ -476,7 +480,7 @@ async fn an_unresolvable_connection_arn_is_refused_with_the_services_sentence() 
                 CLIENT_ERROR_STATUS,
                 "ResourceNotFoundException",
                 &connection_not_found_message(arn),
-                arn,
+                None,
             );
         } else {
             assert_not_a_connection_arn(&format!("GetConnection: {label}"), status, &body);
@@ -523,7 +527,7 @@ async fn an_unresolvable_connection_arn_is_refused_with_the_services_sentence() 
                 CLIENT_ERROR_STATUS,
                 "ResourceNotFoundException",
                 &connection_not_found_message(arn),
-                arn,
+                None,
             );
         } else {
             assert_not_a_connection_arn(&format!("DeleteConnection: {label}"), status, &body);

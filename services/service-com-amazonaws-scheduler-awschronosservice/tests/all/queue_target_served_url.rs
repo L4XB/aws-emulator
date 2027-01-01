@@ -37,7 +37,7 @@ use crate::schedule_invocation::{
     at_expression_body, bodies_once, emulator, given_execution_role_for, given_queue, scheduler,
     seconds_from_now, sqs,
 };
-use crate::wire_harness::{account_id, REGION};
+use crate::wire_harness::account_id;
 
 /// How far ahead of the clock every schedule below states its one occurrence. Every row
 /// is written before it passes; the wait for what it then produces is [`PATIENCE`], and
@@ -100,8 +100,9 @@ const ROWS: &[Row] = &[
 ];
 
 /// The url Amazon SQS reports for the queue called `name` while this emulator is served at
-/// `served_at`: that service's host for the queue's own Region, written in the zone the served
-/// address resolves in and carrying its port.
+/// `served_at`: the AUTHORITY of that address, port and all, because a reported queue url is a
+/// string the client sends back and so has to name an endpoint this emulator answers on — never a
+/// host composed under it, which no resolver answers.
 ///
 /// Composed here from the parts the rule names rather than taken out of any answer, so a row
 /// fails if the service starts reporting urls on some other host.
@@ -110,28 +111,7 @@ fn reported_url(served_at: &str, name: &str) -> String {
         .split_once("://")
         .map_or(served_at, |(_scheme, rest)| rest)
         .trim_end_matches('/');
-    let (host, port) = match authority.strip_prefix('[') {
-        // A bracketed IPv6 literal carries colons of its own, so its port follows the bracket.
-        Some(literal) => match literal.split_once("]:") {
-            Some((host, port)) => (host.to_string(), Some(port.to_string())),
-            None => (literal.trim_end_matches(']').to_string(), None),
-        },
-        None => match authority.rsplit_once(':') {
-            Some((host, port)) => (host.to_string(), Some(port.to_string())),
-            None => (authority.to_string(), None),
-        },
-    };
-    // An address literal names no zone of its own, so what resolves it is the zone RFC 6761
-    // reserves for the loopback interface; a named host is a zone already.
-    let zone = match host.parse::<std::net::IpAddr>().is_ok() {
-        true => "localhost".to_string(),
-        false => host,
-    };
-    let service_host = match port {
-        Some(port) => format!("sqs.{REGION}.{zone}:{port}"),
-        None => format!("sqs.{REGION}.{zone}"),
-    };
-    format!("https://{service_host}/{}/{name}", account_id())
+    format!("https://{authority}/{}/{name}", account_id())
 }
 
 /// Every row: the dead-letter record of an invocation that never reached its queue

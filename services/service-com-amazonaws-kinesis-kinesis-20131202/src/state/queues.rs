@@ -233,7 +233,7 @@ pub enum RecordEntry {
     OnTheOtherPath(QueueRecordPath),
     /// No record of this queue is held under that handle at all — which each batch family words
     /// its own way ([`record_entry_failure_message`],
-    /// [`acknowledgement_entry_failure_message`]).
+    /// [`dead_letter_acknowledgement_entry_message`]).
     HandleNotValid,
 }
 

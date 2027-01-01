@@ -445,8 +445,9 @@ async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
 }
 
 /// Assert one summary's DNS challenge arm is named, and that the target it carries is the very
-/// one the certificate's detail reports, never a second target of its own — on the configuration
-/// in effect once there is one, and on the asked-for one from the first read.
+/// one the certificate's detail reports, never a second target of its own — carried by the
+/// configuration ACM is validating the name UNDER, so the asked-for one names the arm and carries
+/// nothing in it until it becomes that one.
 fn assert_listed_challenge(domain: &str, summary: &Value, target: &str, in_effect: bool) {
     let member = if in_effect {
         "ActiveValidationConfiguration"
@@ -459,10 +460,10 @@ fn assert_listed_challenge(domain: &str, summary: &Value, target: &str, in_effec
         "case {domain}: the listed challenge names DNS validation under {member}, got {summary}"
     );
     let listed = challenge["ResourceRecord"]["Value"].as_str();
+    let expected = in_effect.then_some(target);
     assert_eq!(
-        listed,
-        Some(target),
-        "case {domain}: the created record the challenge carries is the one the detail \
-         reports, got {summary}"
+        listed, expected,
+        "case {domain}: the record the challenge carries under {member} is the one the detail \
+         reports once that configuration is in effect and nothing before it, got {summary}"
     );
 }

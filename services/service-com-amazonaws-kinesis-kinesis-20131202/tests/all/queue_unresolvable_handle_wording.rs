@@ -3,12 +3,15 @@
 //! Which sentence a batch entry of the queue record surface carries for a receipt handle the
 //! addressed queue holds no record under, read over the ALPHABET the choice is made on.
 //!
-//! RULE: every batch of the surface reads the FORM of the value the entry carried —
+//! RULE: every batch of the surface that words this fault PER VALUE reads the FORM of the value the
+//! entry carried —
 //! a non-empty value drawn entirely from the alphabet a receive hands a handle out in
 //! (`QueueRecord$ReceiptHandle` is handed out as one opaque base64 token, so the ASCII
 //! alphanumerics plus `+`, `/` and `=`) is quoted back inside the message, whichever of them
 //! reported it, and a value carrying any character outside that alphabet earns the fixed
-//! invalid-input sentence, with no variable part. How many
+//! invalid-input sentence, with no variable part. The dead-letter acknowledgement words the whole
+//! class in ONE fixed sentence instead, so every row reads its sentence off the family the operation
+//! belongs to ([`crate::queue_absence_wording::entry_message_on`]). How many
 //! entries the batch carried selects nothing, and neither does which record path it addresses.
 //!
 //! The rows span what the rule generalises over: each boundary character of that alphabet (`0`,
@@ -24,8 +27,7 @@
 use serde_json::{json, Value};
 
 use crate::queue_absence_wording::{
-    active_queue, on_demand_stream, quoted_handle_message, written_as_a_token,
-    INPUT_HANDLE_INVALID_MESSAGE, INVALID_ARGUMENT_EXCEPTION,
+    active_queue, entry_message_on, on_demand_stream, INVALID_ARGUMENT_EXCEPTION,
 };
 use crate::stream_tags::Emulator;
 
@@ -137,15 +139,10 @@ async fn the_form_of_the_value_selects_the_sentence() {
     let queue = active_queue(&emulator, "setup", "handle-form-wording", &stream).await;
 
     for (row, handle) in rows() {
-        // The sentence the rule predicts for this value, computed from its form rather than read
-        // off the emulator.
-        let chosen = if written_as_a_token(&handle) {
-            quoted_handle_message(&handle)
-        } else {
-            INPUT_HANDLE_INVALID_MESSAGE.to_string()
-        };
         for operation in CHOOSING_BATCHES {
-            let expected = chosen.clone();
+            // The sentence the rule predicts for this value on this operation, computed from its
+            // form and that operation's family rather than read off the emulator.
+            let expected = entry_message_on(operation, &handle);
             let case = format!("{row} on {operation}");
             let answered = emulator
                 .ok(
@@ -218,11 +215,7 @@ async fn one_batch_mixing_the_two_forms_carries_both_sentences() {
                     (
                         handle.clone(),
                         INVALID_ARGUMENT_EXCEPTION.to_string(),
-                        if written_as_a_token(handle) {
-                            quoted_handle_message(handle)
-                        } else {
-                            INPUT_HANDLE_INVALID_MESSAGE.to_string()
-                        },
+                        entry_message_on(operation, handle),
                     )
                 })
                 .collect();

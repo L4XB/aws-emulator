@@ -958,15 +958,20 @@ fn with_framework_tail(body: &str, facts: FrameworkTailFacts) -> String {
 /// holds — whether the ARN was never minted, names another account, region or partition,
 /// or named a connection that has since been deleted.
 ///
-/// A TEMPLATE: the two fixed halves `Connection with ARN ` and ` was not found` around the
-/// `ConnectionArn` the request supplied, copied verbatim — the wording recorded for this one
-/// API under both the name it was published as and the one it was renamed to. Used by every
+/// RECORDED: entirely FIXED text with NO variable part — the sentence names neither the ARN, nor
+/// the account, nor the member the ARN arrived in, under both the name this API was published as
+/// and the one it was renamed to. (The HOST absence beside it does name its ARN
+/// ([`host_not_found_message`]); the two sentences are the service's own and differ.) Used by every
 /// operation that addresses a CONNECTION by ARN, so "never created" and "deleted" are
 /// indistinguishable — which is what keeps a deleted connection from being probed through its
 /// refusal.
-pub fn connection_not_found_message(connection_arn: &str) -> String {
-    format!("Connection with ARN {connection_arn} was not found")
+pub fn connection_not_found_message(_connection_arn: &str) -> String {
+    CONNECTION_NOT_FOUND_MESSAGE.to_string()
 }
+
+/// The one sentence every connection-addressed refusal of this service states, held once so no
+/// operation words that absence its own way.
+pub const CONNECTION_NOT_FOUND_MESSAGE: &str = "No connection exists with the ARN";
 
 /// What this service answers for an ARN that resolves to no HOST it holds: the sentence
 /// the host readers answer, naming the ARN that resolved to nothing.

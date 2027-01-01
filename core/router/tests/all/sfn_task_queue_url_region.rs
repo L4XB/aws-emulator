@@ -191,12 +191,11 @@ impl Family {
     }
 }
 
-/// A url this emulator minted for a client leads back to THIS process: its host is Amazon
-/// SQS's service host for the queue's own Region written in the zone the address the create
-/// reached resolves in, carrying that address's port — never a host AWS publishes an endpoint
-/// at, which no client here could dial.
-fn addresses_this_emulator(url: &str, region: &str, case: &str) {
-    let root = format!("https://sqs.{region}.{EMULATOR_ZONE}:{EMULATOR_PORT}/");
+/// A url this emulator minted for a client leads back to THIS process: its authority is the
+/// address the create reached, port and all — never a host AWS publishes an endpoint at, and
+/// never a name composed under the served address, neither of which a client here could dial.
+fn addresses_this_emulator(url: &str, case: &str) {
+    let root = format!("https://{EMULATOR_HOST}/");
     assert!(
         url.starts_with(&root),
         "case {case:?}: expected a url under {root:?}, got {url:?}"
@@ -206,12 +205,6 @@ fn addresses_this_emulator(url: &str, region: &str, case: &str) {
         "case {case:?}: expected a url naming no endpoint of AWS's own, got {url:?}"
     );
 }
-
-/// The zone the address this emulator is reached at resolves in — RFC 6761 reserves it for
-/// the loopback interface — and the port it is reached at, which is what a url it reports
-/// carries beside the service and the Region.
-const EMULATOR_ZONE: &str = "localhost";
-const EMULATOR_PORT: &str = "9297";
 
 /// A role whose one grant beyond its log writes is `sqs:SendMessage` on `resource`.
 async fn sending_role(
@@ -268,7 +261,7 @@ async fn a_send_by_a_region_less_url_reaches_the_queue_that_url_names() {
     for (index, (case, queue_region, family)) in rows.into_iter().enumerate() {
         let name = format!("by-url-{index}");
         let (url, arn) = queue_in(&router, queue_region, &name).await;
-        addresses_this_emulator(&url, queue_region, case);
+        addresses_this_emulator(&url, case);
         assert_eq!(
             arn,
             queue_arn(queue_region, &name),
@@ -311,7 +304,7 @@ async fn a_region_less_url_is_served_by_the_callers_own_region_when_it_holds_the
     let name = "held-in-both";
     let (near_url, near_arn) = queue_in(&router, REGION, name).await;
     let (far_url, far_arn) = queue_in(&router, "eu-central-1", name).await;
-    addresses_this_emulator(&near_url, REGION, case);
+    addresses_this_emulator(&near_url, case);
     // The point of the row: the two queues differ only in the Region their urls name, and
     // WHICH of them a url addresses here is decided by the account's own queues rather than
     // by that Region.
@@ -408,7 +401,7 @@ async fn a_region_less_sends_access_request_is_over_the_far_queues_own_arn() {
     for (index, (case, queue_region, grant, allowed)) in rows.into_iter().enumerate() {
         let name = format!("authorized-by-url-{index}");
         let (url, far_arn) = queue_in(&router, queue_region, &name).await;
-        addresses_this_emulator(&url, queue_region, case);
+        addresses_this_emulator(&url, case);
         let statements = match grant {
             Grant::FarQueue => vec![logs_only(), allow("sqs:SendMessage", &far_arn)],
             Grant::NearName => vec![

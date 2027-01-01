@@ -127,10 +127,10 @@ const SERVED_AT: &str = "https://127.0.0.1:9297";
 const SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 
 /// The endpoint root Amazon SQS reports a queue url at while this emulator is served at
-/// [`SERVED_AT`]: that service's host for the queue's own Region, written in the zone the
-/// served address resolves in (RFC 6761 reserves it for the loopback interface) and carrying
-/// its port — so the url names the service and the Region and still leads back to this process.
-const SERVED_QUEUE_URL_ROOT: &str = "https://sqs.us-east-1.localhost:9297/";
+/// [`SERVED_AT`]: that very address, because a reported queue url is a string the client sends
+/// back and so has to name an endpoint this emulator answers on — never a host composed under it,
+/// which no resolver answers.
+const SERVED_QUEUE_URL_ROOT: &str = "https://127.0.0.1:9297/";
 
 /// IAM, Amazon S3, Amazon SQS and Config over ONE shared engine.
 struct Emulator {

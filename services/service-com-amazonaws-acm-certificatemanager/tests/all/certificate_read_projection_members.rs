@@ -335,17 +335,18 @@ async fn a_mailbox_list_is_reported_only_for_a_dispatch_that_happened() {
             let challenge = &configuration["ValidationChallenge"]["EmailValidationChallenge"];
             assert_eq!(
                 reported_mailboxes(challenge),
-                mails.then(Vec::new),
-                "case {row}: the requested configuration reports the list ACM has used, which is \
-                 empty, got {configuration}"
+                None,
+                "case {row}: the asked-for configuration is not in effect, so its arm reports no \
+                 list at all, got {configuration}"
             );
             if mails {
                 // The challenge is about THIS name; the suffix ACM mails is the
-                // certificate's own record, which the detail is what reports.
-                assert_eq!(
-                    challenge["ValidationDomain"].as_str(),
-                    Some(*name),
-                    "case {row}: the challenge names the domain it is about, got {configuration}"
+                // certificate's own record, which the detail is what reports. Neither is
+                // reported under a configuration ACM has not acted under.
+                assert!(
+                    challenge["ValidationDomain"].is_null(),
+                    "case {row}: the asked-for configuration carries nothing in its arm, got \
+                     {configuration}"
                 );
                 assert_eq!(
                     described(&row, &unmailed, name)["ValidationDomain"].as_str(),

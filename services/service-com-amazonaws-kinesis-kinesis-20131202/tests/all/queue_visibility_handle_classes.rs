@@ -67,10 +67,10 @@ fn quoted_handle_message(handle: &str) -> String {
     format!("The input receipt handle \"{handle}\" is not a valid receipt handle.")
 }
 
-/// The sentence an ACKNOWLEDGEMENT of the queue's DEAD-LETTER records states for such a value when
-/// it is written as no such token, which is the same fixed sentence every operation of the surface
-/// states for it.
-const ACKNOWLEDGED_HANDLE_IS_INVALID: &str = "The input receipt handle is invalid.";
+/// The sentence an ACKNOWLEDGEMENT of the queue's DEAD-LETTER records states for such a value: ONE
+/// fixed sentence for that whole class, whatever the value is written like — which is that
+/// operation's own wording and not the one the visibility updates state.
+const ACKNOWLEDGED_HANDLE_IS_INVALID: &str = "The receipt handle is not valid.";
 
 /// The sentence a handle this queue DID issue whose record has left flight earns. Entirely fixed
 /// text as well: the entry reports the handle it carried in its own member.

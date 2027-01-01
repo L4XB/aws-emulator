@@ -107,6 +107,9 @@ fn assert_configuration_member(
         if configuration.is_null() {
             continue;
         }
+        // Whether THIS member is a configuration ACM has acted under: the one in effect always
+        // is, and the asked-for one is exactly once it has come into effect.
+        let carries_evidence = member == ACTIVE_CONFIGURATION_MEMBER || in_effect;
         assert_eq!(
             configuration["ValidationMethod"].as_str(),
             Some(method),
@@ -130,25 +133,35 @@ fn assert_configuration_member(
                     "case {case}: an email-validated domain carries the EmailValidationChallenge \
                      arm under {member}, got {summary}"
                 );
-                // The arm names the domain this summary is ABOUT, beside whatever mailbox
-                // list the stored record holds.
-                assert_eq!(
-                    arm["ValidationDomain"], summary["DomainName"],
-                    "case {case}: {member}'s challenge names the domain it is about, got \
-                     {summary}"
-                );
-                assert!(
-                    reported_mailboxes(&arm["ValidationEmails"])
-                        .iter()
-                        .all(|mailbox| mailbox.contains('@')),
-                    "case {case}: {member} names mailboxes, got {summary}"
-                );
+                match carries_evidence {
+                    // The arm names the domain this summary is ABOUT, beside whatever mailbox
+                    // list the stored record holds.
+                    true => {
+                        assert_eq!(
+                            arm["ValidationDomain"], summary["DomainName"],
+                            "case {case}: {member}'s challenge names the domain it is about, got \
+                             {summary}"
+                        );
+                        assert!(
+                            reported_mailboxes(&arm["ValidationEmails"])
+                                .iter()
+                                .all(|mailbox| mailbox.contains('@')),
+                            "case {case}: {member} names mailboxes, got {summary}"
+                        );
+                    }
+                    // A configuration ACM has not acted under reports the arm and nothing in it.
+                    false => assert!(
+                        arm["ValidationDomain"].is_null() && arm["ValidationEmails"].is_null(),
+                        "case {case}: {member} is not in effect, so its arm carries nothing, got \
+                         {summary}"
+                    ),
+                }
             }
             "DNS" => {
                 // The arm names the method the name stands under under either member, and the
                 // CNAME ACM created for the name — the record the certificate's own detail
-                // publishes at `DomainValidationOptions[*].ResourceRecord` — is minted WITH the
-                // validation, so each member that is reported carries it.
+                // publishes at `DomainValidationOptions[*].ResourceRecord` — is reported by the
+                // configuration ACM is validating the name under.
                 let arm = &challenge["DnsValidationChallenge"];
                 assert!(
                     arm.is_object(),
@@ -156,16 +169,25 @@ fn assert_configuration_member(
                      {summary}"
                 );
                 let record = &arm["ResourceRecord"];
-                assert_eq!(
-                    record["Type"].as_str(),
-                    Some("CNAME"),
-                    "case {case}: {member} carries the CNAME to publish, got {summary}"
-                );
-                assert!(
-                    !record["Name"].as_str().unwrap_or_default().is_empty()
-                        && !record["Value"].as_str().unwrap_or_default().is_empty(),
-                    "case {case}: both halves of that CNAME are reported, got {summary}"
-                );
+                match carries_evidence {
+                    true => {
+                        assert_eq!(
+                            record["Type"].as_str(),
+                            Some("CNAME"),
+                            "case {case}: {member} carries the CNAME to publish, got {summary}"
+                        );
+                        assert!(
+                            !record["Name"].as_str().unwrap_or_default().is_empty()
+                                && !record["Value"].as_str().unwrap_or_default().is_empty(),
+                            "case {case}: both halves of that CNAME are reported, got {summary}"
+                        );
+                    }
+                    false => assert!(
+                        record.is_null(),
+                        "case {case}: {member} is not in effect, so its arm carries no record, \
+                         got {summary}"
+                    ),
+                }
             }
             "HTTP" => assert!(
                 challenge.is_null(),

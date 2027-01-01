@@ -7,13 +7,12 @@
 //!
 //! # The url a call reports
 //!
-//! A `QueueUrl` is the only handle every queue-addressed operation takes, and its READERS
-//! recover the queue's region and ARN from the host it carries — so the host is Amazon SQS's
-//! service host for the queue's region, `sqs.<region>.<zone>`
-//! ([`reported_endpoint_authority`]), and only the `/<accountId>/<QueueName>` path comes from
-//! the store. The ZONE is the deployment's: it is the zone the address this emulator was
-//! reached at resolves in, so the string a client is handed still leads back to this
-//! process.
+//! A `QueueUrl` is the only handle every queue-addressed operation takes, and a client SENDS
+//! IT BACK — so the url names an endpoint this emulator ANSWERS on: the address the call
+//! reached it at ([`reported_endpoint_authority`]), followed by the queue's own
+//! `/<accountId>/<QueueName>` path, which is the only part that comes from the store. A host
+//! composed under that address instead of being the address itself resolves nowhere, because a
+//! resolver answers the names this process is served under and not labels prepended to them.
 //!
 //! # The queue a value addresses
 //!
@@ -50,61 +49,45 @@
 
 use crate::ops::types::{InvalidAddress, QueueDoesNotExist};
 
-/// The `host[:port]` a queue url this call reports must name: Amazon SQS's SERVICE HOST for
-/// the queue's own region, `sqs.<region>.<zone>`.
+/// The `host[:port]` a queue url this call reports must name: an endpoint this emulator
+/// ANSWERS on.
 ///
-/// A queue url is parsed by its READERS to recover the queue's region and to rebuild its ARN
-/// — an SDK helper, a template output, another service pointed at the queue — so the host
-/// carries the service and the region, which is the form AWS publishes every queue url in.
-/// The ZONE is the only part the deployment decides, and it is chosen so the url still leads
-/// back to this process:
+/// A queue url is the one handle every queue-addressed operation takes, so a client is handed
+/// it in order to SEND IT BACK — it has to address a listener of this process:
 ///
-/// * the zone the address the request REACHED this emulator at resolves in
-///   ([`::service_common::data_plane_addressing::announced_zone_of_authority`]), with the
-///   port it was reached at — a client dialling the url it was handed reaches this emulator,
-///   not production AWS;
-/// * else the zone the address this process is SERVED at resolves in, so a url minted on an
-///   in-process call of another service still names an address that service's own caller
+/// * the address the request REACHED this emulator at
+///   ([`::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts`]), port
+///   and all — a client dialling the url it was handed arrives back here;
+/// * else the address this process is SERVED at
+///   ([`::service_common::data_plane_addressing::served_endpoint_authority`]), so a url minted
+///   on an in-process call of another service still names an address that service's own caller
 ///   can reach;
-/// * else the zone AWS publishes its own regional endpoints in, for a caller that addressed
-///   one of AWS's own hosts and so resolves those names itself.
+/// * else Amazon SQS's own regional endpoint host, for a caller that addressed one of AWS's
+///   own hosts and so resolves those names itself
+///   ([`::service_common::data_plane_addressing::service_endpoint_host`]).
+///
+/// What the authority is NOT is a name COMPOSED under that address — `sqs.<region>.<zone>`
+/// over the zone it resolves in: a resolver answers the names this process is served under and
+/// not labels prepended to them, so such a host is one no client can dial, however faithfully
+/// it is shaped. WHICH queue a url addresses is decided by its `/<accountId>/<QueueName>` path
+/// alone ([`queue_address`]), so a reader that recovers the queue's region from a url it was
+/// handed reads it off the queue's own ARN instead ([`super::queue_arn`], reported beside it).
 pub fn reported_endpoint_authority(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> String {
-    let reached = ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
-        ctx.parts(),
-    )
-    .or_else(|| {
-        ::service_common::data_plane_addressing::served_endpoint_authority(
-            ctx.endpoint().as_str(),
-        )
-    });
-    match reached {
-        Some(authority) => service_host_at(region, &authority),
-        None => ::service_common::data_plane_addressing::service_endpoint_host(
-            super::ARN_SERVICE,
-            region,
-        ),
-    }
-}
-
-/// The service host of `region` written in the zone `authority` resolves in, carrying that
-/// address's own port: `sqs.<region>.<zone>[:port]`.
-///
-/// `authority` is an address of THIS emulator, so the zone is the one a resolver answers that
-/// address in ([`::service_common::data_plane_addressing::announced_zone_of_authority`], which
-/// answers the loopback zone for an address literal) and the port is the one the emulator is
-/// reached at there — the whole `host[:port]` a client dials.
-fn service_host_at(region: &str, authority: &str) -> String {
-    use ::service_common::data_plane_addressing as addressing;
-
-    let zone = addressing::announced_zone_of_authority(authority);
-    let host = format!("{}.{region}.{zone}", super::ARN_SERVICE);
-    match addressing::addressed_port(Some(authority)).and_then(|port| u16::try_from(port).ok()) {
-        Some(port) => addressing::host_port_authority(&host, port),
-        None => host,
-    }
+    ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(ctx.parts())
+        .or_else(|| {
+            ::service_common::data_plane_addressing::served_endpoint_authority(
+                ctx.endpoint().as_str(),
+            )
+        })
+        .unwrap_or_else(|| {
+            ::service_common::data_plane_addressing::service_endpoint_host(
+                super::ARN_SERVICE,
+                region,
+            )
+        })
 }
 
 /// The url THIS call reports for the queue called `name`: the endpoint it reached

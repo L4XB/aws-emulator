@@ -233,9 +233,10 @@ pub(crate) fn assert_summary_matches_record(
     match method {
         // `DnsValidationChallenge` says the domain is proved by publishing a CNAME: its arm
         // is what names the method the name stands under. The record itself — "the CNAME
-        // record that ACM creates for DNS validation" — is created WITH the validation, so
-        // every configuration the summary reports carries it, and the certificate's detail
-        // publishes the same one at `DomainValidationOptions[*].ResourceRecord`.
+        // record that ACM creates for DNS validation" — is reported by the configuration ACM is
+        // validating the name UNDER, so the asked-for one carries it exactly once it is in
+        // effect, and the certificate's detail publishes the same one at
+        // `DomainValidationOptions[*].ResourceRecord` from the instant it was minted.
         "DNS" => {
             let arm = &challenge["DnsValidationChallenge"];
             assert!(
@@ -243,19 +244,26 @@ pub(crate) fn assert_summary_matches_record(
                 "case {case}: a DNS-validated domain names the DNS arm, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
-            assert_eq!(
-                &arm["ResourceRecord"],
-                &described["ResourceRecord"],
-                "case {case}: the requested configuration reports the CNAME the detail \
-                 publishes for the name, got {summary}"
-            );
-            if in_effect {
-                assert_eq!(
-                    &active["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
-                    &described["ResourceRecord"],
-                    "case {case}: the configuration in effect carries the CNAME the detail \
-                     publishes for the name, got {summary}"
-                );
+            match in_effect {
+                true => {
+                    assert_eq!(
+                        &arm["ResourceRecord"],
+                        &described["ResourceRecord"],
+                        "case {case}: the requested configuration, now the one in effect, reports \
+                         the CNAME the detail publishes for the name, got {summary}"
+                    );
+                    assert_eq!(
+                        &active["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
+                        &described["ResourceRecord"],
+                        "case {case}: the configuration in effect carries the CNAME the detail \
+                         publishes for the name, got {summary}"
+                    );
+                }
+                false => assert!(
+                    arm["ResourceRecord"].is_null(),
+                    "case {case}: a configuration that is not in effect yet carries no record, \
+                     got {summary}"
+                ),
             }
         }
         // `EmailValidationChallenge` carries the addresses ACM used and the domain this
@@ -263,31 +271,38 @@ pub(crate) fn assert_summary_matches_record(
         // certificate's detail to report, on `DomainValidationOptions[*].ValidationDomain`.
         "EMAIL" => {
             let email = &challenge["EmailValidationChallenge"];
-            assert_eq!(
-                reported_mailboxes(&email["ValidationEmails"]),
-                reported_mailboxes(&described["ValidationEmails"]),
-                "case {case}: the requested configuration reports the mailboxes the detail \
-                 reports, got {summary}"
-            );
-            assert_eq!(
-                email["ValidationDomain"],
-                summary["DomainName"],
-                "case {case}: the challenge names the domain it is about, got {summary}"
-            );
             assert!(
                 !described["ValidationDomain"].is_null(),
                 "case {case}: the detail must still report the suffix ACM mails, got {described}"
             );
-            if in_effect {
-                assert_eq!(
-                    reported_mailboxes(
-                        &active["ValidationChallenge"]["EmailValidationChallenge"]
-                            ["ValidationEmails"]
-                    ),
-                    reported_mailboxes(&described["ValidationEmails"]),
-                    "case {case}: the configuration in effect reports the mailboxes the detail \
-                     reports, got {summary}"
-                );
+            match in_effect {
+                true => {
+                    assert_eq!(
+                        reported_mailboxes(&email["ValidationEmails"]),
+                        reported_mailboxes(&described["ValidationEmails"]),
+                        "case {case}: the requested configuration, now the one in effect, reports \
+                         the mailboxes the detail reports, got {summary}"
+                    );
+                    assert_eq!(
+                        email["ValidationDomain"],
+                        summary["DomainName"],
+                        "case {case}: the challenge names the domain it is about, got {summary}"
+                    );
+                    assert_eq!(
+                        reported_mailboxes(
+                            &active["ValidationChallenge"]["EmailValidationChallenge"]
+                                ["ValidationEmails"]
+                        ),
+                        reported_mailboxes(&described["ValidationEmails"]),
+                        "case {case}: the configuration in effect reports the mailboxes the detail \
+                         reports, got {summary}"
+                    );
+                }
+                false => assert!(
+                    email["ValidationEmails"].is_null() && email["ValidationDomain"].is_null(),
+                    "case {case}: a configuration that is not in effect yet carries nothing in its \
+                     arm, got {summary}"
+                ),
             }
         }
         // `ValidationChallenge` is a union over EMAIL and DNS only

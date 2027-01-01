@@ -5,16 +5,15 @@
 //! with `X-Amz-Target: AmazonSQS.<OperationName>`) through the shared harness in
 //! [`super::support`].
 //!
-//! The rule under test: **a queue url this service reports carries Amazon SQS's SERVICE HOST
-//! for the queue's own region — `sqs.<region>.<zone>` — followed by the queue's
-//! `/<accountId>/<QueueName>` path, which is the only part taken from the store.** Readers
-//! parse a queue url to recover its region and to rebuild its ARN (SDK helpers, template
-//! outputs, cross-service targets), so the service and the region are part of the host. The
-//! ZONE is the deployment's: the zone the address this emulator was REACHED at resolves in,
-//! carrying that address's own port — the loopback zone for a client that reached it at an
-//! address literal, and the zone AWS publishes its endpoints in for one that addressed an AWS
-//! host. A url in a zone this emulator does not answer in would point every create-then-use
-//! flow at production AWS instead of at the queue that was just created.
+//! The rule under test: **a queue url this service reports names an endpoint this emulator
+//! ANSWERS on — the address the call reached it at, port and all — followed by the queue's
+//! `/<accountId>/<QueueName>` path, which is the only part taken from the store.** A client is
+//! handed a queue url in order to send it back, so the authority has to be a listener of this
+//! process: a host COMPOSED under that address (the service and region prepended to the zone it
+//! resolves in) is a name no resolver answers, and a url on AWS's own endpoint points every
+//! create-then-use flow at production AWS instead of at the queue that was just created. A
+//! caller that addressed one of AWS's own hosts resolves those names itself, and is answered the
+//! service's own regional endpoint.
 //!
 //! The tables span what the rule generalises over: the REGION the call is made in (four of
 //! them), the queue NAME (every character class the member admits, its shortest value, the
@@ -157,7 +156,8 @@ fn regional_url(region: &str, name: &str) -> String {
 }
 
 /// Assert that `url` is a queue address on `authority` for `name`, component by component:
-/// the scheme, the authority, and the two path segments.
+/// the scheme, the authority, and the two path segments — the authority being the address the
+/// call reached, which is the only host a client that sends the url back can dial.
 fn assert_url_form(case: &str, authority: &str, name: &str, url: &str) {
     let expected = url_on(authority, name);
     assert_eq!(
@@ -172,12 +172,8 @@ fn assert_url_form(case: &str, authority: &str, name: &str, url: &str) {
         .unwrap_or_else(|| panic!("case {case} on {authority}: expected a path, got {url:?}"));
     assert_eq!(
         reported, authority,
-        "case {case} on {authority}: the authority must be the service host of the region in \
-         the zone the call reached, got {reported:?}"
-    );
-    assert!(
-        reported.starts_with(&format!("{ENDPOINT_PREFIX}.")),
-        "case {case} on {authority}: the host must name the service, got {reported:?}"
+        "case {case} on {authority}: the authority must be the endpoint the call reached, \
+         got {reported:?}"
     );
     assert_eq!(
         path.split('/').collect::<Vec<&str>>(),
@@ -328,11 +324,11 @@ async fn every_reported_queue_url_is_the_regional_endpoint_form() {
     }
 }
 
-/// The url reported for a queue carries the service host of its region in the zone the call
-/// REACHED this emulator in: a create, a name lookup and a listing made through an address
-/// are each answered a url a client on that address resolves and dials, a url reported on one
-/// address still addresses its queue through another, and a caller that addressed one of
-/// AWS's own hosts is answered the service's own regional endpoint.
+/// The url reported for a queue names the endpoint the call REACHED this emulator at: a
+/// create, a name lookup and a listing made through an address are each answered a url a client
+/// on that address dials, a url reported on one address still addresses its queue through
+/// another, and a caller that addressed one of AWS's own hosts is answered the service's own
+/// regional endpoint.
 #[tokio::test]
 async fn a_queue_url_names_the_endpoint_the_call_reached() {
     // The addresses span what a request can arrive on: the service's own regional
@@ -354,8 +350,8 @@ async fn a_queue_url_names_the_endpoint_the_call_reached() {
     assert_regional_form("the shared queue", REGION, shared, &shared_url);
 
     for (index, address) in addresses.iter().enumerate() {
-        // Which authority this address must be answered with: the service host of the region
-        // in the zone this address resolves in.
+        // Which authority this address must be answered with: the address itself, for one this
+        // emulator answers on.
         let expected_authority = answered_authority(address);
 
         // 1. The stored queue is reported at this endpoint.
@@ -496,9 +492,9 @@ async fn a_url_reported_to_a_caller_on_its_own_address_names_that_address() {
         "case the create on {address}: the url must name no AWS endpoint, got {minted:?}"
     );
     assert!(
-        minted.contains(&format!("{LOOPBACK_ZONE}:41099/")),
-        "case the create on {address}: the url must resolve in the zone that address does, \
-         carrying the port it reached, got {minted:?}"
+        minted.starts_with(&format!("https://{address}/")),
+        "case the create on {address}: the url must name the address the call reached, \
+         got {minted:?}"
     );
     assert_url_form("the create", &answered_authority(address), name, &minted);
 }
@@ -1329,46 +1325,19 @@ fn paged_addresses() -> Vec<String> {
     ]
 }
 
-/// Which authority a call arriving on `address` must be answered with: Amazon SQS's service
-/// host for the region the call was made in, written in the zone that address resolves in and
-/// carrying its port.
+/// Which authority a call arriving on `address` must be answered with: THAT address, port and
+/// all, for every address this emulator is reached at, and Amazon SQS's own regional endpoint
+/// host for a caller that addressed one of AWS's own hosts and so resolves those names itself.
 ///
-/// An address of AWS's own resolves in the zone AWS publishes its endpoints in, which is the
-/// service's regional endpoint; every other address this emulator is reached at resolves in
-/// the zone its host names — the loopback zone RFC 6761 reserves for an address literal — and
-/// a url minted there carries the port the caller reached.
+/// A url a caller is handed is a string it sends back, so the authority is an address this
+/// process answers on and never a name composed under one: a resolver answers the name this
+/// process is served under, not labels prepended to it.
 fn answered_authority(address: &str) -> String {
     if address.ends_with(".amazonaws.com") {
         return format!("{ENDPOINT_PREFIX}.{REGION}.amazonaws.com");
     }
-    let (host, port) = match address.strip_prefix('[') {
-        // A bracketed IPv6 literal carries colons of its own, so its port follows the bracket.
-        Some(literal) => match literal.split_once("]:") {
-            Some((host, port)) => (host.to_string(), Some(port.to_string())),
-            None => (literal.trim_end_matches(']').to_string(), None),
-        },
-        None => match address.rsplit_once(':') {
-            Some((host, port)) => (host.to_string(), Some(port.to_string())),
-            None => (address.to_string(), None),
-        },
-    };
-    // An address literal names no zone of its own, so what resolves it is the loopback zone;
-    // a named host is a zone already.
-    let zone = match host.parse::<std::net::IpAddr>().is_ok() {
-        true => LOOPBACK_ZONE.to_string(),
-        false => host,
-    };
-    let service_host = format!("{ENDPOINT_PREFIX}.{REGION}.{zone}");
-    match port {
-        Some(port) => format!("{service_host}:{port}"),
-        None => service_host,
-    }
+    address.to_string()
 }
-
-/// The DNS zone a resolver answers with the loopback interface, which RFC 6761 reserves —
-/// spelled out here rather than imported, so a row fails if the service announces a url in
-/// some other zone.
-const LOOPBACK_ZONE: &str = "localhost";
 
 /// How many pages a walk in this suite may take before it is a walk that does not end:
 /// every table here lists a handful of queues at a page size of at least one entry, so a

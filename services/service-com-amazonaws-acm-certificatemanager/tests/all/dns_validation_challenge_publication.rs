@@ -197,8 +197,9 @@ fn publication_cases() -> Vec<PublicationCase<'static>> {
 /// RULE: a DNS-validated name's summary carries the DNS arm on every page, with the
 /// validation still standing at `PENDING_VALIDATION`; the certificate's own detail publishes
 /// the CNAME ACM created with the challenge from the FIRST read after the call that minted
-/// the validation, and so does every configuration the summary reports — the asked-for one
-/// from that same first read, and the active one from the instant it is in effect.
+/// the validation, and so does the configuration the summary reports it UNDER — the one in
+/// effect, from the instant it is in effect, while the merely asked-for configuration names the
+/// arm with nothing in it until it becomes that one.
 #[tokio::test]
 async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
     for (case, body, names) in publication_cases() {
@@ -210,8 +211,8 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
         hold_pending_validations(&engine);
 
         // The certificate's own detail carries every name's record on the FIRST read,
-        // before any configuration is in effect — and so does the configuration the request
-        // ASKED for, which is the only one reported that early.
+        // before any configuration is in effect — while the configuration the request ASKED for,
+        // the only one reported that early, names its arm and carries nothing in it.
         let described = described_validations(&router, &arn).await;
         let (requested_only, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         for name in names {
@@ -225,11 +226,13 @@ async fn a_dns_challenge_publishes_the_cname_acm_created_with_it() {
                 name,
                 CONFIGURATION_MEMBER,
             );
-            assert_eq!(
-                requested["ValidationChallenge"]["DnsValidationChallenge"]["ResourceRecord"],
-                entry["ResourceRecord"],
-                "case {case}/{name}/first read: the configuration the request asked for \
-                 reports the CNAME ACM created with the validation, got {requested}"
+            assert!(
+                requested["ValidationChallenge"]["DnsValidationChallenge"].is_object()
+                    && requested["ValidationChallenge"]["DnsValidationChallenge"]
+                        ["ResourceRecord"]
+                        .is_null(),
+                "case {case}/{name}/first read: the configuration the request asked for names \
+                 the DNS arm and carries no record under it, got {requested}"
             );
             assert!(
                 configuration(
@@ -347,7 +350,7 @@ async fn the_other_challenges_carry_no_record() {
         ("HTTP", "DnsValidationChallenge"),
     ];
     for (method, arm) in cases {
-        let (router, _engine) = router_with_engine();
+        let (router, engine) = router_with_engine();
         let lowered = method.to_lowercase();
         let arn = request_certificate(
             &router,
@@ -358,7 +361,10 @@ async fn the_other_challenges_carry_no_record() {
             }),
         )
         .await;
-        // Neither method mints a CNAME for a name, so neither challenge carries one.
+        // Neither method mints a CNAME for a name, so neither challenge carries one. The
+        // configurations are put in effect, since what a challenge reports is what ACM has done
+        // under the configuration reporting it.
+        put_validation_configurations_in_effect_now(&engine);
 
         let (list, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         assert_eq!(

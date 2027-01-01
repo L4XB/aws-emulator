@@ -448,20 +448,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            // And the ISOLATION it asks its tasks to run under, which is a property of the
-            // machine under them and so one Fargate capacity presents nothing of
-            // ([`crate::state::fargate_trusted_execution_violation`], the same rule the derived
-            // compatibilities of a stored revision are filtered by).
-            if let Some(message) = crate::state::fargate_trusted_execution_violation(
-                input.trusted_execution_configuration.as_ref(),
-            ) {
-                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
-                    ClientException {
-                        message: Some(message),
-                    },
-                )
-                .into());
-            }
+        }
+        // And the ISOLATION the registration asks its tasks to run under, which is a property
+        // of the MACHINE under them — "Trusted execution is supported only for Amazon ECS
+        // Managed Instances" — so a registration that asks for it while requiring any launch
+        // type that serves none of it is refused naming the member
+        // ([`crate::state::trusted_execution_violation`], the same rule the derived
+        // compatibilities of a stored revision are filtered by), before any revision is
+        // allocated.
+        if let Some(message) = crate::state::trusted_execution_violation(
+            &requires_compatibilities,
+            input.trusted_execution_configuration.as_ref(),
+        ) {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
 
         // "Enables fault injection and allows for fault injection requests to be accepted from

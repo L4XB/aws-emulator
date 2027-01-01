@@ -29,7 +29,8 @@
 //! * TRUSTED EXECUTION, the one feature that narrows a revision TO that capacity:
 //!   `TaskDefinition$trustedExecutionConfiguration`'s own note — "Trusted execution is supported
 //!   only for Amazon ECS Managed Instances" — so a revision that sets it is validated against
-//!   that capacity alone, whatever else it declares.
+//!   that capacity alone, whatever else it declares, and a registration that REQUIRES any OTHER
+//!   launch type while asking for it is refused ([`trusted_execution_violation`]).
 //!
 //! Each reading is a free function over the members it weighs, beside the record method the
 //! derivation calls, so the same rule can be read off a registration's own request — and where
@@ -60,6 +61,67 @@ pub const SHARING_STRATEGY_MEMBER: &str = "sharingStrategy";
 /// come to word one condition differently.
 pub fn launch_type_unsupported_member_message(launch_type: &str, member: &str) -> String {
     format!("{launch_type} compatible task definitions do not support {member}")
+}
+
+/// The word that sentence names Fargate by, which is not the value `Compatibility` carries for it
+/// ([`LAUNCH_TYPE_FARGATE`]) — read where the Fargate half of the same sentence is worded
+/// ([`fargate_unsupported_member_message`]).
+pub const FARGATE_LAUNCH_TYPE_WORD: &str = "Fargate";
+
+/// The word that sentence names the caller's OWN Amazon EC2 capacity by, which is the value
+/// `Compatibility` carries for it ([`DEFAULT_LAUNCH_TYPE`]) spelled as the API spells the service.
+const EC2_LAUNCH_TYPE_WORD: &str = "EC2";
+
+/// The member a revision declares the ISOLATION its tasks run under in, as the API spells it.
+pub const TRUSTED_EXECUTION_MEMBER: &str = "trustedExecutionConfiguration";
+
+/// The launch types whose capacity serves NO trusted execution, each paired with the word the
+/// refusal above names it by.
+///
+/// `TrustedExecutionConfiguration`'s own note — "Trusted execution is supported only for Amazon
+/// ECS Managed Instances" — names ONE launch type of `Compatibility`
+/// (`smithy_query(query="shape", shape="com.amazonaws.ecs#Compatibility")`: `EC2`, `FARGATE`,
+/// `EXTERNAL`, `MANAGED_INSTANCES`) that serves it, so these are the other three: the isolation is
+/// a property of the MACHINE a task runs on — a sandbox of the Nitro System the instance provides
+/// — which neither capacity Amazon ECS owns nor a machine of the caller's own presents to a task
+/// of this API. Listed in the order that enum declares them.
+const TRUSTED_EXECUTION_UNSUPPORTED_LAUNCH_TYPES: [(&str, &str); 3] = [
+    (DEFAULT_LAUNCH_TYPE, EC2_LAUNCH_TYPE_WORD),
+    (LAUNCH_TYPE_FARGATE, FARGATE_LAUNCH_TYPE_WORD),
+    (LAUNCH_TYPE_EXTERNAL, EXTERNAL_LAUNCH_TYPE_WORD),
+];
+
+/// The refusal a registration earns for asking for trusted execution on a launch type it is not
+/// served on, or `None` when it asks for none or requires only the launch type that serves it.
+///
+/// What the registration REQUIRED is what is weighed: `requiresCompatibilities` is "the task
+/// launch type that Amazon ECS validates the task definition against", so a registration that
+/// names the launch types the isolation is not served on
+/// ([`TRUSTED_EXECUTION_UNSUPPORTED_LAUNCH_TYPES`])
+/// asks Amazon ECS to validate the revision against capacity that could never run it, and the
+/// sentence names the first such entry — the first one the caller has to change — beside the
+/// MEMBER at fault. A registration that requires nothing at all, or requires the capacity Amazon
+/// ECS provisions and operates, is accepted and reports the launch types its own parameters
+/// support ([`TaskDefinitionRecord::compatibilities`], which narrows such a revision TO that
+/// capacity) — the same rule read the other way
+/// ([`TaskDefinitionRecord::needs_trusted_execution`]), so the launch types a revision admits and
+/// the registrations Amazon ECS accepts cannot disagree.
+///
+/// Whichever `isolationMode` the configuration names: the member's PRESENCE is what asks for the
+/// isolation, which is the reading the derivation takes of it too.
+pub fn trusted_execution_violation(
+    requires_compatibilities: &[String],
+    configuration: Option<&TrustedExecutionConfiguration>,
+) -> Option<String> {
+    configuration?;
+    requires_compatibilities.iter().find_map(|required| {
+        TRUSTED_EXECUTION_UNSUPPORTED_LAUNCH_TYPES
+            .into_iter()
+            .find(|(launch_type, _)| launch_type == required)
+            .map(|(_, word)| {
+                launch_type_unsupported_member_message(word, TRUSTED_EXECUTION_MEMBER)
+            })
+    })
 }
 
 /// The refusal a registration that requires the EXTERNAL launch type earns for asking its
@@ -356,6 +418,71 @@ mod tests {
             assert!(
                 isolated.needs_trusted_execution(),
                 "case {isolation:?}: expected the revision to ask for trusted execution, got false"
+            );
+        }
+    }
+
+    /// RULE: a registration is refused for asking for trusted execution while REQUIRING a launch
+    /// type whose capacity serves none of it, whichever isolation mode it names, and accepted when
+    /// it requires only the capacity that serves it or requires nothing at all.
+    #[test]
+    fn trusted_execution_is_refused_on_every_launch_type_but_managed_instances() {
+        // The launch types come from `Compatibility`
+        // (`smithy_query(query="shape", shape="com.amazonaws.ecs#Compatibility")`) and the
+        // isolation modes from `IsolationMode` (`crate::ops::types::ISOLATION_MODE_VALUES`), so
+        // every published value of both is a row — including `ISOLATED_SANDBOX` and
+        // `CONFIDENTIAL_SANDBOX`, which no recording of this rule names.
+        // (case, what the registration requires, the word the refusal names, or None when accepted)
+        let rows: &[(&str, Vec<&str>, Option<&str>)] = &[
+            ("requires nothing at all", Vec::new(), None),
+            (
+                "requires the capacity Amazon ECS provisions and operates",
+                vec![LAUNCH_TYPE_MANAGED_INSTANCES],
+                None,
+            ),
+            ("requires Fargate", vec![LAUNCH_TYPE_FARGATE], Some("Fargate")),
+            (
+                "requires the caller's own Amazon EC2 capacity",
+                vec![DEFAULT_LAUNCH_TYPE],
+                Some("EC2"),
+            ),
+            (
+                "requires the machines of the caller's own premises",
+                vec![LAUNCH_TYPE_EXTERNAL],
+                Some("External"),
+            ),
+            (
+                "requires that capacity beside the one that serves it",
+                vec![LAUNCH_TYPE_MANAGED_INSTANCES, LAUNCH_TYPE_FARGATE],
+                Some("Fargate"),
+            ),
+            (
+                "requires two launch types that serve none of it",
+                vec![LAUNCH_TYPE_EXTERNAL, DEFAULT_LAUNCH_TYPE],
+                Some("External"),
+            ),
+        ];
+        for (case, required, word) in rows {
+            let required: Vec<String> = required.iter().map(|value| (*value).to_string()).collect();
+            for mode in crate::ops::types::ISOLATION_MODE_VALUES {
+                let configuration = TrustedExecutionConfiguration {
+                    isolation_mode: (*mode).to_string(),
+                    attestation_policy: None,
+                };
+                let expected = word.map(|word| {
+                    launch_type_unsupported_member_message(word, TRUSTED_EXECUTION_MEMBER)
+                });
+                let actual = trusted_execution_violation(&required, Some(&configuration));
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?} with isolation {mode:?}: expected {expected:?}, got {actual:?}"
+                );
+            }
+            // And a registration asking for no isolation at all is accepted whatever it requires.
+            let actual = trusted_execution_violation(&required, None);
+            assert_eq!(
+                actual, None,
+                "case {case:?} with no isolation at all: expected no refusal, got {actual:?}"
             );
         }
     }

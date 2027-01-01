@@ -9,10 +9,11 @@
 //!
 //! > "Trusted execution is supported only for Amazon ECS Managed Instances"
 //! > (`TrustedExecutionConfiguration`): the isolation is a property of the machine a task runs
-//! > on, which Fargate capacity presents nothing of — so a revision that asks for it is
-//! > validated against that launch type alone (`TaskDefinition$compatibilities`, "the task
-//! > launch types the task definition was validated against"), and a registration that REQUIRES
-//! > Fargate and asks for it is refused naming the member.
+//! > on, which no other launch type's capacity presents anything of — so a revision that asks
+//! > for it is validated against that launch type alone (`TaskDefinition$compatibilities`, "the
+//! > task launch types the task definition was validated against"), and a registration that
+//! > REQUIRES any OTHER launch type and asks for it is refused naming the member, before any
+//! > revision of the family is minted.
 //!
 //! > A placement whose `awsvpcConfiguration` names subnets in several Availability Zones is
 //! > balanced across those zones: each further task goes into the zone holding the fewest of
@@ -23,7 +24,11 @@
 //! The isolation rows span every `IsolationMode` the API publishes
 //! (`smithy_query(query="shape",shape="com.amazonaws.ecs#IsolationMode")`), each read both ways
 //! — the launch types the stored revision reports, and the refusal a Fargate registration of it
-//! earns — beside a revision asking for no isolation at all.
+//! earns — beside a revision asking for no isolation at all. The refusal rows span every
+//! `Compatibility` a registration may require
+//! (`smithy_query(query="shape",shape="com.amazonaws.ecs#Compatibility")`): the three launch
+//! types the isolation is served on none of, the one it is served on, and a registration that
+//! requires nothing at all.
 
 use std::collections::BTreeSet;
 
@@ -31,7 +36,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    create_cluster, ec2_element, ec2_form, emulator_with_ec2, list, ok, poll_until, refusal,
+    count, create_cluster, ec2_element, ec2_form, emulator_with_ec2, list, ok, poll_until, refusal,
     service, string, SIGNED_REGION,
 };
 
@@ -42,6 +47,15 @@ const MANAGED_INSTANCES: &str = "MANAGED_INSTANCES";
 /// API states for a member Fargate capacity provides nothing for, naming that member.
 const TRUSTED_EXECUTION_UNSUPPORTED: &str =
     "Fargate compatible task definitions do not support trustedExecutionConfiguration";
+
+/// The same sentence for the launch type `word` names.
+fn unsupported_for(word: &str) -> String {
+    format!("{word} compatible task definitions do not support trustedExecutionConfiguration")
+}
+
+/// Every `IsolationMode` the API publishes
+/// (`smithy_query(query="shape",shape="com.amazonaws.ecs#IsolationMode")`).
+const ISOLATION_MODES: [&str; 3] = ["SHARED", "ISOLATED_SANDBOX", "CONFIDENTIAL_SANDBOX"];
 
 /// The attestation policy `CONFIDENTIAL_SANDBOX` requires ("this parameter is required when
 /// `isolationMode` is `CONFIDENTIAL_SANDBOX`"), as the base64 envelope that member carries.
@@ -97,10 +111,7 @@ async fn trusted_execution_narrows_the_launch_types_and_fargate_refuses_it() {
          got {plain}"
     );
 
-    for (index, mode) in ["SHARED", "ISOLATED_SANDBOX", "CONFIDENTIAL_SANDBOX"]
-        .into_iter()
-        .enumerate()
-    {
+    for (index, mode) in ISOLATION_MODES.into_iter().enumerate() {
         let case = format!("{case}: {mode}");
         let family = format!("isolation{index}");
         let registered = ok(
@@ -161,6 +172,120 @@ async fn trusted_execution_narrows_the_launch_types_and_fargate_refuses_it() {
             "case {case:?}: expected the Fargate refusal, got {code} with {message:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn trusted_execution_is_refused_for_every_required_launch_type_that_serves_none_of_it() {
+    let router = service();
+    let family = "isolationrequired";
+    let case = "a family whose revisions ask for trusted execution";
+
+    // The two registrations Amazon ECS accepts, which the refusals below are read against: the
+    // revision asking for no isolation, and the one asking for it while requiring the capacity
+    // that serves it.
+    let first = ok(
+        &router,
+        "RegisterTaskDefinition",
+        registration(
+            family,
+            json!({ "requiresCompatibilities": [MANAGED_INSTANCES] }),
+        ),
+        case,
+    )
+    .await;
+    assert_eq!(
+        count(&first["taskDefinition"], "revision", case),
+        1,
+        "case {case:?}: expected the first registration to mint revision 1, got {first}"
+    );
+    let second = ok(
+        &router,
+        "RegisterTaskDefinition",
+        registration(
+            family,
+            json!({
+                "requiresCompatibilities": [MANAGED_INSTANCES],
+                "trustedExecutionConfiguration": isolation("SHARED"),
+            }),
+        ),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (
+            count(&second["taskDefinition"], "revision", case),
+            list(&second["taskDefinition"], "compatibilities", case),
+        ),
+        (2, vec![Value::String(MANAGED_INSTANCES.to_string())]),
+        "case {case:?}: expected revision 2 validated against the managed instances alone, got \
+         {second}"
+    );
+
+    // And what every OTHER launch type a registration may require earns for asking for it: the
+    // launch types come from `Compatibility`, and the word each row expects is the one this
+    // API's sentence names that launch type by.
+    // (case, what the registration requires, the word the refusal names)
+    let rows: &[(&str, &[&str], &str)] = &[
+        ("requires Fargate", &["FARGATE"], "Fargate"),
+        (
+            "requires the caller's own Amazon EC2 capacity",
+            &["EC2"],
+            "EC2",
+        ),
+        (
+            "requires the machines of the caller's own premises",
+            &["EXTERNAL"],
+            "External",
+        ),
+        (
+            "requires the capacity that serves it beside one that does not",
+            &[MANAGED_INSTANCES, "EC2"],
+            "EC2",
+        ),
+    ];
+    for (row, required, word) in rows {
+        for mode in ISOLATION_MODES {
+            let case = format!("{row}, isolation {mode}");
+            let (code, message) = refusal(
+                &router,
+                "RegisterTaskDefinition",
+                registration(
+                    family,
+                    json!({
+                        "requiresCompatibilities": required,
+                        "trustedExecutionConfiguration": isolation(mode),
+                    }),
+                ),
+                &case,
+            )
+            .await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("ClientException", unsupported_for(word).as_str()),
+                "case {case:?}: expected the refusal naming {word}, got {code} with {message:?}"
+            );
+        }
+    }
+
+    // None of those refusals minted anything: the family still holds exactly the two revisions
+    // the accepted registrations wrote, read back through the listing that owns them.
+    let listed = ok(
+        &router,
+        "ListTaskDefinitions",
+        json!({ "familyPrefix": family }),
+        case,
+    )
+    .await;
+    let revisions: Vec<String> = list(&listed, "taskDefinitionArns", case)
+        .iter()
+        .filter_map(|arn| arn.as_str().map(str::to_string))
+        .filter_map(|arn| arn.rsplit('/').next().map(str::to_string))
+        .collect();
+    assert_eq!(
+        revisions,
+        vec![format!("{family}:1"), format!("{family}:2")],
+        "case {case:?}: expected the family to hold revisions 1 and 2 only, got {listed}"
+    );
 }
 
 /// Create one VPC and one subnet in each named zone through Amazon EC2's own API, and answer

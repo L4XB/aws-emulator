@@ -146,6 +146,11 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # ... and IAM speaks awsQuery, so that suite's request bodies are percent-encoded by the
 # maintained encoder rather than by hand.
 percent-encoding = "2"
+# `proptest`: the generator behind the drawn tables and fan-outs of the parallel-scan
+# partition invariant suite (`tests/all/scan_segment_drawn_partitions`), which reads the
+# rule over key sets and segment counts nobody wrote down. No default features, so nothing
+# of its forking or process-level machinery is linked.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true

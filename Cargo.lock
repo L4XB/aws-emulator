@@ -16816,6 +16816,7 @@ dependencies = [
  "ion-rs",
  "memchr",
  "percent-encoding",
+ "proptest",
  "rand 0.9.5",
  "ruzstd",
  "serde",

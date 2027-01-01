@@ -45,12 +45,25 @@ pub(crate) const REGION: &str = "us-east-1";
 /// The endpoint an SDK addresses this service at (its `endpointPrefix`).
 pub(crate) const BROKER_HOST: &str = "credentialbroker.us-east-1.amazonaws.com";
 
+/// The access-key id every call below is signed with unless a test names another, which is the
+/// identity this plane records as the caller of such a call.
+pub(crate) const CALLER_AKID: &str = "AKIDEMULATORTEST";
+
 /// A SigV4 credential scope naming this service, which is how the router resolves a request to
 /// it. Request authentication is switched off in the fixture, so the signature itself is never
 /// verified.
 const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEMULATORTEST/20260101/us-east-1/credentialbroker/aws4_request, \
      SignedHeaders=host, Signature=00";
+
+/// The same credential scope for the access-key id `akid`, so a test can drive one call as
+/// ANOTHER caller of this service.
+pub(crate) fn authorization_as(akid: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential={akid}/20260101/{REGION}/credentialbroker/aws4_request, \
+         SignedHeaders=host, Signature=00"
+    )
+}
 
 /// The grant a consent flow grants.
 pub(crate) const AUTHORIZATION_CODE: &str = "AUTHORIZATION_CODE";
@@ -490,13 +503,30 @@ impl Broker {
     /// restJson1 client resolves the error shape of a refusal from `x-amzn-errortype`, which
     /// the body alone does not show.
     pub(crate) async fn posted(&self, path: &str, body: &Value) -> (Answer, Vec<(String, String)>) {
+        self.posted_as(path, body, CALLER_AKID).await
+    }
+
+    /// `POST <path>` with `body`, signed with the access-key id `akid` — the identity this
+    /// plane reads off the request, so one flow can be driven by two different callers.
+    pub(crate) async fn post_as(&self, path: &str, body: &Value, akid: &str) -> Answer {
+        self.posted_as(path, body, akid).await.0
+    }
+
+    /// `POST <path>` with `body` signed as `akid`, reporting the response headers beside the
+    /// answer.
+    pub(crate) async fn posted_as(
+        &self,
+        path: &str,
+        body: &Value,
+        akid: &str,
+    ) -> (Answer, Vec<(String, String)>) {
         let payload = serde_json::to_vec(body).expect("serialize the request body");
         let request = http::Request::builder()
             .method(http::Method::POST)
             .uri(format!("https://{BROKER_HOST}{path}"))
             .header("host", BROKER_HOST)
             .header("content-type", "application/json")
-            .header("authorization", AUTHORIZATION)
+            .header("authorization", authorization_as(akid))
             .body(bytes::Bytes::from(payload))
             .expect("the test built a well-formed request");
         let response = self.router.dispatch(request).await;
@@ -611,10 +641,26 @@ impl Broker {
         self.post("/StartOAuthSession", request).await
     }
 
+    /// `StartOAuthSession`, signed as `akid`: the identity this plane records as the starter of
+    /// the consent flow.
+    pub(crate) async fn start_session_as(&self, request: &Value, akid: &str) -> Answer {
+        self.post_as("/StartOAuthSession", request, akid).await
+    }
+
     pub(crate) async fn complete_binding(&self, session_uri: &str) -> Answer {
         self.post(
             "/CompleteOAuthSessionBinding",
             &json!({"sessionUri": session_uri}),
+        )
+        .await
+    }
+
+    /// `CompleteOAuthSessionBinding`, signed as `akid`: the identity completing the binding.
+    pub(crate) async fn complete_binding_as(&self, session_uri: &str, akid: &str) -> Answer {
+        self.post_as(
+            "/CompleteOAuthSessionBinding",
+            &json!({"sessionUri": session_uri}),
+            akid,
         )
         .await
     }
@@ -1154,6 +1200,7 @@ async fn a_session_that_waited_too_long_can_no_longer_be_bound() {
             store.insert_session(state::OAuthSession::starting(
                 &session_uri,
                 &provider,
+                CALLER_AKID,
                 "https://example.com/cb",
                 format!("https://emulator.invalid/_aws/credentialbroker-oauth-consent/{handle}"),
                 started_at,

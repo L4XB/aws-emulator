@@ -259,10 +259,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // consent page at.
         let authorization_url =
             crate::service::consent_page::authorization_url(ctx.endpoint().as_str(), &handle);
+        // WHOSE consent flow this is. The step that completes it is documented to be served only
+        // "over a session carrying the same end-user identity that started the flow", so the
+        // identity of the caller that starts it is part of the session from the first instant —
+        // a flow with nobody recorded as its starter has nothing for the binding call to be
+        // compared against.
+        let started_by = ::engine::extract_akid(&ctx.parts().headers);
         store.insert_session(
             crate::state::OAuthSession::starting(
                 &session_uri,
                 &input.credential_provider_arn,
+                &started_by,
                 &input.session_binding_url,
                 &authorization_url,
                 now,
@@ -302,7 +309,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request-derived value goes in with `?`, so it is quoted and cannot forge a line.
         ::tracing::info!(
             operation = Self::NAME,
-            akid = ?::engine::extract_akid(&ctx.parts().headers),
+            akid = ?started_by,
             credential_provider_arn = ?input.credential_provider_arn,
             session_uri = ?session_uri,
             outcome = "started",

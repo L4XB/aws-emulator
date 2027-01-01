@@ -276,6 +276,12 @@ pub struct OAuthSession {
     /// one the binding call must present.
     pub session_uri: String,
     pub credential_provider_arn: String,
+    /// The identity that STARTED this consent flow, as the request that started it presented
+    /// itself: the caller's access-key id. `CompleteOAuthSessionBinding` is documented to be
+    /// called "over a session carrying the same end-user identity that started the flow", so
+    /// the flow's identity is recorded when it starts and every later step of the same flow is
+    /// compared against it.
+    pub started_by: String,
     pub session_binding_url: String,
     /// The address the end user's browser is sent to, composed once by the start call so
     /// every later read reports the same bytes.
@@ -304,6 +310,7 @@ impl std::fmt::Debug for OAuthSession {
         f.debug_struct("OAuthSession")
             .field("session_uri", &self.session_uri)
             .field("credential_provider_arn", &self.credential_provider_arn)
+            .field("started_by", &self.started_by)
             .field("session_binding_url", &self.session_binding_url)
             .field("authorization_url", &self.authorization_url)
             .field("scopes", &self.scopes)
@@ -321,11 +328,17 @@ impl std::fmt::Debug for OAuthSession {
 }
 
 impl OAuthSession {
-    /// A session waiting for consent, started at `created_at`, bindable until
-    /// [`CONSENT_SESSION_LIFETIME`] later.
+    /// A session waiting for consent, started at `created_at` by the identity `started_by`,
+    /// bindable until [`CONSENT_SESSION_LIFETIME`] later.
+    ///
+    /// The identity is not optional: a consent flow is a flow OF one identity, and the step
+    /// that completes it is documented to be refused unless it is made by the identity that
+    /// started it, so a session with nobody recorded as its starter could not be bound by
+    /// anybody.
     pub fn starting(
         session_uri: impl Into<String>,
         credential_provider_arn: impl Into<String>,
+        started_by: impl Into<String>,
         session_binding_url: impl Into<String>,
         authorization_url: impl Into<String>,
         created_at: SystemTime,
@@ -333,6 +346,7 @@ impl OAuthSession {
         Self {
             session_uri: session_uri.into(),
             credential_provider_arn: credential_provider_arn.into(),
+            started_by: started_by.into(),
             session_binding_url: session_binding_url.into(),
             authorization_url: authorization_url.into(),
             scopes: Vec::new(),
@@ -364,6 +378,15 @@ impl OAuthSession {
         self.custom_parameters = custom_parameters;
         self.custom_state = custom_state;
         self
+    }
+
+    /// Whether `identity` is the identity that started this consent flow — the one comparison
+    /// that decides whether a later step of the flow is this flow's own caller.
+    ///
+    /// Compared byte for byte: an access-key id is a case-sensitive opaque value, so two
+    /// identities are the same identity only when they are the same value.
+    pub fn was_started_by(&self, identity: &str) -> bool {
+        self.started_by == identity
     }
 
     /// The token this session holds while it is still inside its own expiry at `now`.
@@ -935,6 +958,22 @@ pub fn session_state_conflict_message(session_uri: &str, state: SessionState) ->
 /// The `reason` of a conflict about a consent session.
 pub const SESSION_STATE_CONFLICT: &str = "SESSION_STATE_CONFLICT";
 
+/// The `AccessDeniedException` `reason` for a session-binding call made by an identity other
+/// than the one that started the consent flow, as `AccessDeniedReason` names it.
+pub const SESSION_BINDING_IDENTITY_MISMATCH: &str = "SESSION_BINDING_IDENTITY_MISMATCH";
+
+/// How a session-binding call by another identity is refused, in the wording the model states
+/// for exactly that condition: the identity that completed the call is not the one that started
+/// the flow, and the same identity must do both.
+///
+/// Fixed text taking NOTHING from the request or from the record: the refusal neither repeats
+/// the bearer-grade handle the call presented ([`MALFORMED_SESSION_HANDLE`] says why) nor names
+/// the identity the session is held for, which is not the asking caller's to learn. The `reason`
+/// beside it ([`SESSION_BINDING_IDENTITY_MISMATCH`]) is what a client branches on.
+pub const SESSION_BINDING_IDENTITY_MISMATCH_MESSAGE: &str =
+    "The identity that completed the session-binding call is not the identity that started the \
+     consent flow. The same identity must do both.";
+
 /// The `AccessDeniedException` `reason` for a delegated grant with no stored user token to
 /// exchange, as `AccessDeniedReason` names it.
 pub const SUBJECT_TOKEN_MISSING: &str = "SUBJECT_TOKEN_MISSING";
@@ -1229,6 +1268,7 @@ mod sensitive_record_tests {
         let mut session = OAuthSession::starting(
             session_uri("0123abcd"),
             credential_provider_arn(DEFAULT_REGION, "pool1", "consent"),
+            "AKIDEXAMPLESTARTER",
             "https://handler.example.com/oauth/return",
             "https://emulator.invalid/consent?request_uri=0123abcd",
             created_at,

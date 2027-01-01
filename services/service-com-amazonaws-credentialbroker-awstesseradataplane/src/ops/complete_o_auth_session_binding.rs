@@ -172,6 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // Who is completing the binding, which is what the flow's own starter is compared
+        // against below.
+        let caller = ::engine::extract_akid(&ctx.parts().headers);
         let mut store = state.lock();
         // The one write owed to nobody's request: a session that waited past its own deadline
         // can no longer be bound, and a token past its expiry is no longer held.
@@ -180,6 +183,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(session) = store.session(&input.session_uri) else {
             return Err(malformed_session_handle());
         };
+        // "Call this … over a session carrying the same end-user identity that started the flow.
+        // … On a mismatch it fails with AccessDeniedException and reason
+        // SESSION_BINDING_IDENTITY_MISMATCH, and no token is kept." The comparison is against the
+        // identity the session was STARTED by, recorded when the flow began, and it is made
+        // before anything about the session is reported or changed: a caller that is not this
+        // flow's own is told neither what state the session is in nor whether its provider still
+        // resolves, and NOTHING is written — no status moves, no token is minted and none is
+        // cached, so a session refused here is still waiting for its own caller to bind it.
+        if !session.was_started_by(&caller) {
+            return Err(session_binding_identity_mismatch());
+        }
         // "A replayed session is rejected by CompleteOAuthSessionBinding with
         // SESSION_STATE_CONFLICT": only a session still waiting to be bound can be bound,
         // and a session that is already bound or has expired keeps whatever it holds.
@@ -267,7 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // which provider, and that it succeeded — never the token it now holds.
         ::tracing::info!(
             operation = Self::NAME,
-            akid = ?::engine::extract_akid(&ctx.parts().headers),
+            akid = ?caller,
             credential_provider_arn = ?provider_arn,
             session_uri = ?output.session_uri,
             outcome = "bound",
@@ -305,6 +319,20 @@ fn provider_not_found(credential_provider_arn: &str) -> CompleteOAuthSessionBind
         message: crate::state::provider_not_found_message(credential_provider_arn),
         resource_id: Some(credential_provider_arn.to_string()),
         resource_type: Some(crate::state::PROVIDER_RESOURCE_TYPE.to_string()),
+    })
+    .into()
+}
+
+/// A binding completed by an identity other than the one that started the consent flow: the
+/// modelled 403 with the `reason` the model documents for exactly that condition.
+///
+/// The message and the `reason` are this service's one wording of that refusal
+/// ([`crate::state::SESSION_BINDING_IDENTITY_MISMATCH_MESSAGE`]), and neither carries the
+/// handle the call presented nor the identity the session is held for.
+fn session_binding_identity_mismatch() -> CompleteOAuthSessionBindingError {
+    CompleteOAuthSessionBindingErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: crate::state::SESSION_BINDING_IDENTITY_MISMATCH_MESSAGE.to_string(),
+        reason: Some(crate::state::SESSION_BINDING_IDENTITY_MISMATCH.to_string()),
     })
     .into()
 }

@@ -5,18 +5,20 @@
 //!
 //! RULE: an enum clause states the MEMBERSHIP the model declares, in the order this service
 //! lists that enum's values — its own listing for the enums whose refusals are recorded
-//! publishing one (`src/service.rs`'s `VALUE_LISTINGS`), and the model's declaration order
+//! publishing one (`src/service.rs`'s `STATED_VALUE_SETS`), and the model's declaration order
 //! for every enum where it publishes none. The order is a property of the ENUM, not of the
 //! member, the operation or the request: one enum states one ordered set wherever it is
 //! reached, whichever value offended it and however often it is asked.
 //!
-//! The rows span what the rule generalises over: all three enums with a published listing
-//! and ten without, set sizes from one value to eleven, values in SCREAMING_SNAKE and in
+//! The rows span what the rule generalises over: every enum with a published listing and
+//! nine without, set sizes from one value to eleven, values in SCREAMING_SNAKE and in
 //! lowercase, members bound to the body, to a URI label and to the query string, a member
 //! nested inside a structure, operations that are implemented and ones still scaffolded,
-//! and two enums reached through members of the SAME wire name (`authenticationMaterialType`
-//! on `CreateManagedThing` and on `StartDeviceDiscovery`) — which is what shows the listing
-//! is keyed by the enum's value set and not by a member name or an operation.
+//! reads as well as writes, one listed enum reached through TWO operations
+//! (`SchemaVersionType` on `GetSchemaVersion` and on `ListSchemaVersions`), and two enums
+//! reached through members of the SAME wire name (`authenticationMaterialType` on
+//! `CreateManagedThing` and on `StartDeviceDiscovery`) — which is what shows the listing is
+//! keyed by the enum's value set and not by a member name or an operation.
 //!
 //! Every row also asserts the membership invariant that holds whatever the order is: the
 //! values stated are exactly the ones the model declares, none added and none dropped. The
@@ -83,6 +85,20 @@ const CONNECTOR_EVENT_OPERATION_DECLARED: &[&str] = &[
     "DEVICE_COMMAND_REQUEST",
 ];
 
+/// `SchemaVersionFormat`, declared `[AWS, ZCL, CONNECTOR]` and listed by this service as
+/// below, which is the one its recorded refusal states.
+const SCHEMA_VERSION_FORMAT_LISTED: &[&str] = &["ZCL", "CONNECTOR", "AWS"];
+
+/// `SchemaVersionFormat` as the model declares it.
+const SCHEMA_VERSION_FORMAT_DECLARED: &[&str] = &["AWS", "ZCL", "CONNECTOR"];
+
+/// `SchemaVersionType` — values that are not SCREAMING_SNAKE — declared
+/// `[capability, definition]` and listed by this service as below.
+const SCHEMA_VERSION_TYPE_LISTED: &[&str] = &["definition", "capability"];
+
+/// `SchemaVersionType` as the model declares it.
+const SCHEMA_VERSION_TYPE_DECLARED: &[&str] = &["capability", "definition"];
+
 // ---------------------------------------------------------------------------------------
 // The enums this service publishes no listing for: the clause states the model's order
 // ---------------------------------------------------------------------------------------
@@ -117,10 +133,10 @@ const EVENT_TYPE_DECLARED: &[&str] = &[
     "ACCOUNT_ASSOCIATION",
     "CONNECTOR_ERROR_REPORT",
 ];
-/// `SchemaVersionType` — values that are not SCREAMING_SNAKE.
-const SCHEMA_VERSION_TYPE_DECLARED: &[&str] = &["capability", "definition"];
-/// `SchemaVersionFormat`.
-const SCHEMA_VERSION_FORMAT_DECLARED: &[&str] = &["AWS", "ZCL", "CONNECTOR"];
+/// `SchemaVersionVisibility` — a two-value set on the same operations as the two enums
+/// above, which shows a listing belongs to the enum and not to the operation that reached
+/// it.
+const SCHEMA_VERSION_VISIBILITY_DECLARED: &[&str] = &["PUBLIC", "PRIVATE"];
 /// `SchedulingConfigEndBehavior`.
 const SCHEDULING_CONFIG_END_BEHAVIOR_DECLARED: &[&str] =
     &["STOP_ROLLOUT", "CANCEL", "FORCE_CANCEL"];
@@ -326,25 +342,47 @@ async fn an_enum_clause_lists_the_values_in_the_order_this_service_lists_them() 
             listed: EVENT_TYPE_DECLARED,
             declared: EVENT_TYPE_DECLARED,
         },
-        // Values that are not SCREAMING_SNAKE, on a read, bound to a URI label.
+        // A published listing over values that are not SCREAMING_SNAKE, on a read, bound to
+        // a URI label.
         Row {
-            case: "GetSchemaVersion/type (lowercase values, a URI label)",
+            case: "GetSchemaVersion/type (a published listing, lowercase values, a URI label)",
             method: "GET",
             path: format!("/schema-versions/{OUTSIDE_EVERY_VALUE_SET}/switch@1.0"),
             body: None,
             member_path: "type",
-            listed: SCHEMA_VERSION_TYPE_DECLARED,
+            listed: SCHEMA_VERSION_TYPE_LISTED,
             declared: SCHEMA_VERSION_TYPE_DECLARED,
         },
-        // An enum bound to the QUERY STRING of the same read.
+        // The SAME enum through another operation's URI label: one enum, one ordered set.
         Row {
-            case: "GetSchemaVersion/format (a query-string member)",
+            case: "ListSchemaVersions/type (the same enum, another operation)",
+            method: "GET",
+            path: format!("/schema-versions/{OUTSIDE_EVERY_VALUE_SET}"),
+            body: None,
+            member_path: "type",
+            listed: SCHEMA_VERSION_TYPE_LISTED,
+            declared: SCHEMA_VERSION_TYPE_DECLARED,
+        },
+        // A published listing on an enum bound to the QUERY STRING of the same read.
+        Row {
+            case: "GetSchemaVersion/format (a published listing, a query-string member)",
             method: "GET",
             path: format!("/schema-versions/capability/switch@1.0?Format={OUTSIDE_EVERY_VALUE_SET}"),
             body: None,
             member_path: "format",
-            listed: SCHEMA_VERSION_FORMAT_DECLARED,
+            listed: SCHEMA_VERSION_FORMAT_LISTED,
             declared: SCHEMA_VERSION_FORMAT_DECLARED,
+        },
+        // A third enum on those same two operations, with no published listing: the listing
+        // belongs to the enum, not to the operation or the binding that reached it.
+        Row {
+            case: "ListSchemaVersions/visibility (no listing: the model's order)",
+            method: "GET",
+            path: format!("/schema-versions/capability?VisibilityFilter={OUTSIDE_EVERY_VALUE_SET}"),
+            body: None,
+            member_path: "visibility",
+            listed: SCHEMA_VERSION_VISIBILITY_DECLARED,
+            declared: SCHEMA_VERSION_VISIBILITY_DECLARED,
         },
         // An enum NESTED inside a structure member: the clause names the whole path and
         // states that member's own ordered set.
@@ -415,6 +453,22 @@ async fn one_out_of_set_member_is_refused_with_the_whole_sentence() {
             Some(json!({"Operation": OUTSIDE_EVERY_VALUE_SET})),
             "operation",
             CONNECTOR_EVENT_OPERATION_LISTED,
+        ),
+        (
+            "GetSchemaVersion/format",
+            "GET",
+            format!("/schema-versions/capability/switch@1.0?Format={OUTSIDE_EVERY_VALUE_SET}"),
+            None,
+            "format",
+            SCHEMA_VERSION_FORMAT_LISTED,
+        ),
+        (
+            "ListSchemaVersions/type",
+            "GET",
+            format!("/schema-versions/{OUTSIDE_EVERY_VALUE_SET}"),
+            None,
+            "type",
+            SCHEMA_VERSION_TYPE_LISTED,
         ),
     ];
 

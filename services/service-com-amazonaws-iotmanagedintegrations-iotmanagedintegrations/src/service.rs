@@ -101,9 +101,12 @@
 //! `[FLEET_PROVISIONING, JITR]`, is listed `[JITR, FLEET_PROVISIONING]`; and
 //! `ConnectorEventOperation`, declared `[DEVICE_COMMAND_RESPONSE, DEVICE_DISCOVERY,
 //! DEVICE_EVENT, DEVICE_COMMAND_REQUEST]`, is listed `[DEVICE_DISCOVERY, DEVICE_EVENT,
-//! DEVICE_COMMAND_REQUEST, DEVICE_COMMAND_RESPONSE]`. So the listing is
-//! recorded per enum ([`VALUE_LISTINGS`], [`listed`]) beside the ONE renderer every
-//! enum-constrained member of every operation reaches ([`clause`]), rather than in a
+//! DEVICE_COMMAND_REQUEST, DEVICE_COMMAND_RESPONSE]`; `SchemaVersionFormat`, declared
+//! `[AWS, ZCL, CONNECTOR]`, is listed `[ZCL, CONNECTOR, AWS]`; and `SchemaVersionType`,
+//! declared `[capability, definition]`, is listed `[definition, capability]`. So the
+//! listing is recorded per enum ([`STATED_VALUE_SETS`], read through the tree's own
+//! `service_common::validation_message::stated_enum_value_set`) beside the ONE renderer
+//! every enum-constrained member of every operation reaches ([`clause`]), rather than in a
 //! handler or per operation.
 //!
 //! A listing is identified by the SET it orders — which is what a violation carries, a
@@ -115,10 +118,12 @@
 //! model's order rather than an outdated set. An enum with no recorded listing keeps the
 //! order the member schema carries, which is the model's declaration order: no order over
 //! the model reproduces the recorded listings — reversing the declaration gives the
-//! two-value one but lists `DISCOVERED_DEVICE` second where the recording lists it fifth,
-//! and a hashed set's bucket order (`java.util.HashSet` over `[FLEET_PROVISIONING, JITR]`)
-//! iterates `FLEET_PROVISIONING` first where the recording lists `JITR` first — so there
-//! is no rule to extend to an enum nothing recorded.
+//! two-value ones but lists `DISCOVERED_DEVICE` second where the recording lists it fifth
+//! and `CONNECTOR` first where `SchemaVersionFormat`'s recording lists `ZCL` first, moving
+//! the head of the declaration to the end gives `SchemaVersionFormat`'s listing but not
+//! `AuthMaterialType`'s, and a hashed set's bucket order (`java.util.HashSet` over
+//! `[FLEET_PROVISIONING, JITR]`) iterates `FLEET_PROVISIONING` first where the recording
+//! lists `JITR` first — so there is no rule to extend to an enum nothing recorded.
 //!
 //! `tests/all/enum_value_set_listing.rs` pins the order both halves state, and
 //! `tests/all/enum_value_set_rendering.rs` the membership: an out-of-set enum member is
@@ -384,11 +389,11 @@ where
             // Read the protocol out before the await: `&dyn ErasedServiceDefinition` is
             // not `Sync`, and this future is. The protocol itself is.
             let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
+            // Only the WALK is generic in the operation; the wording of what it found is
+            // one function every operation calls ([`refusal_of`]), so this future carries
+            // a call rather than a copy of the refusal path per operation.
             let violations = refused_by::<O>(protocol, req);
-            // The constraints a map's KEY SHAPE declares, which that walk reports nothing
-            // about, applied over the same request and counted in the same envelope.
-            let keys = map_key_constraints::refused_keys(O::INPUT_SCHEMA, req, published_pattern);
-            if let Some(refusal) = validation_exception(protocol, &violations, &keys) {
+            if let Some(refusal) = refusal_of(protocol, req, O::INPUT_SCHEMA, &violations) {
                 return refusal;
             }
             self.operation.run(svc, req, ctx).await
@@ -428,6 +433,27 @@ fn refused_by<O: Operation>(protocol: &dyn ServerHttpProtocol, req: &RtRequest) 
         }],
         Err(_) => Vec::new(),
     }
+}
+
+/// This service's answer to a request the constraint walk found `violations` in, or `None`
+/// for one it refuses nothing about: the walk's violations TOGETHER with the map-KEY clauses
+/// the walk reports nothing about ([`map_key_constraints`]), in the one envelope
+/// ([`validation_exception`]).
+///
+/// NOT generic in the operation, and never inlined: the operation enters only through the
+/// input schema it hands over, so one copy of this serves every operation of this service
+/// rather than one per wrapped operation in [`InModelledEnvelope::run`].
+#[inline(never)]
+fn refusal_of(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    violations: &[Violation],
+) -> Option<RtResponse> {
+    // The constraints a map's KEY SHAPE declares, which that walk reports nothing about,
+    // applied over the same request and counted in the same envelope.
+    let keys = map_key_constraints::refused_keys(input_schema, req, published_pattern);
+    validation_exception(protocol, violations, &keys)
 }
 
 /// This service's answer to `violations` and to the clauses a layer in front of the handler
@@ -518,29 +544,60 @@ fn clause(violation: &Violation) -> String {
 /// enum whose membership the model changes stops matching a stale listing and states the
 /// model's order again. Each set below is declared by exactly one enum of this model, so a
 /// listing reaches the enum it was recorded for and no other.
-const VALUE_LISTINGS: &[&[&str]] = &[
-    // `AuthMaterialType` (`CreateManagedThing.AuthenticationMaterialType`), which the
-    // model declares `[CUSTOM_PROTOCOL_QR_BAR_CODE, WIFI_SETUP_QR_BAR_CODE,
-    // ZWAVE_QR_BAR_CODE, ZIGBEE_QR_BAR_CODE, DISCOVERED_DEVICE, PRE_ONBOARDED_CLOUD]`.
-    &[
-        "PRE_ONBOARDED_CLOUD",
-        "ZIGBEE_QR_BAR_CODE",
-        "ZWAVE_QR_BAR_CODE",
-        "WIFI_SETUP_QR_BAR_CODE",
-        "DISCOVERED_DEVICE",
-        "CUSTOM_PROTOCOL_QR_BAR_CODE",
-    ],
-    // `ProvisioningType` (`CreateProvisioningProfile.ProvisioningType`), which the model
-    // declares `[FLEET_PROVISIONING, JITR]`.
-    &["JITR", "FLEET_PROVISIONING"],
-    // `ConnectorEventOperation` (`SendConnectorEvent.Operation`), which the model declares
-    // `[DEVICE_COMMAND_RESPONSE, DEVICE_DISCOVERY, DEVICE_EVENT, DEVICE_COMMAND_REQUEST]`.
-    &[
-        "DEVICE_DISCOVERY",
-        "DEVICE_EVENT",
-        "DEVICE_COMMAND_REQUEST",
-        "DEVICE_COMMAND_RESPONSE",
-    ],
+///
+/// The rows are the tree's own shape for this (`service_common::validation_message::`
+/// `StatedEnumValueSets`): each pairs the values as the MODEL declares them with the values
+/// in the order this SERVICE states them, and the lookup that matches the two as sets is
+/// that module's (`stated_enum_value_set`), so this service shares the one home for the
+/// order as it already does for the pattern-before-length order.
+const STATED_VALUE_SETS: &::service_common::validation_message::StatedEnumValueSets<'static> = &[
+    // `AuthMaterialType` (`CreateManagedThing.AuthenticationMaterialType`).
+    (
+        &[
+            "CUSTOM_PROTOCOL_QR_BAR_CODE",
+            "WIFI_SETUP_QR_BAR_CODE",
+            "ZWAVE_QR_BAR_CODE",
+            "ZIGBEE_QR_BAR_CODE",
+            "DISCOVERED_DEVICE",
+            "PRE_ONBOARDED_CLOUD",
+        ],
+        &[
+            "PRE_ONBOARDED_CLOUD",
+            "ZIGBEE_QR_BAR_CODE",
+            "ZWAVE_QR_BAR_CODE",
+            "WIFI_SETUP_QR_BAR_CODE",
+            "DISCOVERED_DEVICE",
+            "CUSTOM_PROTOCOL_QR_BAR_CODE",
+        ],
+    ),
+    // `ProvisioningType` (`CreateProvisioningProfile.ProvisioningType`).
+    (
+        &["FLEET_PROVISIONING", "JITR"],
+        &["JITR", "FLEET_PROVISIONING"],
+    ),
+    // `ConnectorEventOperation` (`SendConnectorEvent.Operation`).
+    (
+        &[
+            "DEVICE_COMMAND_RESPONSE",
+            "DEVICE_DISCOVERY",
+            "DEVICE_EVENT",
+            "DEVICE_COMMAND_REQUEST",
+        ],
+        &[
+            "DEVICE_DISCOVERY",
+            "DEVICE_EVENT",
+            "DEVICE_COMMAND_REQUEST",
+            "DEVICE_COMMAND_RESPONSE",
+        ],
+    ),
+    // `SchemaVersionFormat` (`GetSchemaVersion.Format`, bound to the query string).
+    (&["AWS", "ZCL", "CONNECTOR"], &["ZCL", "CONNECTOR", "AWS"]),
+    // `SchemaVersionType` (`GetSchemaVersion.Type` and `ListSchemaVersions.Type`, bound to a
+    // URI label).
+    (
+        &["capability", "definition"],
+        &["definition", "capability"],
+    ),
 ];
 
 /// The same violation with the FACT its clause states put the way this service states it,
@@ -561,8 +618,10 @@ const VALUE_LISTINGS: &[&[&str]] = &[
 fn restated(violation: &Violation) -> Option<Violation> {
     let kind = match &violation.kind {
         ViolationKind::EnumValue(allowed) => {
-            let declared: Vec<&str> = allowed.iter().map(String::as_str).collect();
-            let listing = listed(&declared)?;
+            let listing = ::service_common::validation_message::stated_enum_value_set(
+                allowed,
+                STATED_VALUE_SETS,
+            )?;
             ViolationKind::EnumValue(listing.iter().map(|value| (*value).to_string()).collect())
         }
         ViolationKind::Pattern(modelled) => {
@@ -621,27 +680,6 @@ fn published_pattern(modelled: &str) -> String {
     ::service_common::validation::any_character_runs_as_a_class(
         &::service_common::validation::unanchored_keeping_inner_anchors(modelled),
     )
-}
-
-/// The listing this service publishes for the enum admitting exactly `declared`, or `None`
-/// when it publishes none.
-fn listed(declared: &[&str]) -> Option<&'static [&'static str]> {
-    VALUE_LISTINGS
-        .iter()
-        .copied()
-        .find(|listing| orders_the_same_set(listing, declared))
-}
-
-/// Whether two value lists hold the same values, in whatever order each holds them.
-fn orders_the_same_set(one: &[&str], other: &[&str]) -> bool {
-    if one.len() != other.len() {
-        return false;
-    }
-    let mut one: Vec<&str> = one.to_vec();
-    let mut other: Vec<&str> = other.to_vec();
-    one.sort_unstable();
-    other.sort_unstable();
-    one == other
 }
 
 /// `violations` as this service states them, or `None` when there is nothing to state.
@@ -758,7 +796,7 @@ const MAP_MEMBER_SHAPES: &[&::aws_smithy_schema::Schema] = &[
 ///
 /// `member_path` is the wire (lowerCamel) path the clause names, and `allowed` is the
 /// member's declared value set, in whatever order the caller holds it: the clause states it
-/// in the order this service lists that enum's values ([`VALUE_LISTINGS`]), so a handler's
+/// in the order this service lists that enum's values ([`STATED_VALUE_SETS`]), so a handler's
 /// second line and the walk in front of it state one refusal identically.
 pub(crate) fn enum_value_set_refusal(member_path: &str, allowed: &[&str], rejected: &str) -> String {
     let violation = Violation {
@@ -861,5 +899,132 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // than dropped (see [`wire`]). Borrowed from the field built in `new`, never
         // constructed per request.
         Some(&self.protocol)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every value set this MODEL declares on an enumerated type, read off the generated
+    /// constants rather than written out again, so a model that gains or loses an enum is
+    /// read here as the generated half changes.
+    const DECLARED_ENUM_SETS: &[&[&str]] = &[
+        crate::ops::types::ABORT_CRITERIA_ACTION_VALUES,
+        crate::ops::types::ABORT_CRITERIA_FAILURE_TYPE_VALUES,
+        crate::ops::types::ASSOCIATION_STATE_VALUES,
+        crate::ops::types::AUTH_MATERIAL_TYPE_VALUES,
+        crate::ops::types::AUTH_TYPE_VALUES,
+        crate::ops::types::CLOUD_CONNECTOR_TYPE_VALUES,
+        crate::ops::types::CONFIGURATION_STATE_VALUES,
+        crate::ops::types::CONNECTOR_EVENT_OPERATION_VALUES,
+        crate::ops::types::DELIVERY_DESTINATION_TYPE_VALUES,
+        crate::ops::types::DEVICE_DISCOVERY_STATUS_VALUES,
+        crate::ops::types::DISCONNECT_REASON_VALUE_VALUES,
+        crate::ops::types::DISCOVERY_AUTH_MATERIAL_TYPE_VALUES,
+        crate::ops::types::DISCOVERY_MODIFICATION_VALUES,
+        crate::ops::types::DISCOVERY_TYPE_VALUES,
+        crate::ops::types::ENCRYPTION_TYPE_VALUES,
+        crate::ops::types::ENDPOINT_TYPE_VALUES,
+        crate::ops::types::EVENT_TYPE_VALUES,
+        crate::ops::types::HUB_NETWORK_MODE_VALUES,
+        crate::ops::types::LOG_LEVEL_VALUES,
+        crate::ops::types::MANAGED_THING_ASSOCIATION_STATUS_VALUES,
+        crate::ops::types::OTA_MECHANISM_VALUES,
+        crate::ops::types::OTA_PROTOCOL_VALUES,
+        crate::ops::types::OTA_STATUS_VALUES,
+        crate::ops::types::OTA_TASK_EXECUTION_STATUS_VALUES,
+        crate::ops::types::OTA_TYPE_VALUES,
+        crate::ops::types::PROTOCOL_TYPE_VALUES,
+        crate::ops::types::PROVISIONING_PROFILE_STATUS_VALUES,
+        crate::ops::types::PROVISIONING_STATUS_VALUES,
+        crate::ops::types::PROVISIONING_TYPE_VALUES,
+        crate::ops::types::RETRY_CRITERIA_FAILURE_TYPE_VALUES,
+        crate::ops::types::ROLE_VALUES,
+        crate::ops::types::SCHEDULING_CONFIG_END_BEHAVIOR_VALUES,
+        crate::ops::types::SCHEMA_VERSION_FORMAT_VALUES,
+        crate::ops::types::SCHEMA_VERSION_TYPE_VALUES,
+        crate::ops::types::SCHEMA_VERSION_VISIBILITY_VALUES,
+        crate::ops::types::TOKEN_ENDPOINT_AUTHENTICATION_SCHEME_VALUES,
+    ];
+
+    /// `values` as a violation carries them: the owned strings the framework's walk builds
+    /// its `EnumValue` kind from.
+    fn owned(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    /// Whether two value lists hold the same values, in whatever order each holds them —
+    /// asked of the one definition of "the same set" this crate has, the shared lookup that
+    /// resolves a listing by its membership
+    /// (`service_common::validation_message::stated_enum_value_set`), so the guard cannot
+    /// read membership differently from the renderer it guards.
+    fn the_same_set(one: &[&str], other: &[&str]) -> bool {
+        ::service_common::validation_message::stated_enum_value_set(&owned(one), &[(other, other)])
+            .is_some()
+    }
+
+    /// RULE: a listing orders a value set this MODEL declares, and EXACTLY one of them — it
+    /// can neither add a value the model does not admit nor drop one it does, and since a
+    /// listing is resolved by its membership alone (a clause carries no shape id), a
+    /// membership two enums declared alike could not be told apart. A listing recorded for
+    /// such a membership fails here rather than silently re-ordering the other enum's clause.
+    #[test]
+    fn every_listing_orders_exactly_one_value_set_this_model_declares() {
+        for (declared, stated) in STATED_VALUE_SETS {
+            let sharing: Vec<&&[&str]> = DECLARED_ENUM_SETS
+                .iter()
+                .filter(|model_set| the_same_set(declared, model_set))
+                .collect();
+            assert_eq!(
+                sharing.len(),
+                1,
+                "case {declared:?}: a listing must order the values of exactly one enum this \
+                 model declares, got {sharing:?}"
+            );
+            assert!(
+                the_same_set(declared, stated),
+                "case {declared:?}: the stated order must hold exactly the declared values, got \
+                 {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a listing is resolved by the SET it orders, whatever order that set arrives in,
+    /// and an enum this service publishes no listing for keeps the order it arrived in — the
+    /// model's.
+    #[test]
+    fn a_listing_is_applied_only_to_the_enum_whose_set_it_orders() {
+        for (declared, stated) in STATED_VALUE_SETS {
+            // As the member schema presents it, and sorted: one enum, one ordered set.
+            let mut sorted: Vec<&str> = declared.to_vec();
+            sorted.sort_unstable();
+            for arriving in [declared.to_vec(), sorted] {
+                let answered = ::service_common::validation_message::stated_enum_value_set(
+                    &owned(&arriving),
+                    STATED_VALUE_SETS,
+                );
+                assert_eq!(
+                    answered,
+                    Some(*stated),
+                    "case {arriving:?}: expected the listing {stated:?}, got {answered:?}"
+                );
+            }
+        }
+        // An enum with no recorded listing keeps the order it arrived in.
+        for unlisted in [
+            crate::ops::types::ROLE_VALUES,
+            crate::ops::types::SCHEMA_VERSION_VISIBILITY_VALUES,
+            crate::ops::types::DISCOVERY_TYPE_VALUES,
+        ] {
+            let answered = ::service_common::validation_message::stated_enum_value_set(
+                &owned(unlisted),
+                STATED_VALUE_SETS,
+            );
+            assert_eq!(
+                answered, None,
+                "case {unlisted:?}: this service publishes no listing for it, got {answered:?}"
+            );
+        }
     }
 }

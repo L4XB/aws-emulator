@@ -106,6 +106,9 @@ pub(super) const MAP_KEYS: &[StatedMapKeys] = &[
 /// `quote_pattern` renders the `@pattern` the clause quotes the way this service renders one
 /// everywhere else; the CHECK uses the model's expression as written
 /// (`StatedMapKeys::admits`), so nothing here changes which keys this service accepts.
+// Never inlined: every wrapped operation of this service reaches this walk, so one compiled
+// copy serves them all rather than one copy per operation in the wrapper's future.
+#[inline(never)]
 pub(super) fn refused_keys(
     input_schema: &'static Schema,
     req: &RtRequest,

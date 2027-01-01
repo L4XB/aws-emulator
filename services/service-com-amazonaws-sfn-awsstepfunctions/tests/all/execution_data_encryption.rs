@@ -170,6 +170,46 @@ pub(crate) fn withdrawn_policy() -> Value {
     })
 }
 
+/// The field that closes the framing the current AWS SDK renders a refused KMS call's
+/// metadata with. What opens it is built per call from [`KMS_ACCESS_DENIED_STATUS`], so the
+/// status this suite expects and the status it reads cannot drift apart.
+const KMS_FRAMING_ATTEMPTS: &str = ") (SDK Attempt Count: ";
+
+/// The sentence KMS itself worded inside a refusal this service RELAYS: everything before
+/// the framing the AWS SDK renders after it, with that framing read for its fixed text and
+/// its two per-call values — the id of the refused call and how many attempts it took, both
+/// minted per call — checked for form only.
+///
+/// `pub(crate)`: `tests/all/main.rs` is this binary's crate root, so a suite that reads a
+/// relayed KMS refusal can split it here rather than writing the parser again. Several
+/// suites written before this helper existed still carry their own copy; this is the one
+/// place a new reader needs. Panics, naming `case`, when the message is not of that shape
+/// at all.
+pub(crate) fn relayed_kms_sentence<'a>(case: &str, message: &'a str) -> &'a str {
+    let head = format!(" (Service: Kms, Status Code: {KMS_ACCESS_DENIED_STATUS}, Request ID: ");
+    let (sentence, trailer) = message.split_once(head.as_str()).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the relayed metadata {head:?}, got {message:?}")
+    });
+    let (request_id, attempts) = trailer
+        .split_once(KMS_FRAMING_ATTEMPTS)
+        .and_then(|(id, rest)| rest.strip_suffix(')').map(|count| (id, count)))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the framing to close \"{KMS_FRAMING_ATTEMPTS}<n>)\", got \
+                 {trailer:?}"
+            )
+        });
+    assert!(
+        !request_id.is_empty() && !request_id.contains(' '),
+        "case {case:?}: expected the id of the refused call, got {request_id:?}"
+    );
+    assert!(
+        attempts.parse::<u32>().is_ok_and(|made| made >= 1),
+        "case {case:?}: expected how many attempts the call took, got {attempts:?}"
+    );
+    sentence
+}
+
 /// Step Functions and KMS over ONE engine, so the key a state machine names is the
 /// key KMS's own handlers hold.
 pub(crate) struct Chain {
@@ -712,27 +752,10 @@ async fn a_principal_without_the_grant_is_refused_and_named() {
                 "User: {reader_arn} is not authorized to perform: kms:Decrypt on resource: \
                  {key} because no identity-based policy allows the kms:Decrypt action"
             );
-            let trailer = message.strip_prefix(&sentence).unwrap_or_else(|| {
-                panic!("case {case:?}: expected the refusal to state {sentence:?}, got {answer:?}")
-            });
-            let (request_id, attempts) = trailer
-                .strip_prefix(" (Service: Kms, Status Code: 400, Request ID: ")
-                .and_then(|rest| rest.split_once(") (SDK Attempt Count: "))
-                .and_then(|(id, rest)| rest.strip_suffix(')').map(|count| (id, count)))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "case {case:?}: expected the relayed metadata \" (Service: Kms, Status \
-                         Code: 400, Request ID: <id>) (SDK Attempt Count: <n>)\", got \
-                         {trailer:?}"
-                    )
-                });
-            assert!(
-                !request_id.is_empty() && !request_id.contains(' '),
-                "case {case:?}: expected the id of the refused call, got {request_id:?}"
-            );
-            assert!(
-                attempts.parse::<u32>().is_ok_and(|made| made >= 1),
-                "case {case:?}: expected how many attempts were made, got {attempts:?}"
+            assert_eq!(
+                relayed_kms_sentence(case, message),
+                sentence,
+                "case {case:?}: expected the refusal to state {sentence:?}, got {answer:?}"
             );
         } else {
             assert_eq!(

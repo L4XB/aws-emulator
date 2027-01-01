@@ -36,6 +36,8 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::query_wire::form_encode;
+
 /// The Region every request here is signed for, and the one every ARN below names.
 const REGION: &str = "us-west-2";
 
@@ -329,20 +331,6 @@ impl Emulator {
             })
             .collect()
     }
-}
-
-/// Percent-encode one `application/x-www-form-urlencoded` component, leaving only RFC 3986's
-/// unreserved characters literal — so a policy document travels as written.
-fn form_encode(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    encoded
 }
 
 /// The wire error code of an `awsJson` error body (`__type`, which may carry a namespace).

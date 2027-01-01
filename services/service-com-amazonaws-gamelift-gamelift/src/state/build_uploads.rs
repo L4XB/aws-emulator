@@ -99,15 +99,20 @@ impl BuildRecord {
 /// parameter values in the request are invalid").
 ///
 /// Fixed text `"Cannot replace binary for "`, `" since it is already in "` and
-/// `" status. Please create a new Build."`, with the two parts the refusal is ABOUT as its
+/// `" status.  Please create a new Build."`, with the two parts the refusal is ABOUT as its
 /// variable ones: the build the request named, and the status that build holds in this
 /// service's state, which is why no upload is owed for it. The sentence states what the
 /// credentials would have been FOR — replacing the build's binary — and closes with the repair,
 /// because a build that has had its files keeps them: "after you upload build files to the
 /// Amazon GameLift Servers Amazon S3 location, you can't update them" (`CreateBuild`).
+///
+/// The two sentences are separated by TWO spaces, which is the separator this refusal is
+/// worded with: the whole sentence, spacing included, is fixed text, and only the build and
+/// its status vary, so a caller matching the refusal to tell this cause of the modelled error
+/// from the operation's others matches it exactly.
 pub fn upload_credentials_refused_message(build_id: &str, status: &str) -> String {
     format!(
-        "Cannot replace binary for {build_id} since it is already in {status} status. Please \
+        "Cannot replace binary for {build_id} since it is already in {status} status.  Please \
          create a new Build."
     )
 }
@@ -118,7 +123,9 @@ mod tests {
     use crate::state::BUILD_STATUS_READY;
 
     /// RULE: the refusal states what the credentials would have been for and names the build
-    /// the request asked about and the status that build holds, in the service's own sentence.
+    /// the request asked about and the status that build holds, in the service's own sentence,
+    /// whose fixed text — the two-space separator between its two sentences included — is the
+    /// same whatever the build and status are.
     ///
     /// The rows differ along what the sentence generalises over: the identifier of the build
     /// and the status it holds.
@@ -131,14 +138,22 @@ mod tests {
                 "build-1111aaaa-2222-bbbb-3333-cccc4444dddd",
                 BUILD_STATUS_READY,
                 "Cannot replace binary for build-1111aaaa-2222-bbbb-3333-cccc4444dddd since it is \
-                 already in READY status. Please create a new Build.",
+                 already in READY status.  Please create a new Build.",
             ),
             (
                 "a build in another status",
                 "build-5555eeee-6666-ffff-7777-8888aaaa9999",
                 "FAILED",
                 "Cannot replace binary for build-5555eeee-6666-ffff-7777-8888aaaa9999 since it is \
-                 already in FAILED status. Please create a new Build.",
+                 already in FAILED status.  Please create a new Build.",
+            ),
+            (
+                "a build named by a long identifier in a third status",
+                "build-0000ffff-9999-8888-7777-6666eeee5555-0123456789abcdef",
+                "FAILED",
+                "Cannot replace binary for build-0000ffff-9999-8888-7777-6666eeee5555-\
+                 0123456789abcdef since it is already in FAILED status.  Please create a new \
+                 Build.",
             ),
         ];
         for (case, build_id, status, expected) in rows {
@@ -146,6 +161,42 @@ mod tests {
             assert_eq!(
                 said, expected,
                 "case {case:?}: expected {expected:?}, got {said:?}"
+            );
+        }
+    }
+
+    /// RULE, stated as the invariant the wording carries rather than as whole sentences: the
+    /// refusal is the fixed text with the build and the status filled in, so removing those
+    /// two variable parts from it leaves exactly the same template for every build and status
+    /// — including the TWO spaces that separate its two sentences.
+    #[test]
+    fn the_refusal_is_one_template_whatever_the_build_and_status() {
+        // (case, the build, its status)
+        let rows = [
+            (
+                "the status an uploaded build holds",
+                "build-1111aaaa-2222-bbbb-3333-cccc4444dddd",
+                BUILD_STATUS_READY,
+            ),
+            (
+                "a build whose files never arrived",
+                "build-5555eeee-6666-ffff-7777-8888aaaa9999",
+                "FAILED",
+            ),
+            ("a short identifier", "build-a", BUILD_STATUS_READY),
+        ];
+        for (case, build_id, status) in rows {
+            let said = upload_credentials_refused_message(build_id, status);
+            let template = said.replace(build_id, "{}").replace(status, "{}");
+            let expected = "Cannot replace binary for {} since it is already in {} status.  \
+                            Please create a new Build.";
+            assert_eq!(
+                template, expected,
+                "case {case:?}: expected {expected:?}, got {template:?} (message {said:?})"
+            );
+            assert!(
+                said.contains("status.  Please"),
+                "case {case:?}: expected two spaces between the sentences, got {said:?}"
             );
         }
     }

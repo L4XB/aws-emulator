@@ -304,7 +304,7 @@ async fn upload_credentials_are_refused_once_the_build_is_past_initialized() {
             400,
             "InvalidRequestException",
             format!(
-                "Cannot replace binary for {} since it is already in {STATUS_READY} status. \
+                "Cannot replace binary for {} since it is already in {STATUS_READY} status.  \
                  Please create a new Build.",
                 subject.build_id
             )

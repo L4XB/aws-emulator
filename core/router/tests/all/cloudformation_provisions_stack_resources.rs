@@ -38,6 +38,7 @@ use service_com_amazonaws_firehose_firehose_20150804::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cloudformation_stack_clock::settle_the_stacks;
+use crate::query_wire::form_encode;
 
 /// The region every request here is signed for, and so the region the stack's resources
 /// and their ARNs belong to.
@@ -108,12 +109,6 @@ fn authorization(service: &str) -> String {
         "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/aws4_request, \
          SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
     )
-}
-
-/// Percent-encode one `application/x-www-form-urlencoded` value the way an AWS SDK does,
-/// so a template body full of `{`, `"` and `&` survives the body.
-fn form_encode(value: &str) -> String {
-    crate::query_wire::form_encode(value)
 }
 
 /// Call one CloudFormation operation over its awsQuery wire.

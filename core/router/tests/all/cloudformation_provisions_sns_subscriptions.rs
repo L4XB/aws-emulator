@@ -32,6 +32,8 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::query_wire::form_encode;
+
 /// The region every request here is signed for, and so the region the stack's topic, queues
 /// and their ARNs belong to. Deliberately NOT the emulator's default region: a stack's
 /// resources carry the Region the stack was created in.
@@ -75,21 +77,6 @@ fn authorization(service: &str) -> String {
         "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{service}/aws4_request, \
          SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000"
     )
-}
-
-/// Percent-encode one `application/x-www-form-urlencoded` value the way an AWS SDK does, so
-/// a template body full of `{`, `"` and `&` survives the body.
-fn form_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*byte as char);
-            }
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
 }
 
 /// One awsQuery call of `signing_name`.

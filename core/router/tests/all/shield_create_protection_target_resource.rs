@@ -35,6 +35,8 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::query_wire::form_encode;
+
 /// The Region most calls here are signed for, and the Region the regional ARNs name.
 const REGION: &str = "us-east-1";
 
@@ -314,21 +316,6 @@ async fn rest_get(
         status,
         String::from_utf8_lossy(response.body()).to_string(),
     )
-}
-
-/// Percent-encode one form component, leaving only RFC 3986's unreserved characters
-/// literal — an ARN carries `:` and `/`, which a form parser would otherwise read.
-fn form_encode(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                encoded.push(char::from(byte));
-            }
-            other => encoded.push_str(&format!("%{other:02X}")),
-        }
-    }
-    encoded
 }
 
 /// The text of the first `<name>` element of an XML body.

@@ -54,7 +54,11 @@
 //! a case names is one its holder really holds: the material is built by `rcgen` —
 //! something other than the code under test — and brought in through that service's own
 //! `ImportCertificate`/`RequestCertificate`, and the ARN asserted on is the one it
-//! answered rather than a value written into the test.
+//! answered rather than a value written into the test. Every validity window a case mints is
+//! placed AGAINST THE CLOCK — so many seconds before and after the serving instant — because
+//! that holder admits material only while the serving instant lies inside the window it
+//! states, and a window written as a calendar year is one the passage of time eventually puts
+//! in the past.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -155,14 +159,49 @@ const LEAF_COMMON_NAME: &str = "signing.example.com";
 /// which is the name their issuer field then names.
 const AUTHORITY_COMMON_NAME: &str = "signing-authority.example.com";
 
+/// Whole seconds in one hour.
+const HOUR: i64 = 3_600;
+
+/// Whole seconds in one day.
+const DAY: i64 = 24 * HOUR;
+
+/// Whole seconds in one 365-day year, the unit a certificate's remaining validity is stated
+/// in here.
+const YEAR: i64 = 365 * DAY;
+
+/// How much validity a certificate whose own expiry is not what a case is about still has to
+/// run: far enough out that the holder admits it whenever this suite runs.
+const LONG_VALIDITY: i64 = 30 * YEAR;
+
+/// How long before the serving instant a certificate's validity window opened: a bound that
+/// is already open whenever this suite runs.
+const OPENED_AGO: i64 = YEAR;
+
+/// Whole seconds from the UNIX epoch to the instant `seconds` seconds from the serving
+/// instant — how every validity bound in this suite is placed.
+///
+/// A bound is stated AGAINST THE CLOCK rather than as a calendar year, because the holder
+/// admits material only while the serving instant lies inside the window that material
+/// states: a year written into the test is a year the passage of time eventually puts in the
+/// past, which would turn a certificate a case needs valid into one nothing may import.
+fn from_now(seconds: i64) -> Duration {
+    let now = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the UNIX epoch")
+        .as_secs();
+    let placed = i64::try_from(now).expect("the clock fits a signed count") + seconds;
+    Duration::from_secs(u64::try_from(placed).expect("an instant after the epoch"))
+}
+
 /// The parameters of a certificate for `common_name` asserting `purposes` as its Extended
-/// Key Usage extension and valid until the first of January of `valid_until`.
+/// Key Usage extension, whose validity opened [`OPENED_AGO`] seconds ago and runs for
+/// `valid_for` more seconds.
 ///
 /// An empty `purposes` leaves the extension OFF the certificate, which is the "asserts no
 /// key purpose" case.
 fn certificate_params(
     purposes: &[rcgen::ExtendedKeyUsagePurpose],
-    valid_until: i32,
+    valid_for: i64,
     common_name: &str,
 ) -> rcgen::CertificateParams {
     let mut params = rcgen::CertificateParams::new(vec![common_name.to_string()])
@@ -170,8 +209,11 @@ fn certificate_params(
     let mut subject = rcgen::DistinguishedName::new();
     subject.push(rcgen::DnType::CommonName, common_name);
     params.distinguished_name = subject;
-    params.not_before = rcgen::date_time_ymd(2020, 1, 1);
-    params.not_after = rcgen::date_time_ymd(valid_until, 1, 1);
+    // Each bound is the epoch plus the whole seconds to the instant it names, so no calendar
+    // arithmetic is written here and the window keeps its relation to the clock.
+    let epoch = rcgen::date_time_ymd(1970, 1, 1);
+    params.not_before = epoch + from_now(-OPENED_AGO);
+    params.not_after = epoch + from_now(valid_for);
     params.extended_key_usages = purposes.to_vec();
     params
 }
@@ -190,17 +232,17 @@ struct Authority {
 impl Authority {
     fn new() -> Self {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key pair");
-        let mut params = certificate_params(&[], 2100, AUTHORITY_COMMON_NAME);
+        let mut params = certificate_params(&[], LONG_VALIDITY, AUTHORITY_COMMON_NAME);
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let certificate = params.self_signed(&key).expect("a certificate authority");
         Self { certificate, key }
     }
 
-    /// A leaf asserting `purposes` and valid until the first of January of `valid_until`,
+    /// A leaf asserting `purposes` whose validity still has `valid_for` seconds to run,
     /// signed by this authority.
-    fn sign(&self, purposes: &[rcgen::ExtendedKeyUsagePurpose], valid_until: i32) -> Minted {
+    fn sign(&self, purposes: &[rcgen::ExtendedKeyUsagePurpose], valid_for: i64) -> Minted {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key pair");
-        let certificate = certificate_params(purposes, valid_until, LEAF_COMMON_NAME)
+        let certificate = certificate_params(purposes, valid_for, LEAF_COMMON_NAME)
             .signed_by(&key, &self.certificate, &self.key)
             .expect("a signed certificate")
             .pem();
@@ -213,9 +255,9 @@ impl Authority {
 
 /// A real SELF-SIGNED certificate asserting `purposes`: its issuer field names its own
 /// subject, so no authority vouches for it.
-fn mint_self_signed(purposes: &[rcgen::ExtendedKeyUsagePurpose], valid_until: i32) -> Minted {
+fn mint_self_signed(purposes: &[rcgen::ExtendedKeyUsagePurpose], valid_for: i64) -> Minted {
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key pair");
-    let certificate = certificate_params(purposes, valid_until, LEAF_COMMON_NAME)
+    let certificate = certificate_params(purposes, valid_for, LEAF_COMMON_NAME)
         .self_signed(&key)
         .expect("a self-signed certificate")
         .pem();
@@ -422,15 +464,16 @@ impl Ses {
         }
     }
 
-    /// Bring a certificate signed by a certificate authority, built from `purposes` and
-    /// valid until `valid_until`, into the holder, and answer the ARN it stored it under.
+    /// Bring a certificate signed by a certificate authority, built from `purposes` and with
+    /// `valid_for` seconds of validity still to run, into the holder, and answer the ARN it
+    /// stored it under.
     async fn imported_certificate(
         &self,
         case: &str,
         purposes: &[rcgen::ExtendedKeyUsagePurpose],
-        valid_until: i32,
+        valid_for: i64,
     ) -> String {
-        self.import(case, Authority::new().sign(purposes, valid_until))
+        self.import(case, Authority::new().sign(purposes, valid_for))
             .await
     }
 
@@ -441,9 +484,9 @@ impl Ses {
         &self,
         case: &str,
         purposes: &[rcgen::ExtendedKeyUsagePurpose],
-        valid_until: i32,
+        valid_for: i64,
     ) -> String {
-        self.import(case, mint_self_signed(purposes, valid_until))
+        self.import(case, mint_self_signed(purposes, valid_for))
             .await
     }
 
@@ -473,7 +516,7 @@ impl Ses {
         self.imported_certificate(
             case,
             &[rcgen::ExtendedKeyUsagePurpose::EmailProtection],
-            2100,
+            LONG_VALIDITY,
         )
         .await
     }
@@ -2073,16 +2116,19 @@ async fn the_preparation_of_an_association_ends_where_the_certificate_allows() {
             Holding::Nothing => certificate_arn("deadbeef-0000-4000-8000-000000000000"),
             Holding::CouldNotBeIssued => ses.unissued_certificate(case).await,
             Holding::NotIssuedYet => ses.pending_certificate(case).await,
-            Holding::Imported(purposes) => ses.imported_certificate(case, purposes, 2100).await,
+            Holding::Imported(purposes) => {
+                ses.imported_certificate(case, purposes, LONG_VALIDITY).await
+            }
             Holding::SelfSigned(purposes) => {
-                ses.self_signed_certificate(case, purposes, 2100).await
+                ses.self_signed_certificate(case, purposes, LONG_VALIDITY)
+                    .await
             }
             Holding::ImportedThenExpired => {
                 let arn = ses
                     .imported_certificate(
                         case,
                         &[rcgen::ExtendedKeyUsagePurpose::EmailProtection],
-                        2100,
+                        LONG_VALIDITY,
                     )
                     .await;
                 ses.expire_acm_certificate(&arn);
@@ -2568,9 +2614,10 @@ async fn the_preparation_of_an_association_ignores_who_issued_the_certificate() 
             created.status, created.body
         );
         let arn = if *issued_by_an_authority {
-            ses.imported_certificate(case, purposes, 2100).await
+            ses.imported_certificate(case, purposes, LONG_VALIDITY).await
         } else {
-            ses.self_signed_certificate(case, purposes, 2100).await
+            ses.self_signed_certificate(case, purposes, LONG_VALIDITY)
+                .await
         };
 
         let associated = ses
@@ -2620,40 +2667,26 @@ async fn the_preparation_of_an_association_ignores_who_issued_the_certificate() 
     }
 }
 
-/// The year AFTER the one this suite runs in, read off the clock rather than written out as
-/// a literal: "next year" is a year from NOW, and a year written into the table stops being
-/// one once the clock passes it — a certificate valid until a year already gone is an expired
-/// certificate the holder refuses to import.
-fn next_year() -> i32 {
-    let now = ::aws_smithy_types::DateTime::from(SystemTime::now());
-    let rendered = now
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .expect("the clock renders as a date-time");
-    let year: i32 = rendered
-        .get(..4)
-        .and_then(|year| year.parse().ok())
-        .unwrap_or_else(|| panic!("a rendered date-time starts with its year, got {rendered:?}"));
-    year + 1
-}
-
 /// RULE: `CertificateExpiryTime` is "the timestamp after which the certificate is no longer
 /// valid", a fact of the ACM certificate the association names rather than of the
 /// association — so a report of the association states the validity the service that HOLDS
 /// that certificate reports for it, whatever that validity is, and an association whose
 /// preparation FAILED states none, there being no prepared certificate behind it.
 ///
-/// The rows span certificates whose validity ends at different instants, so the value
-/// reported tracks the certificate rather than being any one constant. The "next year" row
-/// reads that year off the CLOCK ([`next_year`]) rather than naming one: a certificate can
-/// only be imported during its validity period, so a literal year becomes the past and the
-/// row would then be asserting the refusal instead of the rule.
+/// The rows span certificates whose validity ends at different instants — from one ending
+/// decades out to one ending within the hour — so the value reported tracks the certificate
+/// rather than being any one constant. Each instant is placed against the CLOCK the holder
+/// admits material against rather than named as a calendar year: a certificate can only be
+/// imported during its validity period, so a year written into a row becomes the past and
+/// the row would then be asserting the refusal instead of the rule.
 #[tokio::test]
 async fn an_association_reports_the_validity_of_the_certificate_it_names() {
-    // (the case, the year the certificate's validity ends in)
-    for (case, valid_until) in [
-        ("validity ending in 2100", 2100),
-        ("validity ending in 2031", 2031),
-        ("validity ending next year", next_year()),
+    // (the case, how much validity the certificate still has to run, in whole seconds)
+    for (case, valid_for) in [
+        ("validity ending thirty years from now", LONG_VALIDITY),
+        ("validity ending four years from now", 4 * YEAR),
+        ("validity ending tomorrow", DAY),
+        ("validity ending within the hour", HOUR),
     ] {
         let ses = Ses::new();
         let identity = "signer@expiry.example.com";
@@ -2667,7 +2700,7 @@ async fn an_association_reports_the_validity_of_the_certificate_it_names() {
             .imported_certificate(
                 case,
                 &[rcgen::ExtendedKeyUsagePurpose::EmailProtection],
-                valid_until,
+                valid_for,
             )
             .await;
         // What the HOLDER reports for that certificate, which is the value the association
@@ -2679,6 +2712,18 @@ async fn an_association_reports_the_validity_of_the_certificate_it_names() {
         assert!(
             !held_expiry.is_null(),
             "case {case:?}: the holder must report a validity for {arn:?}, got {described:?}"
+        );
+        // And that validity still lies AHEAD of the serving instant: every row here names a
+        // certificate the holder may hold, which is what placing the bound against the clock
+        // keeps true however long after this row was written the suite runs.
+        let serving_instant = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is after the UNIX epoch")
+            .as_secs_f64();
+        assert!(
+            held_expiry.as_f64().is_some_and(|at| at > serving_instant),
+            "case {case:?}: expected a validity after the serving instant {serving_instant}, \
+             got {held_expiry:?}"
         );
 
         let associated = ses
@@ -2699,10 +2744,15 @@ async fn an_association_reports_the_validity_of_the_certificate_it_names() {
             "case {case:?}: expected the certificate's own validity, got {certificate:?}"
         );
 
-        // A second certificate, valid to another instant, reports that other instant: the
-        // value follows the certificate the association names.
+        // A second certificate, valid to another instant — a month further out than this
+        // row's — reports that other instant: the value follows the certificate the
+        // association names.
         let other = ses
-            .imported_certificate(case, &[rcgen::ExtendedKeyUsagePurpose::EmailProtection], 2040)
+            .imported_certificate(
+                case,
+                &[rcgen::ExtendedKeyUsagePurpose::EmailProtection],
+                valid_for + 30 * DAY,
+            )
             .await;
         let other_described = ses
             .acm(case, "DescribeCertificate", json!({ "CertificateArn": other }))
@@ -2920,10 +2970,11 @@ async fn an_association_states_a_validity_only_where_a_certificate_was_prepared(
         let arn = match held {
             HeldForValidity::Nothing => certificate_arn("deadbeef-3333-4333-8333-333333333333"),
             HeldForValidity::Imported(purposes) => {
-                ses.imported_certificate(case, purposes, 2100).await
+                ses.imported_certificate(case, purposes, LONG_VALIDITY).await
             }
             HeldForValidity::SelfSigned(purposes) => {
-                ses.self_signed_certificate(case, purposes, 2100).await
+                ses.self_signed_certificate(case, purposes, LONG_VALIDITY)
+                    .await
             }
         };
         // What the HOLDER states for that certificate, read from its own

@@ -1252,11 +1252,13 @@ pub(super) fn invalid_intrinsic_arguments(name: &str) -> String {
 
 /// [`invalid_intrinsic_arguments`], and then the ARGUMENT RULE the call broke.
 ///
-/// Two of the language's argument rules are reported with the reason stated after the
+/// A few of the language's argument rules are reported with the reason stated after the
 /// sentence naming the function, because the sentence alone does not say WHICH rule a
 /// reader has to correct: `States.JsonToString`'s single argument
-/// ([`ONE_ARGUMENT_ONLY`]) and `States.Format`'s one argument per placeholder
-/// ([`FORMAT_PLACEHOLDER_COUNT`]). The clause is fixed text for its reason class.
+/// ([`ONE_ARGUMENT_ONLY`]) and `States.Format`'s template — one argument per placeholder
+/// ([`FORMAT_PLACEHOLDER_COUNT`]), and a template at all
+/// ([`ARGUMENTS_CANNOT_BE_EMPTY`]). The clause is fixed text for its reason class, and a
+/// wrong argument count of any other function is reported without one.
 pub(super) fn invalid_intrinsic_arguments_because(name: &str, rule: &str) -> String {
     format!("{}: {rule}", invalid_intrinsic_arguments(name))
 }

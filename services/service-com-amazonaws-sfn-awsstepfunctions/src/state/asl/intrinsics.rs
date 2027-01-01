@@ -367,9 +367,10 @@ fn argument_counts(name: &str) -> Option<&'static [usize]> {
 /// functions whose argument-COUNT rule it states a reason for.
 ///
 /// The sentence naming the function is the whole of what a wrong count is reported
-/// with for almost every intrinsic ([`invalid_intrinsic_arguments`]); the functions
-/// listed here are the ones the service follows it with the rule that was broken, so
-/// the clause is stated for exactly those and never derived from the count.
+/// with for almost every intrinsic ([`invalid_intrinsic_arguments`]), WHATEVER the count
+/// was, an empty argument list included; the functions listed here are the ones the
+/// service follows it with the rule that was broken, so the clause is stated for exactly
+/// those and never derived from the count.
 fn stated_count_rule(name: &str) -> Option<&'static str> {
     match name {
         "States.JsonToString" => Some(ONE_ARGUMENT_ONLY),
@@ -651,7 +652,10 @@ pub(super) fn apply_intrinsic(
     // ([`argument_counts`]), so a call of one made with another number of arguments is
     // refused here — before the function is applied — rather than evaluated on the
     // arguments that are there. A function that takes any number is not listed there
-    // and is applied to whatever the call passed it.
+    // and is applied to whatever the call passed it. A call written with an EMPTY
+    // argument list is one such count and is reported the same way: the sentence naming
+    // the function, and a reason only where the service states one for that function's
+    // own rule ([`stated_count_rule`]).
     if let Some(counts) = argument_counts(name) {
         if !counts.contains(&arguments.len()) {
             return Err(match stated_count_rule(name) {

@@ -153,7 +153,8 @@ fn arity_input() -> String {
 /// only a template could decide, reported as the empty argument list it is).
 #[tokio::test]
 async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execution() {
-    /// The clause the service states for `States.JsonToString`'s single argument.
+    /// The clause the service states for `States.JsonToString`'s single argument,
+    /// whatever other number of arguments the call passed it.
     const ONE_ARGUMENT: &str = "only a single argument is allowed.";
     /// The clause it states for `States.Format`'s one argument per placeholder.
     const PER_PLACEHOLDER: &str = "number of arguments do not match the occurrences of {}.";
@@ -215,6 +216,23 @@ async fn an_intrinsic_called_with_the_wrong_number_of_arguments_fails_the_execut
             "JsonMerge with no argument at all",
             "States.JsonMerge()",
             "Invalid arguments in States.JsonMerge".to_string(),
+        ),
+        // The remaining fixed-arity functions, so the rows hold every function whose
+        // signature fixes a count rather than only the ones a report named.
+        (
+            "ArrayContains with no argument at all",
+            "States.ArrayContains()",
+            "Invalid arguments in States.ArrayContains".to_string(),
+        ),
+        (
+            "ArrayPartition with no argument at all",
+            "States.ArrayPartition()",
+            "Invalid arguments in States.ArrayPartition".to_string(),
+        ),
+        (
+            "ArrayRange with no argument at all",
+            "States.ArrayRange()",
+            "Invalid arguments in States.ArrayRange".to_string(),
         ),
         // The one function the service DOES state a reason for whatever the count is: its
         // single argument, reported for none as for two.

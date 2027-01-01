@@ -75,9 +75,14 @@ const HUB: &str = "notification hub";
 /// `notification configuration`, how the same family names a NotificationConfiguration.
 const CONFIGURATION: &str = "notification configuration";
 /// `event rule`, how the refusal of a lookup of an EventRule names the resource
-/// — the kind of resource, not the shape that models it, and the same label
-/// whether a read or a mutation did the lookup.
+/// on the paths that READ one or take one away — the kind of resource rather than
+/// the shape that models it.
 const EVENT_RULE: &str = "event rule";
+/// `EventRule`, how the refusal of an UPDATE of one names it: the recorded
+/// sentence of that one path carries the model's shape name where the read of the
+/// same absent rule carries the prose noun, which is why the label is a property
+/// of the path rather than of the resource alone.
+const EVENT_RULE_SHAPE: &str = "EventRule";
 
 /// The wire code and the whole message the shared resource-tagging plane refuses an ARN
 /// it resolves no resource for with. Source: the recorded answer of a tag read naming a
@@ -274,8 +279,9 @@ fn lookups() -> Vec<Lookup> {
         plane: Plane::Service,
     });
 
-    // The mutations of the same resource, which name it exactly as the read of it
-    // does: the label is the resource kind and not the path that looked it up.
+    // The mutations of the same resource: the DELETE names it exactly as the read
+    // of it does, and the UPDATE names it by the model's shape name — each path
+    // as the recording of that path words it.
     rows.push(Lookup {
         case: "DeleteEventRule on an unminted rule arn",
         method: "DELETE",
@@ -291,7 +297,7 @@ fn lookups() -> Vec<Lookup> {
         method: "PUT",
         uri: format!("/event-rules/{}", encode_path_label(UNMINTED_EVENT_RULE_ARN)),
         body: Some(json!({ "regions": ["us-east-1"] })),
-        resource: EVENT_RULE,
+        resource: EVENT_RULE_SHAPE,
         identifier: "arn",
         value: UNMINTED_EVENT_RULE_ARN,
         plane: Plane::Service,

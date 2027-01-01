@@ -177,23 +177,23 @@ fn refused_documents() -> Vec<(String, String, String)> {
     }
 
     // The companion class: a value of one field makes other fields mandatory, and the
-    // clause names EVERY member that value asks for — not the first one missing — with a verb
-    // agreeing with how many it names, the value the REQUEST submitted (that one value alone),
-    // and the object or field that value was submitted on.
+    // clause names EVERY member that value asks for — not the first one missing — and every
+    // value of that field which asks for the same members, with a verb agreeing with how many
+    // things it names, then the object or field those values were submitted on.
     for (label, document, clause) in [
         (
             "SSE-KMS with no AwsKmsKey",
             at_rest(json!({
                 "S3EncryptionConfiguration": { "EncryptionMode": "SSE-KMS" }
             })),
-            "AwsKmsKey is required for 'SSE-KMS' EncryptionMode.",
+            "AwsKmsKey are required for 'SSE-KMS' or 'CSE-KMS' EncryptionMode.",
         ),
         (
             "CSE-KMS with no AwsKmsKey",
             at_rest(json!({
                 "S3EncryptionConfiguration": { "EncryptionMode": "CSE-KMS" }
             })),
-            "AwsKmsKey is required for 'CSE-KMS' EncryptionMode.",
+            "AwsKmsKey are required for 'SSE-KMS' or 'CSE-KMS' EncryptionMode.",
         ),
         (
             "CSE-Custom with no EncryptionKeyProviderClass",

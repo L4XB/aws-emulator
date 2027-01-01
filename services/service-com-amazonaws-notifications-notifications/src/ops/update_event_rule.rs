@@ -233,7 +233,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| {
                 UpdateEventRuleErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
                     message: crate::state::not_found_message(
-                        crate::state::EVENT_RULE_RESOURCE_LABEL,
+                        // The UPDATE path names the rule by the model's shape
+                        // name, where a read of the same absent rule names the
+                        // prose noun — see `crate::state::EVENT_RULE_SHAPE_LABEL`.
+                        crate::state::EVENT_RULE_SHAPE_LABEL,
                         crate::state::ARN_IDENTIFIER_LABEL,
                         &input.arn,
                     ),

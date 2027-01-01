@@ -29,8 +29,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_notifications_notifications::ops::types::EVENT_RULE_STATUS_VALUES;
 use service_com_amazonaws_notifications_notifications::state::{
     EVENT_RULE_REASON_ACTIVE, EVENT_RULE_REASON_UPDATING, EVENT_RULE_RESOURCE_LABEL,
-    EVENT_RULE_STATUS_ACTIVE, EVENT_RULE_STATUS_UPDATING, EVENT_RULE_TRANSITION_SPAN,
-    MAX_REGIONS_PER_EVENT_RULE, REGION_CATALOG,
+    EVENT_RULE_SHAPE_LABEL, EVENT_RULE_STATUS_ACTIVE, EVENT_RULE_STATUS_UPDATING,
+    EVENT_RULE_TRANSITION_SPAN, MAX_REGIONS_PER_EVENT_RULE, REGION_CATALOG,
 };
 
 // The HTTP harness this suite drives the service through, shared with every
@@ -503,9 +503,10 @@ async fn an_update_writes_the_members_it_carries_and_the_clock_settles_the_rule(
 
 /// RULE: the arn is the only key an EventRule is reached by, so an update naming
 /// an arn the store holds no rule under is refused with the modelled
-/// `ResourceNotFoundException` (HTTP 404), whose message names the resource, the
-/// member that identified it and the value the request carried — whatever the
-/// reason the rule is absent — and persists nothing.
+/// `ResourceNotFoundException` (HTTP 404), whose message names the resource by the
+/// model's shape name on this path, the member that identified it and the value
+/// the request carried — whatever the reason the rule is absent — and persists
+/// nothing.
 #[tokio::test]
 async fn updating_a_rule_that_does_not_exist_is_not_found() {
     let emulator = Emulator::new();
@@ -544,7 +545,7 @@ async fn updating_a_rule_that_does_not_exist_is_not_found() {
             "case {label:?}: that refusal is a ResourceNotFoundException, got {refused:?}"
         );
         let stated = refused["message"].as_str().unwrap_or_default();
-        let expected = format!("{EVENT_RULE_RESOURCE_LABEL} with arn {arn} not found");
+        let expected = format!("{EVENT_RULE_SHAPE_LABEL} with arn {arn} not found");
         assert_eq!(
             stated, expected,
             "case {label:?}: expected message {expected:?}, got {stated:?}"
@@ -705,4 +706,73 @@ async fn an_update_naming_a_region_outside_the_partition_is_refused() {
         Some("Regions '[us-east-9]' are not supported in the aws partition"),
         "that refusal names the Regions rather than the missing rule, got {refused:?}"
     );
+}
+
+/// RULE: the not-found sentence this service carries names the resource as the
+/// path that looked it up words it — a READ of an absent EventRule names the
+/// prose noun for the resource kind, the UPDATE of that same absent rule names
+/// the model's shape name — while the rest of the sentence is shared: the
+/// template, the member that identified the rule and the value the request
+/// carried there.
+#[tokio::test]
+async fn a_read_and_an_update_of_one_absent_rule_each_word_the_resource_their_own_way() {
+    let emulator = Emulator::new();
+
+    // Rows differ in WHY the rule is absent, which no part of either sentence
+    // depends on: an arn this emulator never minted, and the arn of a rule whose
+    // configuration was deleted under it.
+    let (configuration, orphaned) = create_base_rule(&emulator).await;
+    let (status, deleted) = emulator
+        .send(
+            "DELETE",
+            &format!(
+                "/notification-configurations/{}",
+                encode_path_label(&configuration)
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "the configuration must be deleted, got {deleted:?}"
+    );
+
+    for (label, arn) in [
+        (
+            "an arn this emulator never minted",
+            UNMINTED_EVENT_RULE_ARN.to_string(),
+        ),
+        ("the arn of a rule whose configuration was deleted", orphaned),
+    ] {
+        let (read_status, read) = get_event_rule(&emulator, &arn).await;
+        assert_eq!(
+            read_status, 404,
+            "case {label:?}: a read of an absent rule answers the modelled 404, got {read:?}"
+        );
+        let read_stated = read["message"].as_str().unwrap_or_default();
+        let read_expected = format!("{EVENT_RULE_RESOURCE_LABEL} with arn {arn} not found");
+        assert_eq!(
+            read_stated, read_expected,
+            "case {label:?}: expected the read to state {read_expected:?}, got {read_stated:?}"
+        );
+
+        let regions = vec![UNUSED_REGION.to_string()];
+        let (update_status, refused) = update_event_rule(&emulator, &arn, Some(&regions), None).await;
+        assert_eq!(
+            update_status, 404,
+            "case {label:?}: an update of an absent rule answers the modelled 404, got {refused:?}"
+        );
+        let update_stated = refused["message"].as_str().unwrap_or_default();
+        let update_expected = format!("{EVENT_RULE_SHAPE_LABEL} with arn {arn} not found");
+        assert_eq!(
+            update_stated, update_expected,
+            "case {label:?}: expected the update to state {update_expected:?}, got \
+             {update_stated:?}"
+        );
+        assert_ne!(
+            read_stated, update_stated,
+            "case {label:?}: the two paths word the resource differently, got {read_stated:?} \
+             from both"
+        );
+    }
 }

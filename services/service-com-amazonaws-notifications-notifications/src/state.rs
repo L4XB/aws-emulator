@@ -1907,17 +1907,30 @@ pub const HUB_IDENTIFIER_LABEL: &str = "region";
 pub const CONFIGURATION_RESOURCE_LABEL: &str = "notification configuration";
 
 /// `event rule`, the resource label [`not_found_message`] names an `EventRule`
-/// by, whichever operation looked it up.
+/// by on the paths that READ one or take one away.
 ///
 /// This family states the resource as the service itself words it, in the
 /// lower-case prose noun for the resource kind rather than the model's shape
 /// name: the recorded refusal of a read naming an `EventRule` no account holds
 /// reads `event rule with arn <arn> not found`, and so does the recorded refusal
 /// of a DELETE of the same absent rule. The template and the variable parts are
-/// shared either way — see [`not_found_message`]. (The shape name does reach one
-/// sentence of this service, the duplicate-pair `ConflictException`, which is its
-/// own recorded text and not this template.)
+/// shared either way — see [`not_found_message`]. (The shape name does reach two
+/// sentences of this service: the duplicate-pair `ConflictException`, which is its
+/// own recorded text and not this template, and the UPDATE path's own not-found
+/// sentence — see [`EVENT_RULE_SHAPE_LABEL`].)
 pub const EVENT_RULE_RESOURCE_LABEL: &str = "event rule";
+
+/// `EventRule`, the resource label [`not_found_message`] names an `EventRule` by
+/// on the path that UPDATES one.
+///
+/// The service does NOT word this one sentence the same way on every path: the
+/// recorded refusal of an update naming an `EventRule` no account holds reads
+/// `EventRule with arn <arn> not found`, against the `event rule with arn <arn>
+/// not found` a read of that same absent rule is refused with
+/// ([`EVENT_RULE_RESOURCE_LABEL`]) — the model's shape name rather than the prose
+/// noun. The template and every variable part are the shared ones either way, so
+/// what differs between the two paths is this label alone.
+pub const EVENT_RULE_SHAPE_LABEL: &str = "EventRule";
 
 /// `channel`, the resource label [`not_found_message`] names a `Channel` by —
 /// the resource a channel operation looks up in the configuration it names.
@@ -1949,9 +1962,11 @@ pub const ARN_IDENTIFIER_LABEL: &str = "arn";
 /// naming it in `notificationConfigurationArn` state the same sentence about the
 /// same missing resource.
 ///
-/// The resource label is the kind of resource, not the shape that models it, and
-/// it does not depend on which operation did the lookup: a read and a mutation of
-/// one absent resource state the same sentence about it.
+/// The resource label is the kind of resource rather than the shape that models
+/// it, except where a recording shows one path wording it otherwise: the update
+/// of an absent `EventRule` names the shape ([`EVENT_RULE_SHAPE_LABEL`]) where a
+/// read of the same rule names the prose noun ([`EVENT_RULE_RESOURCE_LABEL`]), so
+/// the label is the caller's to pass and the template is shared.
 ///
 /// Spelled once so the whole family reads the same way rather than one sentence
 /// per handler; the labels are the constants above.

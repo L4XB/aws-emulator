@@ -579,16 +579,30 @@ fn validate_tls_certificate(
 ) -> Result<(), String> {
     let provider = required_string(tls, "CertificateProviderType")?;
     match provider {
-        "PEM" => require_for(tls, &["S3Object"], provider, TLS_CERTIFICATE_CONFIGURATION),
+        "PEM" => require_for(
+            tls,
+            &["S3Object"],
+            &[provider],
+            TLS_CERTIFICATE_CONFIGURATION,
+        ),
         "Custom" => require_for(
             tls,
             &["S3Object", "CertificateProviderClass"],
-            provider,
+            &[provider],
             TLS_CERTIFICATE_CONFIGURATION,
         ),
         other => Err(one_of_message(other, &CERTIFICATE_PROVIDER_TYPES)),
     }
 }
+
+/// The S3 encryption modes a KMS key is the companion of: the server-side and the
+/// client-side mode that both encrypt under a KMS key.
+///
+/// RECORDED behavior for the pair and its order: a document that names either of them
+/// without `AwsKmsKey` is refused by ONE clause naming BOTH of them
+/// ([`required_for_message`]), so a caller reads off every value of the field that asks for
+/// the key rather than only the one the request happened to carry.
+const S3_KMS_ENCRYPTION_MODES: [&str; 2] = ["SSE-KMS", "CSE-KMS"];
 
 /// The companions a custom key provider needs, in the order a refusal names them: the S3
 /// object the provider's jar is, and the class inside it.
@@ -608,11 +622,13 @@ fn validate_s3_encryption(s3: &::serde_json::Map<String, ::serde_json::Value>) -
         return Err(one_of_message(mode, &S3_ENCRYPTION_MODES));
     }
     match mode {
+        // Both KMS modes ask for the same companion, so the clause that states the
+        // requirement names both of them — see [`S3_KMS_ENCRYPTION_MODES`].
         "SSE-KMS" | "CSE-KMS" => {
-            require_for(s3, &["AwsKmsKey"], mode, ENCRYPTION_MODE)?;
+            require_for(s3, &["AwsKmsKey"], &S3_KMS_ENCRYPTION_MODES, ENCRYPTION_MODE)?;
         }
         "CSE-Custom" => {
-            require_for(s3, &CUSTOM_KEY_PROVIDER_MEMBERS, mode, ENCRYPTION_MODE)?;
+            require_for(s3, &CUSTOM_KEY_PROVIDER_MEMBERS, &[mode], ENCRYPTION_MODE)?;
         }
         // SSE-S3 is managed by Amazon S3: it needs no key and no provider.
         _ => {}
@@ -633,14 +649,14 @@ fn validate_local_disk_encryption(
         require_for(
             local,
             &["AwsKmsKey"],
-            provider,
+            &[provider],
             LOCAL_DISK_ENCRYPTION_CONFIGURATION,
         )?;
     } else {
         require_for(
             local,
             &CUSTOM_KEY_PROVIDER_MEMBERS,
-            provider,
+            &[provider],
             LOCAL_DISK_ENCRYPTION_CONFIGURATION,
         )?;
     }
@@ -702,14 +718,14 @@ fn flag(
     }
 }
 
-/// Every member of `members` must be there, and non-empty, because the field `field` names
+/// Every member of `members` must be there, and non-empty, because the field `field` holds
 /// one of `requiring` — the clause saying so is Amazon EMR's own
 /// ([`required_for_message`]), and it names the WHOLE set the value asks for rather than the
-/// first member missing.
+/// first member missing, and every value of the field that asks for that same set.
 fn require_for(
     parent: &::serde_json::Map<String, ::serde_json::Value>,
     members: &[&str],
-    requiring: &str,
+    requiring: &[&str],
     field: &str,
 ) -> Result<(), String> {
     let present = |member: &&str| {
@@ -734,22 +750,30 @@ const EBS_ENCRYPTION_NEEDS_KMS_CLAUSE: &str =
     "EncryptionKeyProviderType is required to be set to AWS KMS when EnableEbsEncryption is \
      enabled.";
 
-/// Why the document has to carry `members`: the value `requiring` the document submitted on
-/// the object or field `named` needs them all.
+/// Why the document has to carry `members`: a value of `requiring` on the object or field
+/// `named` needs them all.
 ///
 /// Recorded behavior for the text, on the KMS key a local-disk KMS provider needs, the
-/// certificate archive a PEM provider needs and the pair a client-side custom encryption mode
-/// needs: the members joined with `and`, a verb agreeing with how many of them the sentence
-/// names, then the value the REQUEST submitted — single-quoted, and that one value alone,
-/// never the other values of the field that would ask for the same companions — then the
-/// object or field that value was submitted on. One template for every companion a value of a
-/// document field makes mandatory, so what a caller reads off the clause is everything to add
-/// and the value that asks for it.
-fn required_for_message(members: &[&str], requiring: &str, named: &str) -> String {
-    let verb = if members.len() == 1 { "is" } else { "are" };
+/// certificate archive a PEM provider needs, the pair a client-side custom encryption mode
+/// needs and the KMS key BOTH KMS encryption modes need: the members joined with `and`, then
+/// a verb, then the values that ask for them single-quoted and joined with `or`, then the
+/// object or field they were submitted on. The values the clause names are every value of
+/// that field which asks for the same companions — not only the one the request carried — and
+/// the verb agrees with how many things the sentence names, so it is plural as soon as the
+/// clause names more than one member or more than one value. One template for every companion
+/// a value of a document field makes mandatory, so what a caller reads off the clause is
+/// everything to add and every value that asks for it.
+fn required_for_message(members: &[&str], requiring: &[&str], named: &str) -> String {
+    let verb = if members.len() == 1 && requiring.len() == 1 {
+        "is"
+    } else {
+        "are"
+    };
+    let values: Vec<String> = requiring.iter().map(|value| format!("'{value}'")).collect();
     format!(
-        "{} {verb} required for '{requiring}' {named}.",
-        members.join(" and ")
+        "{} {verb} required for {} {named}.",
+        members.join(" and "),
+        values.join(" or ")
     )
 }
 

@@ -35,6 +35,9 @@
 //! reaching a minute either side, and the minute itself). Both readers of a series are driven,
 //! because one window fold answers for both, and every instant asserted is computed from the time
 //! stamps the publish carried, so no row's outcome depends on how fast the host runs.
+//!
+//! WHERE INSIDE ITS MINUTE the observation falls is the fourth thing the rule generalises over,
+//! and the suite that tables over it is `metric_range_selection`.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -26,8 +26,9 @@
 //! rule the `metric_storage_resolution` and `sub_minute_window_selection` suites table over.
 //!
 //! The rows differ along what the rule generalises over: where inside its minute the observation
-//! is published (the first second, the middle, and the last second — the phase that decides
-//! whether the minute it is stored in reaches outside the range), the resolution it is published
+//! is published (the first second, the middle, the last second, and the phase whose half-window is
+//! exactly the stored minute — the phase that decides whether the minute it is stored in reaches
+//! outside the range), the resolution it is published
 //! at (1, 60 and omitted, which is documented to read as 60), and the period the read asks for
 //! (every sub-minute period `MetricStat$Period` admits, plus one minute). Both readers of a series
 //! are driven, because one fold answers for both.
@@ -61,9 +62,15 @@ const HALF_WINDOW: f64 = 30.0;
 /// boundary the documented start-time rounding puts a window on.
 const PERIODS: [i64; 6] = [1, 5, 10, 20, 30, 60];
 
-/// The offsets into a minute an observation is published at: its first second, two phases that
-/// straddle the half-window, and its last second.
-const PHASES: [f64; 5] = [0.0, 20.0, 31.0, 50.0, 59.0];
+/// The offsets into a minute an observation is published at: its first second, the phases that
+/// straddle the half-window, its last second, and the phase whose half-window IS the minute the
+/// observation is stored in.
+///
+/// The thirty-second phase is the alignment where a range holding PART of the stored minute turns
+/// into one holding the whole of it: the half-window opens exactly on the minute and closes
+/// exactly where that minute does, so the rule answers the regular-resolution aggregate there
+/// while every other phase of the same window answers nothing of it.
+const PHASES: [f64; 6] = [0.0, 20.0, 30.0, 31.0, 50.0, 59.0];
 
 /// The `StorageResolution` values a publish carries: the two the member documents, and the
 /// omitted member, which "if you do not specify it the default of 60 is used".

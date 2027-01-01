@@ -30,8 +30,11 @@
 //! owner of subnets and the owner of directories) and the started binary, which is why it is a
 //! suite of this target.
 //!
-//! The rows differ along what the representation rule generalises over: how many addresses the
-//! forwarder's list carries, the order they are in, and whether one of them is repeated.
+//! The rows differ along what the rules generalise over: WHERE the directory's servers were
+//! placed — in two subnets of the account's own default VPC, and in two subnets of a VPC the
+//! CALLER creates for them, which is the substrate a client provisioning a directory from
+//! nothing builds — and, for the forwarder, how many addresses its list carries, the order they
+//! are in, and whether one of them is repeated.
 //!
 //! Nothing here asserts how long anything took: every wait polls for its CONDITION inside a
 //! deadline far above every span this service publishes, so a loaded or a faster host changes
@@ -103,6 +106,28 @@ struct AccountSubnet {
     zone: String,
 }
 
+/// Where one row puts the directory's servers: two subnets of one VPC in two Availability
+/// Zones, named as the owner of subnets reports them.
+struct Placement {
+    case: &'static str,
+    vpc: String,
+    subnets: Vec<String>,
+}
+
+impl Placement {
+    /// The placement those subnets make, whichever way the row got them.
+    fn of(case: &'static str, subnets: &[AccountSubnet]) -> Self {
+        Self {
+            case,
+            vpc: subnets
+                .first()
+                .map(|subnet| subnet.vpc.clone())
+                .unwrap_or_default(),
+            subnets: subnets.iter().map(|subnet| subnet.id.clone()).collect(),
+        }
+    }
+}
+
 /// Two subnets of ONE VPC in two DIFFERENT Availability Zones, read from the owner of subnets:
 /// the placement a Managed Microsoft AD's servers are documented to need (its domain
 /// controllers sit one per zone), taken from the account's own default VPC rather than written
@@ -146,6 +171,78 @@ fn two_zone_placement(emulator: &Started) -> Vec<AccountSubnet> {
     );
     placement
 }
+
+/// The same placement built the way a client that provisions from nothing builds it: a VPC of
+/// its own and one subnet in each of two Availability Zones the owner of zones reports, so the
+/// servers sit in a network this very run created rather than in one the account came with.
+fn a_network_the_caller_creates(emulator: &Started) -> Vec<AccountSubnet> {
+    let (status, described) =
+        emulator.form_call(EC2_SIGNING_NAME, EC2_VERSION, "DescribeAvailabilityZones", &[]);
+    assert_eq!(
+        status, 200,
+        "the owner of zones must report the Region's zones, got {status} {described}"
+    );
+    let zones: Vec<String> = described
+        .split("<item>")
+        .skip(1)
+        .filter_map(|entry| element(entry, "zoneName").map(str::to_string))
+        .collect();
+    assert!(
+        zones.len() >= 2,
+        "expected the Region to report at least two Availability Zones, got {zones:?}"
+    );
+
+    let (status, created) = emulator.form_call(
+        EC2_SIGNING_NAME,
+        EC2_VERSION,
+        "CreateVpc",
+        &[("CidrBlock", CALLER_VPC_CIDR)],
+    );
+    assert_eq!(
+        status, 200,
+        "the caller's own VPC must be created, got {status} {created}"
+    );
+    let vpc = element(&created, "vpcId")
+        .unwrap_or_else(|| panic!("expected a vpcId, got {created}"))
+        .to_string();
+
+    let mut placement: Vec<AccountSubnet> = Vec::new();
+    for (index, zone) in zones.iter().take(2).enumerate() {
+        let block = format!("10.77.{}.0/24", index + 1);
+        let (status, created) = emulator.form_call(
+            EC2_SIGNING_NAME,
+            EC2_VERSION,
+            "CreateSubnet",
+            &[
+                ("VpcId", vpc.as_str()),
+                ("CidrBlock", block.as_str()),
+                ("AvailabilityZone", zone.as_str()),
+            ],
+        );
+        assert_eq!(
+            status, 200,
+            "a subnet of the caller's own VPC must be created in {zone}, got {status} {created}"
+        );
+        placement.push(AccountSubnet {
+            id: element(&created, "subnetId")
+                .unwrap_or_else(|| panic!("expected a subnetId, got {created}"))
+                .to_string(),
+            vpc: vpc.clone(),
+            zone: zone.clone(),
+        });
+    }
+    assert_eq!(
+        placement.len(),
+        2,
+        "expected one subnet of the caller's VPC in each of two zones, got {} of them",
+        placement.len()
+    );
+    placement
+}
+
+/// The address space the VPC above is created with: a block of the private range, well away
+/// from the one the account's own default network carries, so the two placements never overlap.
+const CALLER_VPC_CIDR: &str = "10.77.0.0/16";
 
 /// What one probe of the directory read observed.
 #[derive(Debug, Clone, PartialEq)]
@@ -214,43 +311,61 @@ struct AddressRow {
 /// directory read through the modelled walk to `Active` — and every Active-gated call it then
 /// makes is served off the directory's own state, with the forwarder's addresses round-tripping
 /// element for element in the submitted order.
+///
+/// Graded over both placements a client can give a directory's servers: two subnets of the
+/// account's own default VPC, and two of a VPC the caller creates for them in this very run.
 #[test]
 fn the_documented_client_path_settles_and_serves_its_gated_calls() {
     let emulator = Started::start();
-    let placement = two_zone_placement(&emulator);
+    let placements = [
+        Placement::of(
+            "two subnets of the account's default VPC",
+            &two_zone_placement(&emulator),
+        ),
+        Placement::of(
+            "two subnets of a VPC the caller creates",
+            &a_network_the_caller_creates(&emulator),
+        ),
+    ];
+    for (index, placement) in placements.iter().enumerate() {
+        the_client_path_over(&emulator, placement, index);
+    }
+}
 
+/// The whole documented path for ONE placement: create the directory into it, poll the
+/// directory read until the stage settles, then make the Active-gated calls.
+fn the_client_path_over(emulator: &Started, placement: &Placement, index: usize) {
+    let case = placement.case;
     let (status, created) = ds(
-        &emulator,
+        emulator,
         "CreateMicrosoftAD",
         &json!({
-            "Name": "started.client.path.example.com",
+            "Name": format!("started{index}.client.path.example.com"),
             "Password": PASSWORD,
             "Edition": "Standard",
             "VpcSettings": {
-                "VpcId": placement[0].vpc,
-                "SubnetIds": placement
-                    .iter()
-                    .map(|subnet| subnet.id.clone())
-                    .collect::<Vec<String>>(),
+                "VpcId": placement.vpc,
+                "SubnetIds": placement.subnets,
             },
         }),
     );
     assert_eq!(
         status, 200,
-        "the create must be answered, got {status} {created}"
+        "case {case:?}: the create must be answered, got {status} {created}"
     );
     let directory_id = created["DirectoryId"]
         .as_str()
-        .unwrap_or_else(|| panic!("expected a DirectoryId, got {created}"))
+        .unwrap_or_else(|| panic!("case {case:?}: expected a DirectoryId, got {created}"))
         .to_string();
     assert!(
         directory_id.len() == 12
             && directory_id.starts_with("d-")
             && directory_id[2..].bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "expected a DirectoryId of the modelled shape ^d-[0-9a-f]{{10}}$, got {directory_id:?}"
+        "case {case:?}: expected a DirectoryId of the modelled shape ^d-[0-9a-f]{{10}}$, got \
+         {directory_id:?}"
     );
 
-    let observed = polled_until_settled(&emulator, &directory_id);
+    let observed = polled_until_settled(emulator, &directory_id);
     let mut reached = 0usize;
     for look in &observed {
         let position = CREATE_WALK
@@ -258,26 +373,27 @@ fn the_documented_client_path_settles_and_serves_its_gated_calls() {
             .position(|stage| *stage == look.stage)
             .unwrap_or_else(|| {
                 panic!(
-                    "expected every stage a poll reads to belong to the walk {CREATE_WALK:?}, \
-                     observed {observed:?}"
+                    "case {case:?}: expected every stage a poll reads to belong to the walk \
+                     {CREATE_WALK:?}, observed {observed:?}"
                 )
             });
         assert!(
             position >= reached,
-            "expected the walk to move forwards through {CREATE_WALK:?}, observed {observed:?}"
+            "case {case:?}: expected the walk to move forwards through {CREATE_WALK:?}, observed \
+             {observed:?}"
         );
         reached = position;
     }
     assert_eq!(
         observed.last().map(|look| look.stage.as_str()),
         Some(STAGE_ACTIVE),
-        "expected the walk to settle on {STAGE_ACTIVE}, observed {observed:?}"
+        "case {case:?}: expected the walk to settle on {STAGE_ACTIVE}, observed {observed:?}"
     );
     for pair in observed.windows(2) {
         assert!(
             pair[1].stage_last_updated >= pair[0].stage_last_updated,
-            "expected StageLastUpdatedDateTime to move forwards with the walk, observed \
-             {observed:?}"
+            "case {case:?}: expected StageLastUpdatedDateTime to move forwards with the walk, \
+             observed {observed:?}"
         );
     }
 
@@ -303,11 +419,11 @@ fn the_documented_client_path_settles_and_serves_its_gated_calls() {
         },
     ];
 
-    for (index, row) in rows.iter().enumerate() {
-        let case = row.case;
-        let domain = format!("remote{index}.example.com");
+    for (row_index, row) in rows.iter().enumerate() {
+        let case = &format!("{case}, {}", row.case);
+        let domain = format!("remote{index}x{row_index}.example.com");
         let (status, answered) = ds(
-            &emulator,
+            emulator,
             "CreateConditionalForwarder",
             &json!({
                 "DirectoryId": &directory_id,
@@ -326,7 +442,7 @@ fn the_documented_client_path_settles_and_serves_its_gated_calls() {
         );
 
         let (status, reported) = ds(
-            &emulator,
+            emulator,
             "DescribeConditionalForwarders",
             &json!({ "DirectoryId": &directory_id, "RemoteDomainNames": [&domain] }),
         );
@@ -364,7 +480,7 @@ fn the_documented_client_path_settles_and_serves_its_gated_calls() {
     // modelled error for it, and the name the request sent is what the sentence names.
     let unknown = "no-such-account";
     let (status, refused) = ds(
-        &emulator,
+        emulator,
         "ResetUserPassword",
         &json!({
             "DirectoryId": &directory_id,
@@ -374,35 +490,38 @@ fn the_documented_client_path_settles_and_serves_its_gated_calls() {
     );
     assert_eq!(
         status, 400,
-        "expected an account the directory does not hold to be refused, got {status} {refused}"
+        "case {case:?}: expected an account the directory does not hold to be refused, got \
+         {status} {refused}"
     );
     assert!(
         refused["__type"]
             .as_str()
             .is_some_and(|kind| kind.ends_with("UserDoesNotExistException")),
-        "expected the modelled UserDoesNotExistException, got {refused}"
+        "case {case:?}: expected the modelled UserDoesNotExistException, got {refused}"
     );
     assert!(
         refused["Message"]
             .as_str()
             .is_some_and(|message| message.contains(unknown)),
-        "expected the refusal to name the account the request asked for, got {refused}"
+        "case {case:?}: expected the refusal to name the account the request asked for, got \
+         {refused}"
     );
 
     // And the directory a client provisioned is one it can take away again.
     let (status, deleted) = ds(
-        &emulator,
+        emulator,
         "DeleteDirectory",
         &json!({ "DirectoryId": &directory_id }),
     );
     assert_eq!(
         status, 200,
-        "expected the delete to be accepted, got {status} {deleted}\n\nthe emulator's log:\n{}",
+        "case {case:?}: expected the delete to be accepted, got {status} {deleted}\n\nthe \
+         emulator's log:\n{}",
         emulator.log()
     );
     assert_eq!(
         deleted["DirectoryId"],
         json!(directory_id),
-        "expected the delete to name the directory it was asked for, got {deleted}"
+        "case {case:?}: expected the delete to name the directory it was asked for, got {deleted}"
     );
 }

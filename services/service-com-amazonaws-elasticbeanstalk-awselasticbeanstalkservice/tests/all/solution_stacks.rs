@@ -263,3 +263,30 @@ fn permitted_file_types<'a>(body: &'a str, name: &str, case: &str) -> Vec<&'a st
         .flat_map(|list| elements(list, "member"))
         .collect()
 }
+
+/// Check both dated releases across the three AL2023 branches against the public catalog.
+/// https://docs.aws.amazon.com/elasticbeanstalk/latest/platforms/platform-history-nodejs.html
+#[tokio::test]
+async fn nodejs_platform_arns_retain_the_release_the_caller_selected() {
+    let emulator = Emulator::new();
+    let catalog = emulator.call("ListAvailableSolutionStacks", &[]).await;
+    assert_eq!(catalog.status, 200);
+    let current = catalog.values_at("SolutionStacks/member");
+    for runtime in ["22", "24", "26"] {
+        for version in ["6.12.6", "6.12.7"] {
+            let name = format!("64bit Amazon Linux 2023 v{version} running Node.js {runtime}");
+            let region = crate::lifecycle::TEST_REGION;
+            let arn = format!(
+                "arn:aws:elasticbeanstalk:{region}::platform/Node.js {runtime} running on 64bit Amazon Linux 2023/{version}"
+            );
+            let detail = emulator
+                .call("DescribePlatformVersion", &[("PlatformArn", &arn)])
+                .await;
+            assert_eq!(detail.status, 200, "{arn}: {}", detail.body);
+            assert_eq!(detail.value("PlatformDescription/PlatformStatus"), Some("Ready"));
+            assert_eq!(detail.value("PlatformDescription/SolutionStackName"), Some(name.as_str()));
+            assert_eq!(detail.value("PlatformDescription/PlatformArn"), Some(arn.as_str()));
+            assert_eq!(current.contains(&name.as_str()), version == "6.12.7");
+        }
+    }
+}

@@ -217,7 +217,12 @@ impl<Eng: Send + Sync + 'static> AuditedService for IvschatAudit<Eng> {
         }
     }
 
-    fn recorded_parameters(&self, operation: &str, rendered: Value) -> Value {
+    fn recorded_parameters(
+        &self,
+        operation: &str,
+        rendered: Value,
+        _ctx: &OperationContext<'_>,
+    ) -> Value {
         as_the_wire_carried(operation, rendered)
     }
 

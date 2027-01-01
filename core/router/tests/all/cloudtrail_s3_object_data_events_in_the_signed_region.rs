@@ -12,8 +12,10 @@
 //! it narrows withholds exactly what it matches and keeps everything else.
 //!
 //! The rows differ along the REGION the whole configuration is signed for, which is what this
-//! suite adds to its siblings: `cloudtrail_s3_object_data_event_delivery` spans the operations,
-//! the outcomes and the principals in one Region, and
+//! suite adds to its siblings: `cloudtrail_s3_object_data_event_delivery` — a husk now, for the
+//! x86-64 link budget this one test target is measured against — spanned the operations, the
+//! outcomes and the principals in one Region, and what a delivered record then carries is the
+//! CloudTrail crate's own `tests/all/trail_log_file_delivery_of_s3_object_data_events.rs`;
 //! `cloudtrail_s3_arn_prefix_exclusion_on_a_started_emulator` spans the same exclusion on the
 //! started binary. A client configured for another Region reaches the same emulator, so a
 //! delivery that holds only in the partition's leader Region is a failure this suite reports.

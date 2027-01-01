@@ -143,6 +143,7 @@ impl<Eng: Send + Sync + 'static> AuditedService for KafkaAudit<Eng> {
         &self,
         operation: &str,
         mut rendered: serde_json::Value,
+        _ctx: &OperationContext<'_>,
     ) -> serde_json::Value {
         // A record reports a call's parameters in the form the REQUEST carried them, and this
         // service's wire carries the members below in the URI PATH rather than in the body: a

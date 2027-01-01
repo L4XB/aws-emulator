@@ -205,6 +205,7 @@ impl<Eng: Send + Sync + 'static> AuditedService for KeyspacesAudit<Eng> {
         &self,
         operation: &str,
         rendered: serde_json::Value,
+        _ctx: &OperationContext<'_>,
     ) -> serde_json::Value {
         // A Cassandra-compatible control plane performs each schema change by RUNNING a CQL
         // statement, and its records report that statement beside the members the call was

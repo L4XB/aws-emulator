@@ -3647,6 +3647,44 @@ pub fn session_audit_directory<Eng: Send + Sync + 'static>(
         )
 }
 
+/// The transitive session tags the credential `access_key_id` names carries INTO a session
+/// minted from it: the tags of that session whose keys it marked transitive, which
+/// "[pass] to subsequent sessions in a role chain"
+/// (`AssumeRoleRequest$TransitiveTagKeys`, this service's model).
+///
+/// Empty for a long-term access key, for a session that marked no key transitive, and for a
+/// key this registry does not hold — none of which carries a tag into anything.
+///
+/// A READ of one store, taken by the recorder of a chained mint
+/// (`crate::service::management_events`): what the new session INHERITS is a fact about the
+/// calling session rather than about the request, so it is read where the session is.
+/// The keys are compared without case, because tag keys "are not case sensitive, but case is
+/// preserved" (`GetFederationToken`, this service's model) — the same reading
+/// [`inherited_transitive_tags`] makes of the same two lists.
+pub fn session_transitive_tags<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    access_key_id: &str,
+) -> Vec<(String, String)> {
+    let Some(state) = service_state(engine) else {
+        return Vec::new();
+    };
+    let registry = state.lock();
+    let Some(session) = registry.session(access_key_id) else {
+        return Vec::new();
+    };
+    session
+        .tags
+        .iter()
+        .filter(|(key, _)| {
+            session
+                .transitive_tag_keys
+                .iter()
+                .any(|transitive| transitive.eq_ignore_ascii_case(key))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Remember `session` in the account's session directory, so every service that records a
 /// call made with its credential can name the session it was made by.
 ///

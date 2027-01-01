@@ -175,8 +175,12 @@ async fn every_served_call_is_recorded_as_a_management_event() {
     );
     assert_eq!(
         record.pointer("/resources"),
-        None,
-        "case the assume: the event document names no resources key, got {record}"
+        Some(&::serde_json::json!([{
+            "accountId": engine::emulator_account_id(),
+            "type": "AWS::IAM::Role",
+            "ARN": role_arn.clone(),
+        }])),
+        "case the assume: the record names the role the session was assumed of, got {record}"
     );
 
     // A REPORTING call is recorded too, and with no `responseElements`.

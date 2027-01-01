@@ -14,6 +14,10 @@
 //! * its `eventSource` ([`EVENT_SOURCE`]);
 //! * the Region and the account the call was served for;
 //! * the members whose values its records LEAVE OUT ([`OMITTED_MEMBERS`]);
+//! * the IAM identity each call ACTS ON, as the record's resource list
+//!   ([`IDENTITY_ARN_MEMBERS`]);
+//! * the transitive session tags a chained mint INHERITS, which no member of the request
+//!   carries ([`CHAINING_OPERATIONS`]);
 //! * the SESSION a call made with temporary credentials was made BY, read off the
 //!   account's session directory (see [`SecurityTokenAudit::recorded_session`]); and
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read
@@ -30,7 +34,9 @@
 use std::sync::Arc;
 
 use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
-use service_common::management_events::{ManagementEventLog, RecordedSession, ServedApiCall};
+use service_common::management_events::{
+    AuditedResource, ManagementEventLog, RecordedSession, ServedApiCall,
+};
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
 /// The `eventSource` every record of this service carries: this service's endpoint prefix
@@ -69,6 +75,59 @@ pub const OMITTED_MEMBERS: &[&str] = &[
     "SAMLAssertion",
     "TradeInToken",
 ];
+
+/// The input members of this service's model that name the IAM identity a call ACTS ON,
+/// each carrying that identity's ARN: the role a session is assumed of
+/// (`AssumeRoleRequest$RoleArn`, and the member of the same name on
+/// `AssumeRoleWithSAMLRequest` and `AssumeRoleWithWebIdentityRequest`) and the provider a
+/// federated assume is authenticated by (`AssumeRoleWithSAMLRequest$PrincipalArn`, "the
+/// Amazon Resource Name (ARN) of the SAML provider in IAM that describes the IdP").
+///
+/// Named in the spelling a record reports them in — CloudTrail's lower-first-letter form of
+/// the modelled member — because that is the document
+/// ([`AuditedService::resources`]) reads them out of. A member name rather than an
+/// operation each: whichever operation carries one of these, the identity it names is the
+/// one the call acts on, so an operation the model adds later names its identity the moment
+/// it serves a call.
+const IDENTITY_ARN_MEMBERS: &[&str] = &["roleArn", "principalArn"];
+
+/// The service namespace of every ARN that names an IAM identity.
+const IAM_VENDOR: &str = "iam";
+
+/// The operations whose new session INHERITS the transitive session tags of the session
+/// that MADE the call: "if you used temporary credentials to perform this operation, the
+/// new session inherits any transitive session tags from the calling session"
+/// (`AssumeRoleRequest$Tags`, this service's model).
+///
+/// One row, and the set is stated rather than the operation assumed: role chaining is an
+/// assume made WITH a session, and the federated assumes are authenticated by an external
+/// assertion rather than by a session, so there is no calling session for them to inherit
+/// from.
+const CHAINING_OPERATIONS: &[&str] = &["AssumeRole"];
+
+/// The member a record of a chained mint reports the INHERITED transitive session tags
+/// under, as a map of each tag's key to its value.
+const INCOMING_TRANSITIVE_TAGS: &str = "incomingTransitiveTags";
+
+/// The type CloudFormation names the IAM resource `arn` addresses, or `None` for an ARN
+/// that names no IAM identity — which is what a record's resource list is keyed by, beside
+/// the ARN itself.
+///
+/// Read off the ARN rather than off the member that carried it: the member says which
+/// identity the call acts on, and the ARN says what KIND of identity that is, so a member
+/// given a role ARN and one given a provider ARN are each typed for what they name.
+fn iam_resource_type(arn: &str) -> Option<&'static str> {
+    if ::service_common::arn::vendor(arn) != Some(IAM_VENDOR) {
+        return None;
+    }
+    match ::service_common::arn::resource_type(arn)? {
+        "role" => Some("AWS::IAM::Role"),
+        "user" => Some("AWS::IAM::User"),
+        "saml-provider" => Some("AWS::IAM::SAMLProvider"),
+        "oidc-provider" => Some("AWS::IAM::OIDCProvider"),
+        _ => None,
+    }
+}
 
 /// What this service contributes to the record of each call it serves.
 ///
@@ -143,10 +202,66 @@ impl<Eng: Send + Sync + 'static> AuditedService for SecurityTokenAudit<Eng> {
         ::engine::emulator_account_id().to_string()
     }
 
-    // `resources` is the shared recorder's default: none. A session this service mints is
-    // no resource of the account, and the role a request names is IAM's resource rather
-    // than one this service holds, so a record carries the call, its parameters and its
-    // outcome and no resource list.
+    /// The IAM identity each call ACTS ON, which is what a lookup by `ResourceName` or
+    /// `ResourceType` joins a record of this service to: the role a session is assumed of,
+    /// and the provider a federated assume was vouched for by
+    /// ([`IDENTITY_ARN_MEMBERS`]). A session this service MINTS is no resource of the
+    /// account, so a record names what the call addressed and never what it handed out.
+    fn resources(
+        &self,
+        operation: &str,
+        request_parameters: &::serde_json::Value,
+        region: &str,
+    ) -> Vec<AuditedResource> {
+        // The identity is named by the ARN the request carried, whichever operation carried
+        // it, and the Region is no part of an IAM ARN — an IAM resource is global — so
+        // neither of these decides anything here.
+        let _ = (operation, region);
+        let mut acted_on = Vec::new();
+        for member in IDENTITY_ARN_MEMBERS {
+            let Some(arn) = request_parameters.get(*member).and_then(|named| named.as_str())
+            else {
+                continue;
+            };
+            if let Some(resource_type) = iam_resource_type(arn) {
+                acted_on.push(AuditedResource::new(resource_type, arn));
+            }
+        }
+        acted_on
+    }
+
+    fn recorded_parameters(
+        &self,
+        operation: &str,
+        rendered: ::serde_json::Value,
+        ctx: &OperationContext<'_>,
+    ) -> ::serde_json::Value {
+        // Every member the caller submitted, and — for a mint that CONTINUES a role chain —
+        // the transitive session tags it inherits from the session that made the call. That
+        // set is a fact about the CALLING SESSION, so no rendering of the request can hold
+        // it, and it is the only place a reader of event history learns which tags a chained
+        // session carries that its own request did not ask for.
+        if !CHAINING_OPERATIONS.contains(&operation) {
+            return rendered;
+        }
+        let access_key_id = ::service_common::request_access_key_id(ctx.parts());
+        let inherited = crate::state::session_transitive_tags(&*self.engine, &access_key_id);
+        if inherited.is_empty() {
+            return rendered;
+        }
+        let incoming: ::serde_json::Map<String, ::serde_json::Value> = inherited
+            .into_iter()
+            .map(|(key, value)| (key, ::serde_json::Value::String(value)))
+            .collect();
+        let mut reported = rendered;
+        if let Some(members) = reported.as_object_mut() {
+            members.insert(
+                INCOMING_TRANSITIVE_TAGS.to_string(),
+                ::serde_json::Value::Object(incoming),
+            );
+        }
+        reported
+    }
 
     fn sensitive_members(&self) -> &'static [&'static str] {
         // Nothing is redacted to the placeholder literal: what this service withholds, it
@@ -247,4 +362,121 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         issue_workload_identity_context::IssueWorkloadIdentityContext => mutates,
     );
     table.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The recorder over an engine that carries no store: every reading below is off the
+    /// PARAMETERS, and an engine is needed only to construct it.
+    fn recorder() -> SecurityTokenAudit<()> {
+        SecurityTokenAudit::new(Arc::new(()))
+    }
+
+    /// The type each kind of IAM identity ARN is recorded as.
+    ///
+    /// The kinds are the resource prefixes IAM's own ARNs carry — `role/`, `user/`,
+    /// `saml-provider/` and `oidc-provider/`, the forms this service's `RoleArn` and
+    /// `PrincipalArn` members are documented with (`AssumeRoleRequest$RoleArn`,
+    /// `AssumeRoleWithSAMLRequest$PrincipalArn`,
+    /// `AssumeRoleWithWebIdentityRequest$RoleArn`) — and the rows include the kinds no
+    /// recorded call of this issue named.
+    #[test]
+    fn an_iam_identity_is_typed_by_the_kind_its_arn_names() {
+        let account = ::engine::emulator_account_id();
+        // (case, the ARN, the type a record carries for it)
+        let rows = [
+            (
+                "a role",
+                format!("arn:aws:iam::{account}:role/analyst"),
+                Some("AWS::IAM::Role"),
+            ),
+            (
+                "a role at a path",
+                format!("arn:aws:iam::{account}:role/team/analyst"),
+                Some("AWS::IAM::Role"),
+            ),
+            (
+                "a user",
+                format!("arn:aws:iam::{account}:user/auditor"),
+                Some("AWS::IAM::User"),
+            ),
+            (
+                "a SAML provider",
+                format!("arn:aws:iam::{account}:saml-provider/corporate"),
+                Some("AWS::IAM::SAMLProvider"),
+            ),
+            (
+                "an OIDC provider",
+                format!("arn:aws:iam::{account}:oidc-provider/accounts.example.com"),
+                Some("AWS::IAM::OIDCProvider"),
+            ),
+            (
+                "a policy, which names no identity",
+                format!("arn:aws:iam::{account}:policy/ReadOnly"),
+                None,
+            ),
+            (
+                "another vendor's resource",
+                format!("arn:aws:s3:::{account}-bucket"),
+                None,
+            ),
+            ("no ARN at all", "analyst".to_string(), None),
+        ];
+        for (case, arn, expected) in rows {
+            assert_eq!(
+                iam_resource_type(&arn),
+                expected,
+                "case {case:?}: expected {arn} typed {expected:?}, got {:?}",
+                iam_resource_type(&arn)
+            );
+        }
+    }
+
+    /// The resource list a record carries: the identity the call's own parameters name, and
+    /// none for a call whose parameters name no identity.
+    #[test]
+    fn a_record_names_the_identity_its_parameters_addressed() {
+        let account = ::engine::emulator_account_id();
+        let role = format!("arn:aws:iam::{account}:role/analyst");
+        let provider = format!("arn:aws:iam::{account}:saml-provider/corporate");
+        // (case, the operation, its recorded parameters, the resources the record names)
+        let rows = [
+            (
+                "an assume of a role",
+                "AssumeRole",
+                ::serde_json::json!({ "roleArn": role, "roleSessionName": "analyst" }),
+                vec![AuditedResource::new("AWS::IAM::Role", role.clone())],
+            ),
+            (
+                "a federated assume, which names the role and the provider that vouched",
+                "AssumeRoleWithSAML",
+                ::serde_json::json!({ "roleArn": role, "principalArn": provider }),
+                vec![
+                    AuditedResource::new("AWS::IAM::Role", role.clone()),
+                    AuditedResource::new("AWS::IAM::SAMLProvider", provider.clone()),
+                ],
+            ),
+            (
+                "a call that names no identity",
+                "GetCallerIdentity",
+                ::serde_json::json!({}),
+                Vec::new(),
+            ),
+            (
+                "a call whose identity member carries no ARN",
+                "AssumeRole",
+                ::serde_json::json!({ "roleArn": "analyst" }),
+                Vec::new(),
+            ),
+        ];
+        for (case, operation, parameters, expected) in rows {
+            let named = recorder().resources(operation, &parameters, DEFAULT_REGION);
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected the record to name {expected:?}, got {named:?}"
+            );
+        }
+    }
 }

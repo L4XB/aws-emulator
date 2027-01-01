@@ -755,8 +755,20 @@ pub trait AuditedService: Send + Sync + 'static {
     /// own WIRE carries a member differently from the shape: a member the model binds to the
     /// query string is recorded as that query string carried it, and a query parameter that
     /// occurred once carried one value rather than a one-element list.
-    fn recorded_parameters(&self, operation: &str, rendered: serde_json::Value) -> serde_json::Value {
-        let _ = operation;
+    ///
+    /// `ctx` is the request being served, for the service whose records report a parameter of
+    /// the call that the call's own members do not carry: a value the serving API takes off
+    /// the CREDENTIAL the request was signed with, which the caller never submitted and no
+    /// rendering of the input can hold. Such a service reads it here, where the request is
+    /// still in reach, rather than from the handler — the document is rendered before the
+    /// handler runs, because the handler consumes the input.
+    fn recorded_parameters(
+        &self,
+        operation: &str,
+        rendered: serde_json::Value,
+        ctx: &OperationContext<'_>,
+    ) -> serde_json::Value {
+        let _ = (operation, ctx);
         rendered
     }
 
@@ -963,6 +975,7 @@ impl<O: Operation, S: AuditedService> Operation for AuditedOperation<O, S> {
             &input,
             O::INPUT_SCHEMA,
             self.withheld(),
+            ctx,
         );
         // The wrapped handler's future is awaited through a POINTER rather than held inside
         // this one. Every layer above an audited operation is compiled once per operation
@@ -999,6 +1012,7 @@ fn recorded_parameters_of(
     input: &dyn ::aws_smithy_schema::serde::SerializableStruct,
     schema: &'static ::aws_smithy_schema::Schema,
     withheld: WithheldFromRecord<'_>,
+    ctx: &OperationContext<'_>,
 ) -> serde_json::Value {
     let rendered = recorded_shape_as(
         input,
@@ -1007,7 +1021,7 @@ fn recorded_parameters_of(
         service.recorded_document_form(),
         service.recorded_blob_form(),
     );
-    service.recorded_parameters(operation, rendered)
+    service.recorded_parameters(operation, rendered, ctx)
 }
 
 /// Hold the record of one served call for the reader its event CLASS belongs to.

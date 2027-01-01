@@ -125,7 +125,18 @@ async fn admitted_state(emr: &Emr, case: &str, cluster: &str, run: &str) -> Stri
 /// The first slot is taken by a run submitted and admitted through the API; the rest are
 /// that record, held `RUNNING` with no outcome owed, so the ceiling does not drain while
 /// the case is asserting against it.
-async fn hold_at_ceiling(emr: &Emr, case: &str, cluster: &str, ceiling: i64) -> Vec<String> {
+///
+/// `pub(crate)` because the suites about the QUEUE behind such a ceiling
+/// ([`crate::virtual_cluster_queue_depth`] and
+/// [`crate::virtual_cluster_scheduler_status`]) need the very same thing of it: a cluster
+/// whose running slots are all taken and stay taken, so the depth their submissions are
+/// refused at is the limit in force rather than whatever the clock had freed by then.
+pub(crate) async fn hold_at_ceiling(
+    emr: &Emr,
+    case: &str,
+    cluster: &str,
+    ceiling: i64,
+) -> Vec<String> {
     let first = run_id(emr, case, cluster, "tok-ceiling-first").await;
     let observed = admitted_state(emr, case, cluster, &first).await;
     assert_eq!(

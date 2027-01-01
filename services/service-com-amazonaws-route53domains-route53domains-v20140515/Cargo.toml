@@ -13,6 +13,12 @@ smithy-model-embed = { path = "../smithy-model-embed" }
 engine = { workspace = true }
 # The fleet's shared refusal wording: AWS's validation envelope, the value a clause
 # quotes, the members a refusal withholds and the order an enum's value set is listed in.
+# It is also the tree's one home for the Public Suffix List
+# (`service_common::public_suffix`): which suffixes a registry actually delegates under,
+# so `DomainName` resolution asks a real rule rather than a hand-cut TLD table. The list
+# is asked through that home rather than of the `psl` crate directly, because the crate
+# answers through `#[inline]` functions: a second caller compiles a second copy of the
+# list's whole generated matcher into the binaries that link them.
 service-common = { path = "../common" }
 # The fees this registrar's priced operations charge — a registration, a restoration —
 # land on the account's Amazon Web Services bill, which is the Billing service's record:

@@ -36,6 +36,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use service_com_amazonaws_emrcontainers_awschicagowebservice::state;
 
+use crate::default_scheduler_concurrency::hold_at_ceiling;
 use crate::virtual_cluster_job_run_loop::{field, text, Answer, Emr};
 
 /// Wait until a status transition the service owes has come due, with margin, so the next
@@ -390,8 +391,10 @@ async fn the_concurrency_limit_caps_the_running_runs_and_queues_the_rest() {
 ///
 /// The depth driven to here is a value inside the published range
 /// (`InQueueJobLimitInteger` @range 1..1000), and the cluster's single running slot is
-/// spent on a run that is already `RUNNING`, so the queue cannot drain while it fills and
-/// the depth the refusal happens at is exact.
+/// HELD by a run that is already `RUNNING` and owes no outcome
+/// ([`crate::default_scheduler_concurrency::hold_at_ceiling`]), so the queue cannot drain
+/// while it fills and the depth the refusal happens at is exact however long the host
+/// takes to serve the submissions.
 #[tokio::test]
 async fn a_full_queue_refuses_the_next_job_run() {
     let emr = Emr::new();
@@ -406,8 +409,10 @@ async fn a_full_queue_refuses_the_next_job_run() {
     )
     .await;
 
-    let running = run_id(&emr, label, &cluster, "tok-queue-running").await;
-    wait_for_the_clock();
+    let held = hold_at_ceiling(&emr, label, &cluster, 1).await;
+    let running = held.first().cloned().unwrap_or_else(|| {
+        panic!("case {label:?}: one admitted run must hold the single running slot")
+    });
     assert_eq!(
         scheduler_status(&emr, label, &cluster).await,
         (0, 1),
@@ -433,9 +438,10 @@ async fn a_full_queue_refuses_the_next_job_run() {
         "case {label:?}: a refused submission must not enter the queue"
     );
 
-    // Room in the queue is room for work again.
+    // Room in the queue is room for work again: a cancellation takes its run out of the
+    // queue as the call is served (`CANCEL_PENDING` is neither `PENDING` nor `SUBMITTED`),
+    // and the held slot means no other run takes that room.
     cancel_run(&emr, &cluster, &queued[0]).await.ok(label);
-    wait_for_the_clock();
     assert_eq!(
         scheduler_status(&emr, label, &cluster).await,
         (limit - 1, 1),

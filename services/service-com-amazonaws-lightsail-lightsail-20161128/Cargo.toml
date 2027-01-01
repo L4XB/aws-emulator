@@ -80,7 +80,13 @@ base64 = "0.22"
 # which wire a blueprint's engine speaks, and the stored database a login is
 # admitted against. `service_common` also carries the readings this service
 # already shares with its siblings (the address a data plane publishes, and the
-# register that makes it dialable by an in-process client).
+# register that makes it dialable by an in-process client), and the tree's one
+# home for the Public Suffix List (`service_common::public_suffix`) — the
+# boundary a domain registration sits at, which tells the registered domain a
+# DNS zone is created for from a name inside that zone. The list is asked
+# through that home rather than of the `psl` crate directly, because the crate
+# answers through `#[inline]` functions: a second caller compiles a second copy
+# of the list's whole generated matcher into the binaries that link them.
 service-common = { path = "../common" }
 # `shell-words`: the maintained POSIX word quoter, so the launch command a
 # container service deployment declares as an argument VECTOR is handed to the

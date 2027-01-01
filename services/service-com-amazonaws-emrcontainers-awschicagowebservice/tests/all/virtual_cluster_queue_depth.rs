@@ -18,22 +18,37 @@
 //! queue is full, the service rejects `StartJobRun` requests with a
 //! `ValidationException`" — enforced at the depth the cluster carries WHEN the submission
 //! arrives, whichever call installed it and whatever its value inside the published
-//! range, and taking work again as soon as the queue has room.
+//! range, and taking work again as soon as the queue has room. The refusal NAMES the
+//! depth it enforced, so which limit was in force is visible in the sentence itself
+//! ([`full_queue_message`]).
+//!
+//! Nothing here waits on a duration. The one transition a row needs materialised — the
+//! admission that takes the cluster's single running slot — is waited FOR as a condition
+//! by the fixture that then holds that slot
+//! ([`crate::default_scheduler_concurrency::hold_at_ceiling`]), and a cancellation takes
+//! its run out of the queue as the call is served, so the counts a row asserts are facts
+//! about the limit in force rather than about how fast the host served the submissions.
 
 use serde_json::{json, Value};
 
-use crate::virtual_cluster_job_run_loop::{field, Emr};
+use crate::default_scheduler_concurrency::hold_at_ceiling;
+use crate::virtual_cluster_job_run_loop::{field, text, Emr};
 use crate::virtual_cluster_scheduler_status::{
-    cancel_run, cluster_id, run_id, run_state, scheduler_status, start_run, wait_for_the_clock,
+    cancel_run, cluster_id, run_id, run_state, scheduler_status, start_run,
 };
 use crate::virtual_cluster_update::update_cluster;
 
 /// One row: how this cluster's queue-depth limit got there, and the depth it then
 /// enforces.
 ///
-/// Every row configures `maxConcurrentJobRuns: 1` and spends that single running slot
-/// before filling the queue, so no run can leave the queue while it fills and the depth
-/// the refusal happens at is exact.
+/// Every row configures `maxConcurrentJobRuns: 1` and HOLDS that single running slot
+/// before filling the queue ([`hold_at_ceiling`]), so no run can leave the queue while the
+/// row runs and the depth the refusal happens at is exact. Holding it is what the rule
+/// needs of the fixture: a run this service admits owes its own outcome
+/// (`state::JOB_OUTCOME_SPAN`), and an outcome falling due would free the slot and admit
+/// the oldest waiting run — so a row that merely submitted a run into the slot would be
+/// asserting its depths against however much of that span the host had spent serving the
+/// submissions, rather than against the limit.
 struct QueueDepthCase {
     label: &'static str,
     /// The `schedulerConfiguration` the cluster is created with.
@@ -50,6 +65,19 @@ struct QueueDepthCase {
 /// How many runs this row's cluster has queued so far, as the row counts them.
 fn depth(queued: &[String]) -> i64 {
     i64::try_from(queued.len()).unwrap_or(i64::MAX)
+}
+
+/// The sentence a submission into a full queue is refused with.
+///
+/// Its variable parts are the cluster the submission was addressed to and the depth that
+/// cluster's CURRENT `schedulerConfiguration` allows, which is how the refusal says which
+/// limit it is enforcing — so a row that moved the limit reads the moved value here and a
+/// refusal keyed to the created one would not match.
+fn full_queue_message(cluster: &str, limit: i64) -> String {
+    format!(
+        "Virtual cluster {cluster} already has {limit} job runs in queue, the maximum its \
+         scheduler configuration allows"
+    )
 }
 
 /// The queue-depth limit in force is the cluster's current one.
@@ -110,9 +138,12 @@ async fn the_enforced_queue_depth_is_the_clusters_current_limit() {
         )
         .await;
 
-        // Spend the single running slot first, so nothing drains the queue below.
-        let running = run_id(&emr, label, &cluster, &format!("tok-qd-{index}-slot")).await;
-        wait_for_the_clock();
+        // Take the single running slot first and HOLD it, so nothing frees it and nothing
+        // drains the queue below while the row asserts the depth it refuses at.
+        let held = hold_at_ceiling(&emr, label, &cluster, 1).await;
+        let running = held.first().cloned().unwrap_or_else(|| {
+            panic!("case {label:?}: one admitted run must hold the single running slot")
+        });
         let observed = scheduler_status(&emr, label, &cluster).await;
         assert_eq!(
             observed,
@@ -142,11 +173,19 @@ async fn the_enforced_queue_depth_is_the_clusters_current_limit() {
             .created_with
             .get("maxInQueueJobRuns")
             .and_then(Value::as_i64);
-        if created_limit.is_some_and(|limit| case.queued_before_update >= limit) {
+        if let Some(created_limit) =
+            created_limit.filter(|limit| case.queued_before_update >= *limit)
+        {
             let before = format!("{label}, before the update");
-            start_run(&emr, &cluster, &format!("tok-qd-{index}-pre-overflow"))
-                .await
-                .refused(&before, 400, "ValidationException");
+            let refusal = start_run(&emr, &cluster, &format!("tok-qd-{index}-pre-overflow")).await;
+            refusal.refused(&before, 400, "ValidationException");
+            let reported = text(&refusal.body, "/message", &before);
+            assert_eq!(
+                reported,
+                full_queue_message(&cluster, created_limit),
+                "case {before:?}: the refusal must quote the limit the cluster carries, got \
+                 {reported:?}"
+            );
         }
 
         if let Some(updated_to) = &case.updated_to {
@@ -182,11 +221,17 @@ async fn the_enforced_queue_depth_is_the_clusters_current_limit() {
             "case {label:?}: the queue must fill to the limit now in force, got {observed:?}"
         );
 
-        // The queue is full at the current limit: the next submission is refused, and the
-        // refusal leaves the queue as it was.
-        start_run(&emr, &cluster, &format!("tok-qd-{index}-overflow"))
-            .await
-            .refused(label, 400, "ValidationException");
+        // The queue is full at the current limit: the next submission is refused, the
+        // refusal quotes that limit rather than any earlier one, and it leaves the queue as
+        // it was.
+        let refusal = start_run(&emr, &cluster, &format!("tok-qd-{index}-overflow")).await;
+        refusal.refused(label, 400, "ValidationException");
+        let reported = text(&refusal.body, "/message", label);
+        assert_eq!(
+            reported,
+            full_queue_message(&cluster, case.limit),
+            "case {label:?}: the refusal must quote the limit now in force, got {reported:?}"
+        );
         let observed = scheduler_status(&emr, label, &cluster).await;
         assert_eq!(
             observed,
@@ -194,9 +239,11 @@ async fn the_enforced_queue_depth_is_the_clusters_current_limit() {
             "case {label:?}: a refused submission must not enter the queue, got {observed:?}"
         );
 
-        // Room in the queue is room for work again.
+        // Room in the queue is room for work again. A cancellation takes the run out of
+        // the queue as the call is served — `CANCEL_PENDING` is neither `PENDING` nor
+        // `SUBMITTED` — so the room is there for the next submission, and the slot the held
+        // run occupies means no other run takes it.
         cancel_run(&emr, &cluster, &queued[0]).await.ok(label);
-        wait_for_the_clock();
         let observed = scheduler_status(&emr, label, &cluster).await;
         assert_eq!(
             observed,

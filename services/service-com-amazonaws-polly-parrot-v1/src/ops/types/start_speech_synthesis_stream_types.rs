@@ -47,14 +47,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-polly-parrot-v1.json");
 /// The header-bound half of `StartSpeechSynthesisStreamInput`; `ActionStream` is the
 /// event-stream payload and is decoded frame by frame instead.
 ///
-/// `skip_validation = ["LanguageCode"]`: the same member as the other synthesis inputs
-/// carry, in its `@httpHeader` binding, judged by the operation for the same reason — the
-/// accepted domain of a language code is the service's own and is wider than the model's
-/// enum (`crate::service::validation::refused_language_code`).
+/// `skip_validation = ["LanguageCode", "VoiceId"]`: the same two members the other
+/// synthesis inputs carry, in their `@httpHeader` bindings, judged by the operation for
+/// the same reasons — the accepted domain of a language code is the service's own and is
+/// wider than the model's enum
+/// (`crate::service::validation::refused_language_code`), and the voices a `VoiceId` may
+/// name are the provided ones the enum declares together with the account's custom voices,
+/// whose ids carry the form `CustomVoiceId` gives
+/// (`crate::service::validation::refused_voice_id`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.polly#StartSpeechSynthesisStreamInput",
     unsupported = ["ActionStream"],
-    skip_validation = ["LanguageCode"]
+    skip_validation = ["LanguageCode", "VoiceId"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct StartSpeechSynthesisStreamSettings {

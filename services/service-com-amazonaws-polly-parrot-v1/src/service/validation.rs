@@ -23,9 +23,10 @@
 //! Which values the service ACCEPTS is a different question: a set this service publishes
 //! a statement of may list fewer values than the model declares — that is what Amazon
 //! Polly's own refusal does — and listing a value is not what makes it acceptable. For
-//! `LanguageCode` the accepted domain is WIDER than the model's enum as well, so the
-//! member is judged here rather than by the boundary walk ([`accepts_language_code`] and
-//! [`refused_language_code`], reached from every operation that takes the member).
+//! `LanguageCode` and `VoiceId` the accepted domain is WIDER than the model's enum as well,
+//! so each member is judged here rather than by the boundary walk ([`accepts_language_code`]
+//! and [`refused_language_code`], [`accepts_voice_id`] and [`refused_voice_id`], reached
+//! from every operation that takes the member).
 //!
 //! Two paths reach this module, so a header-bound member and a body member state one
 //! enum's set identically — both from the VIOLATIONS the framework reports, never from a
@@ -42,6 +43,7 @@ use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
 use crate::ops::types::{
     ValidationException, ValidationExceptionField, LANGUAGE_CODE_VALUES, TASK_STATUS_VALUES,
+    VOICE_ID_VALUES,
 };
 
 /// The error code this service answers a request-shape refusal with.
@@ -285,6 +287,71 @@ pub fn refused_language_code(value: Option<&str>) -> Option<String> {
     Some(stated_envelope(std::slice::from_ref(&violation)))
 }
 
+/// How the boundary walk names the `VoiceId` member of a request, in the same convention.
+const VOICE_ID_MEMBER: &str = "voiceId";
+
+/// Whether `value` is a `CustomVoiceId` — the form Amazon Polly mints a custom voice's id
+/// in, and so the form a request may name one of the account's own voices by.
+///
+/// The MODEL's own statement of that form (`smithy_query(query="shape",
+/// shape="CustomVoiceId")`): `^vc-[0-9a-f]+$`, at most 32 characters. Nothing about the
+/// STORE is read here — whether a voice exists under the id is the handler's question
+/// ([`crate::state::SynthesisVoice`]) — so an id of this form that names no voice is a
+/// lookup that found nothing rather than a malformed value.
+#[must_use]
+pub fn is_custom_voice_id(value: &str) -> bool {
+    let Some(hex) = value.strip_prefix("vc-") else {
+        return false;
+    };
+    value.len() <= MAX_CUSTOM_VOICE_ID_CHARACTERS
+        && !hex.is_empty()
+        && hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// The most characters a `CustomVoiceId` carries, as the model's length constraint on that
+/// shape states it.
+const MAX_CUSTOM_VOICE_ID_CHARACTERS: usize = 32;
+
+/// Whether `value` is a `VoiceId` the synthesis operations ACCEPT.
+///
+/// Two domains, because Amazon Polly has two kinds of voice: the voices it PROVIDES, whose
+/// ids the model enumerates, and the CUSTOM voices an account creates, whose ids
+/// `CreateVoice` mints in a form no enum declares ([`is_custom_voice_id`]). A value in
+/// either is resolved against the account's and Region's voices by the handler; a value in
+/// neither names no voice Amazon Polly has at all, and stays the request-shape refusal the
+/// boundary walk would have made for it.
+#[must_use]
+pub fn accepts_voice_id(value: &str) -> bool {
+    VOICE_ID_VALUES.contains(&value) || is_custom_voice_id(value)
+}
+
+/// The sentence a `VoiceId` outside the accepted domain is refused with, or `None` for a
+/// value this service accepts.
+///
+/// The member's enum constraint is off the boundary walk (`skip_validation` on every input
+/// shape that carries it), because the accepted domain is wider than that enum — so this is
+/// where a value outside the wider domain is refused, in the words that walk would have
+/// used: the violation this service states for an enumerated member ([`stated_envelope`]),
+/// naming the enum's own value set.
+#[must_use]
+pub fn refused_voice_id(value: &str) -> Option<String> {
+    if accepts_voice_id(value) {
+        return None;
+    }
+    let violation = Violation {
+        path: VOICE_ID_MEMBER.to_string(),
+        kind: ViolationKind::EnumValue(
+            VOICE_ID_VALUES
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+        ),
+        value: Some(value.to_string()),
+        sensitive: false,
+    };
+    Some(stated_envelope(std::slice::from_ref(&violation)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,5 +529,68 @@ mod tests {
             None,
             "an absent language code is not a refusal"
         );
+    }
+
+    /// RULE: a `VoiceId` is accepted when it names a voice Amazon Polly PROVIDES — one its
+    /// enum declares — or carries the form the model gives a CUSTOM voice's id, and refused
+    /// otherwise with the one sentence the boundary walk words for an enumerated member.
+    ///
+    /// The rows differ along the kind of id, its length, its alphabet and its case, which
+    /// is what the accepted domain is stated over.
+    #[test]
+    fn a_provided_voice_or_a_custom_voice_id_is_accepted_and_nothing_else_is() {
+        // Every id the model declares is one the member accepts.
+        for declared in VOICE_ID_VALUES {
+            assert!(
+                accepts_voice_id(declared),
+                "declared voice {declared:?} must be accepted"
+            );
+        }
+
+        // (case, value, accepted?)
+        let rows: [(&str, &str, bool); 12] = [
+            ("a minted custom id", "vc-9a8fa85dd3", true),
+            ("the shortest custom id the pattern admits", "vc-0", true),
+            ("every hexadecimal digit", "vc-0123456789abcdef", true),
+            (
+                "a custom id at the modelled maximum",
+                "vc-abcdef0123456789abcdef0123456",
+                true,
+            ),
+            (
+                "one character past that maximum",
+                "vc-abcdef0123456789abcdef01234567",
+                false,
+            ),
+            ("the prefix with no hexadecimal at all", "vc-", false),
+            ("a non-hexadecimal character in the id", "vc-0123g", false),
+            ("upper-case hexadecimal", "vc-ABCDEF", false),
+            ("the wrong prefix", "v-0123456789", false),
+            ("no prefix", "0123456789", false),
+            ("a name no provided voice carries", "Nobody", false),
+            ("a provided voice in the wrong case", "joanna", false),
+        ];
+        for (case, value, accepted) in rows {
+            assert_eq!(
+                accepts_voice_id(value),
+                accepted,
+                "case {case:?} ({value:?}): expected accepted={accepted}"
+            );
+            let refusal = refused_voice_id(value);
+            if accepted {
+                assert_eq!(
+                    refusal, None,
+                    "case {case:?}: an accepted value is not refused, got {refusal:?}"
+                );
+            } else {
+                let expected =
+                    stated_envelope(&[enum_violation("voiceId", value, VOICE_ID_VALUES)]);
+                assert_eq!(
+                    refusal.as_deref(),
+                    Some(expected.as_str()),
+                    "case {case:?}: wrong refusal, got {refusal:?}"
+                );
+            }
+        }
     }
 }

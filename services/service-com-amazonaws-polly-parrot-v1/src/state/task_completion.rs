@@ -316,18 +316,18 @@ fn claim_one(
             lexicons.add(&stored.content);
         }
     }
-    let timbre = Timbre::for_gender(store.voice(&voice_id).map(|voice| voice.gender));
+    // WHICH VOICE speaks the output: the voice the task named, resolved against the voices
+    // of the Region the task was started in — the same resolution the start call made — so a
+    // custom voice is read as the voice it is rather than as no voice at all.
+    let voice = store.settled_synthesis_voice(&region, &voice_id, now);
+    let timbre = Timbre::for_gender(voice.as_ref().and_then(|voice| voice.gender.as_deref()));
     // WHO speaks the output, which its samples carry beside the words — the same
     // declaration the synchronous path writes
     // (`crate::ops::synthesize_speech::spoken_pcm`): the voice the task named, reading the
-    // language the task selected for it or the voice's own.
+    // language the task selected for it or that voice's own.
     let speaker = Speaker {
         voice: voice_id.clone(),
-        language: task_language.or_else(|| {
-            store
-                .voice(&voice_id)
-                .map(|voice| voice.language_code.to_string())
-        }),
+        language: task_language.or_else(|| voice.as_ref().map(|voice| voice.language_code.clone())),
     };
 
     let task = store.synthesis_tasks.get_mut(task_id)?;

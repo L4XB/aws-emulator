@@ -29,12 +29,19 @@
 //! * every name in `LexiconNames` is resolved in the lexicon store of the Region the
 //!   request was signed for, and a name that Region does not store is
 //!   `LexiconNotFoundException` (404);
+//! * `VoiceId` names a voice of the account and Region the request was signed for — one
+//!   Amazon Polly provides, whose id the model enumerates, or one `CreateVoice` made,
+//!   whose id carries the form `CustomVoiceId` gives — so a value in neither domain is the
+//!   request-shape refusal naming the enum's value set, and a value in either is RESOLVED
+//!   against that state ([`crate::state::SynthesisVoice`]): an id no voice of the Region
+//!   answers to is `ResourceNotFoundException` (404) naming the voice that was looked for,
+//!   and a custom voice that is not in the status synthesis needs is `ConflictException`
+//!   (409);
 //! * `Engine` is checked against the voice the request names, as the voice catalog
 //!   `DescribeVoices` serves records it, so the two operations cannot disagree: an
 //!   engine the voice does not support is the request-shape refusal
 //!   `ValidationException` (which is what Amazon Polly answers for it, not the modelled
-//!   `EngineNotSupportedException`). A voice the seeded catalog does not carry is not
-//!   narrowed, because that catalog is a stated subset. `LanguageCode` is NOT such a
+//!   `EngineNotSupportedException`). `LanguageCode` is NOT such a
 //!   check: it selects which language a bilingual voice speaks and states no
 //!   requirement on the voice, so a language the chosen voice does not speak is
 //!   synthesized with that voice in its own language rather than refused;
@@ -240,12 +247,10 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-polly-parrot-v1.json");
 #[smithy_macros::operation_error("com.amazonaws.polly#SynthesizeSpeech")]
 #[derive(Debug)]
 pub enum SynthesizeSpeechErrorModeled {
-    // The two errors the model added for CUSTOM voices, declared because the operation
-    // lists them and constructed by nothing here: `VoiceId` targets the model's closed
-    // `VoiceId` enum, so the `vc-` id `CreateVoice` mints is refused by the request
-    // boundary before this handler runs (`crate::service::validation`), and no
-    // synthesis request of this emulator can name a custom voice that is missing or
-    // not yet active.
+    // The two errors the model added for CUSTOM voices. `VoiceId` names a voice of the
+    // account and Region rather than one of the provided voices, so a request can name a
+    // custom voice this Region does not hold (`ResourceNotFoundException`) or one that is
+    // not in the status synthesis needs (`ConflictException`), and both are answered here.
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     EngineNotSupportedException(EngineNotSupportedException),
@@ -1104,6 +1109,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
+        // And the same for `VoiceId`, whose accepted domain is the provided voices the model
+        // enumerates TOGETHER with the form the model gives a custom voice's id: a value in
+        // neither names no voice Amazon Polly has, so it is refused as the value it is,
+        // while a value in either is resolved against the store below.
+        if let Some(message) = crate::service::validation::refused_voice_id(&input.voice_id) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         let content_type = content_type_for(output_format).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(format!(
                 "OutputFormat must be one of {}; got {output_format}",
@@ -1194,9 +1206,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The lexemes of those lexicons, in the order the request named them, are what
         // synthesis applies to the text: a grapheme one of them defines is spoken as
         // that lexeme's replacement.
+        // The Region this request was signed for: where its lexicons and its custom
+        // voices live, so both lookups read the same one.
+        let region = crate::state::request_region(ctx.parts());
         let mut lexicons = lexicon::Lexicons::default();
         if let Some(names) = input.lexicon_names.as_ref() {
-            let region = crate::state::request_region(ctx.parts());
             let guard = state.lock();
             for name in names {
                 let Some(stored) = guard.lexicon(&region, name) else {
@@ -1209,45 +1223,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // `VoiceId` decides which engines the request may name, and the voice catalog
-        // is where that is recorded — so the check reads the same state
-        // `DescribeVoices` reports and the two cannot disagree. The catalog covers every
-        // value the model declares, so every `VoiceId` is narrowed by its own voice's
-        // engines.
-        if let Some(voice) = state.lock().voice(&input.voice_id).copied() {
-            // "Provide an engine that is supported by the voice you select … If a
-            // chosen voice isn't supported by the standard engine, this will result
-            // in an error" (`SynthesizeSpeechInput$Engine`).
-            if !voice.supports_engine(engine) {
-                // Amazon Polly refuses this combination as a REQUEST-SHAPE failure —
-                // HTTP 400 `ValidationException` naming the engine — rather than with
-                // the `EngineNotSupportedException` the model also declares, so a
-                // client that branches on the code takes the request-validation
-                // branch for it.
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "This voice does not support the selected engine: {engine}"
-                )));
-            }
-            // "Optional language code … This is only necessary if using a bilingual
-            // voice, such as Aditi, which can be used for either Indian English
-            // (en-IN) or Hindi (hi-IN)" (`SynthesizeSpeechInput$LanguageCode`): the
-            // member SELECTS the language of a bilingual voice and states no
-            // requirement on the voice, so a value the chosen voice does not speak is
-            // not a refusal — Amazon Polly serves such a request, synthesizing with
-            // the voice the request named. The language is therefore read by the
-            // bilingual voice's own default and never checked against the catalog
-            // here; the modelled `LanguageNotSupportedException` is for a language the
-            // service cannot synthesize at all (see `crate::service::errors`).
+        // WHICH VOICE the request names, which is what the rest of the synthesis reads:
+        // a voice of the account and Region the request was signed for, whether Amazon
+        // Polly provides it or `CreateVoice` made it
+        // ([`crate::state::ComAmazonawsPollyParrotV1State::settled_synthesis_voice`]).
+        // The id is resolved against that state rather than matched against a set of
+        // spellings, so the store decides: an id no voice of this Region answers to is
+        // the modelled `ResourceNotFoundException` (404) naming the voice that was looked
+        // for, and the catalog read below is the same state `DescribeVoices` reports, so
+        // the two operations cannot disagree about a voice.
+        let voice = {
+            let mut guard = state.lock();
+            guard.settled_synthesis_voice(&region, &input.voice_id, ::std::time::SystemTime::now())
+        };
+        let Some(voice) = voice else {
+            return Err(SynthesizeSpeechErrorModeled::ResourceNotFoundException(
+                crate::service::errors::voice_not_found(&input.voice_id),
+            )
+            .into());
+        };
+        // "The request conflicts with the current state of the resource. For a custom
+        // voice, the voice isn't in the status that the operation requires"
+        // (`ConflictException`): a voice that is still being created, or whose creation
+        // failed, cannot speak yet — and a voice Amazon Polly provides has no status, so
+        // it is never this.
+        if !voice.is_ready() {
+            return Err(SynthesizeSpeechErrorModeled::ConflictException(
+                crate::service::errors::conflict(&input.voice_id, crate::state::RESOURCE_TYPE_VOICE),
+            )
+            .into());
         }
+        // "Provide an engine that is supported by the voice you select … If a chosen
+        // voice isn't supported by the standard engine, this will result in an error"
+        // (`SynthesizeSpeechInput$Engine`).
+        if !voice.supports_engine(engine) {
+            // Amazon Polly refuses this combination as a REQUEST-SHAPE failure —
+            // HTTP 400 `ValidationException` naming the engine — rather than with
+            // the `EngineNotSupportedException` the model also declares, so a
+            // client that branches on the code takes the request-validation
+            // branch for it.
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "This voice does not support the selected engine: {engine}"
+            )));
+        }
+        // "Optional language code … This is only necessary if using a bilingual
+        // voice, such as Aditi, which can be used for either Indian English
+        // (en-IN) or Hindi (hi-IN)" (`SynthesizeSpeechInput$LanguageCode`): the
+        // member SELECTS the language of a bilingual voice and states no
+        // requirement on the voice, so a value the chosen voice does not speak is
+        // not a refusal — Amazon Polly serves such a request, synthesizing with
+        // the voice the request named. The language is therefore read by the
+        // voice's own default and never checked against the catalog here; the
+        // modelled `LanguageNotSupportedException` is for a language the service
+        // cannot synthesize at all (see `crate::service::errors`).
 
         // The voice the request named decides the timbre of the speech, read off the
-        // same catalog row its engine and language were checked against.
-        let timbre = render::Timbre::for_gender(
-            state
-                .lock()
-                .voice(&input.voice_id)
-                .map(|voice| voice.gender),
-        );
+        // same row its engine and status were checked against — a custom voice reports no
+        // gender, so it speaks at the timbre of neither.
+        let timbre = render::Timbre::for_gender(voice.gender.as_deref());
         // Reading the document, reading it into phonemes, producing the waveform and
         // encoding it is synchronous, CPU-bound work with no await of its own, so it goes
         // to the BLOCKING pool and the worker serving this request is released while it
@@ -1261,12 +1294,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same catalog row the timbre came from.
         let speaker = Speaker {
             voice: input.voice_id.clone(),
-            language: input.language_code.clone().or_else(|| {
-                state
-                    .lock()
-                    .voice(&input.voice_id)
-                    .map(|voice| voice.language_code.to_string())
-            }),
+            language: input
+                .language_code
+                .clone()
+                .or_else(|| Some(voice.language_code.clone())),
         };
         let job = Synthesis {
             text: input.text.clone(),

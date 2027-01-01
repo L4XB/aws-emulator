@@ -11,12 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-polly-parrot-v1.json");
 
-// `skip_validation = ["LanguageCode"]`: the same member, judged by the handler for the
-// same reason as `start_speech_synthesis_task_types` — its accepted domain is wider than
-// the model's enum, which only the service knows.
+// `skip_validation = ["LanguageCode", "VoiceId"]`: two members the handler judges rather
+// than the boundary walk, because the domain each accepts is the SERVICE's and not the
+// model's enum — `LanguageCode` for the same reason as
+// `start_speech_synthesis_task_types`, and `VoiceId` because the voices a request may name
+// are the provided ones the enum declares TOGETHER with the custom voices of the account,
+// whose ids `CreateVoice` mints in a form no enum carries. Both are judged in the words
+// that walk would have used (`crate::service::validation`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.polly#SynthesizeSpeechInput",
-    skip_validation = ["LanguageCode"]
+    skip_validation = ["LanguageCode", "VoiceId"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct SynthesizeSpeechInput {

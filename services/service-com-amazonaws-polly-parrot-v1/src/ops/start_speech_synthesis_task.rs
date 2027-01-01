@@ -208,11 +208,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-polly-parrot-v1.json");
 #[smithy_macros::operation_error("com.amazonaws.polly#StartSpeechSynthesisTask")]
 #[derive(Debug)]
 pub enum StartSpeechSynthesisTaskErrorModeled {
-    // The two errors the model added for CUSTOM voices, declared because the operation
-    // lists them and constructed by nothing here: `VoiceId` targets the model's closed
-    // `VoiceId` enum, so the `vc-` id `CreateVoice` mints is refused by the request
-    // boundary before this handler runs (`crate::service::validation`), and no task of
-    // this emulator can name a custom voice that is missing or not yet active.
+    // The two errors the model added for CUSTOM voices. `VoiceId` names a voice of the
+    // account and Region rather than one of the provided voices, so a start call can name
+    // a custom voice this Region does not hold (`ResourceNotFoundException`) or one that
+    // is not in the status synthesis needs (`ConflictException`), and both are answered
+    // here — before any task is minted.
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     EngineNotSupportedException(EngineNotSupportedException),
@@ -372,6 +372,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
+        // And the same for `VoiceId`: the provided voices the model enumerates together with
+        // the form the model gives a custom voice's id. Refused BEFORE any task is minted,
+        // so a refused request records nothing.
+        if let Some(message) = crate::service::validation::refused_voice_id(&input.voice_id) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         // The model's own `OutputFormat` domain, read off the same mapping the
         // synchronous path encodes with, so a value outside it is refused here rather
         // than becoming an output location naming a format nothing produces.
@@ -478,25 +484,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The voice decides which engines the request may name, read off the catalog
-        // `DescribeVoices` serves so the two cannot disagree about a voice.
+        // WHICH VOICE the task names: a voice of the account and Region the request was
+        // signed for, whether Amazon Polly provides it or `CreateVoice` made it
+        // (`crate::state::ComAmazonawsPollyParrotV1State::settled_synthesis_voice`) — the
+        // same resolution the synchronous path makes, so the two cannot disagree about
+        // one id. An id no voice of this Region answers to is the modelled "not found",
+        // and a custom voice outside the status synthesis needs is the modelled conflict;
+        // both are refused BEFORE any task is recorded, so a refused request leaves the
+        // store as it was. The voice then decides which engines the request may name.
         // `LanguageCode` is not such a check: it selects the language of a bilingual
         // voice and states no requirement on the voice, so a language the chosen voice
         // does not speak is recorded and synthesized rather than refused — the same
         // reading the synchronous path takes.
         let voice = {
-            let guard = state.lock();
-            guard.voice(&input.voice_id).copied()
+            let mut guard = state.lock();
+            guard.settled_synthesis_voice(&region, &input.voice_id, ::std::time::SystemTime::now())
         };
-        if let Some(voice) = voice {
-            if !voice.supports_engine(engine) {
-                // Amazon Polly refuses this combination as a request-shape failure
-                // rather than with the modelled `EngineNotSupportedException`, which is
-                // how the synchronous path answers it too.
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "This voice does not support the selected engine: {engine}"
-                )));
-            }
+        let Some(voice) = voice else {
+            return Err(
+                StartSpeechSynthesisTaskErrorModeled::ResourceNotFoundException(
+                    crate::service::errors::voice_not_found(&input.voice_id),
+                )
+                .into(),
+            );
+        };
+        if !voice.is_ready() {
+            return Err(StartSpeechSynthesisTaskErrorModeled::ConflictException(
+                crate::service::errors::conflict(&input.voice_id, crate::state::RESOURCE_TYPE_VOICE),
+            )
+            .into());
+        }
+        if !voice.supports_engine(engine) {
+            // Amazon Polly refuses this combination as a request-shape failure
+            // rather than with the modelled `EngineNotSupportedException`, which is
+            // how the synchronous path answers it too.
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "This voice does not support the selected engine: {engine}"
+            )));
         }
 
         // Nothing is left to refuse, so the task is minted and recorded. ONE clock

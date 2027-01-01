@@ -43,6 +43,12 @@ mod custom_voices_and_tags;
 #[path = "voice_catalog/generative_catalog.rs"]
 mod generative_catalog;
 
+/// The suite for WHAT A SYNTHESIS REQUEST'S `VoiceId` NAMES — a voice of this account and
+/// Region, of either origin — which is the same listing read from the synthesis side.
+/// Declared here for the reason above.
+#[path = "voice_catalog/custom_voice_synthesis.rs"]
+mod custom_voice_synthesis;
+
 /// RULE: `DescribeVoices` reports every voice Amazon Polly's published voice list
 /// carries, each exactly once and each with a modelled gender, default language and
 /// non-empty set of supported engines. The model's `VoiceId` enum is the set of ids a

@@ -218,12 +218,11 @@ const REASON_OTHER: &str = "other";
 #[smithy_macros::operation_error("com.amazonaws.polly#StartSpeechSynthesisStream")]
 #[derive(Debug)]
 pub enum StartSpeechSynthesisStreamErrorModeled {
-    // The two errors the model added for CUSTOM voices. Declared because the operation
-    // lists them, and constructed by nothing here: `VoiceId` targets the model's
-    // closed `VoiceId` enum, so a `vc-` id — the id `CreateVoice` mints — is refused by
-    // the request boundary before this handler runs, and no stream of this emulator can
-    // name a custom voice that is missing (`ResourceNotFoundException`) or not yet
-    // active (`ConflictException`).
+    // The two errors the model added for CUSTOM voices. `VoiceId` names a voice of the
+    // account and Region rather than one of the provided voices, so a stream can name a
+    // custom voice this Region does not hold (`ResourceNotFoundException`) or one that is
+    // not in the status synthesis needs (`ConflictException`), and both are answered
+    // before a frame is written.
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceFailureException(ServiceFailureException),
@@ -409,13 +408,13 @@ impl<Eng: Send + Sync + 'static> StartSpeechSynthesisStream<Eng> {
         };
 
         // The two state reads: the lexicons this request names must be stored in the
-        // Region it was signed for, and the voice it names decides which engine it may
-        // ask for — read off the catalog `DescribeVoices` serves, so the two
-        // operations cannot disagree about a voice.
+        // Region it was signed for, and the voice it names is resolved against the voices
+        // of that Region — the state `DescribeVoices` reports, so the two operations
+        // cannot disagree about a voice.
         let state = crate::state::service_state(&*self.engine).ok_or_else(service_failure)?;
+        let region = crate::state::request_region(ctx.parts());
         let mut lexicons = lexicon::Lexicons::default();
         if let Some(names) = settings.lexicon_names.as_ref() {
-            let region = crate::state::request_region(ctx.parts());
             let guard = state.lock();
             let mut missing: Option<String> = None;
             for name in names {
@@ -436,18 +435,36 @@ impl<Eng: Send + Sync + 'static> StartSpeechSynthesisStream<Eng> {
                 ));
             }
         }
-        // The voice catalog is the set of voices the service OFFERS, and it covers every
-        // value of the model's `VoiceId` enum — which the boundary has already narrowed
-        // this value to. It still FAILS CLOSED: a value the enum declares and the
-        // catalog does not know would be this emulator's own fault, and is reported as
-        // one rather than serving a stream whose voice nothing checked.
-        // `SynthesizeSpeech` reads the voice the same way, so the two cannot disagree
-        // about one.
+        // WHICH VOICE the stream names: a voice of the account and Region the request was
+        // signed for, whether Amazon Polly provides it or `CreateVoice` made it
+        // (`crate::state::ComAmazonawsPollyParrotV1State::settled_synthesis_voice`) — the
+        // same resolution `SynthesizeSpeech` makes, so the two cannot disagree about one
+        // id. An id no voice of this Region answers to is the modelled "not found", and a
+        // custom voice outside the status synthesis needs is the modelled conflict; both
+        // are answered before a frame is written.
         let voice = {
-            let guard = state.lock();
-            guard.voice(&settings.voice_id).copied()
+            let mut guard = state.lock();
+            guard.settled_synthesis_voice(
+                &region,
+                &settings.voice_id,
+                ::std::time::SystemTime::now(),
+            )
         };
-        let voice = voice.ok_or_else(service_failure)?;
+        let Some(voice) = voice else {
+            return Err(StartSpeechSynthesisStreamErrorModeled::ResourceNotFoundException(
+                crate::service::errors::voice_not_found(&settings.voice_id),
+            )
+            .into());
+        };
+        if !voice.is_ready() {
+            return Err(StartSpeechSynthesisStreamErrorModeled::ConflictException(
+                crate::service::errors::conflict(
+                    &settings.voice_id,
+                    crate::state::RESOURCE_TYPE_VOICE,
+                ),
+            )
+            .into());
+        }
         if !voice.supports_engine(STREAMING_ENGINE) {
             return Err(field_refusal(
                 "voiceId",
@@ -464,8 +481,9 @@ impl<Eng: Send + Sync + 'static> StartSpeechSynthesisStream<Eng> {
         // same reading `SynthesizeSpeech` takes of its own copy of the member.
         let events = decode_action_stream(protocol, req).await?;
         // The voice the request named decides the timbre of the speech, read off the
-        // same catalog row its engine was checked against.
-        let timbre = render::Timbre::for_gender(Some(voice.gender));
+        // same row its engine was checked against — a custom voice reports no gender, so
+        // it speaks at the timbre of neither.
+        let timbre = render::Timbre::for_gender(voice.gender.as_deref());
         // WHO speaks the stream, which its samples carry beside the words (the same
         // declaration `SynthesizeSpeech` writes, `super::synthesize_speech::spoken_pcm`):
         // the voice the request named, reading the language the request selected for it or
@@ -475,7 +493,7 @@ impl<Eng: Send + Sync + 'static> StartSpeechSynthesisStream<Eng> {
             language: settings
                 .language_code
                 .clone()
-                .or_else(|| Some(voice.language_code.to_string())),
+                .or_else(|| Some(voice.language_code.clone())),
         };
         frame_stream(
             protocol,
@@ -919,9 +937,15 @@ fn settings_from_headers(
         // model's enum, so the member is off the reader's walk (`skip_validation` in
         // `crate::ops::types::start_speech_synthesis_stream_types`) and judged here — in
         // the same words, so a header-bound language code and a body-bound one of another
-        // operation are refused alike.
-        match crate::service::validation::refused_language_code(settings.language_code.as_deref())
+        // operation are refused alike. `VoiceId` is off that walk for the same reason —
+        // its domain is the provided voices together with the form of a custom voice's id
+        // — and is judged the same way.
+        if let Some(message) =
+            crate::service::validation::refused_language_code(settings.language_code.as_deref())
         {
+            return Err(message);
+        }
+        match crate::service::validation::refused_voice_id(&settings.voice_id) {
             Some(message) => Err(message),
             None => Ok(settings),
         }

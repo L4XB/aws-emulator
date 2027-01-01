@@ -16,15 +16,22 @@ use crate::service::types_local::StartedSynthesisTask;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-polly-parrot-v1.json");
 
-// `skip_validation = ["LanguageCode"]`: the member's accepted domain is WIDER than the
-// `LanguageCode` enum the model declares — a language this service speaks, in any region
-// spelling of it — so the constraint comes off the boundary walk and the handler judges
-// the value, in the very words that walk would have used
-// (`crate::service::validation::refused_language_code`). It drops only this member's
-// constraint traits; every other member of the shape is still walked.
+// `skip_validation = ["LanguageCode", "VoiceId"]`: two members whose accepted domain is
+// the SERVICE's rather than the enum the model declares, so the constraint comes off the
+// boundary walk and the handler judges the value.
+//
+// `LanguageCode`'s domain is WIDER than its enum — a language this service speaks, in any
+// region spelling of it — and a value outside it is refused in the very words that walk
+// would have used (`crate::service::validation::refused_language_code`). `VoiceId`'s domain
+// is wider too: the voices Amazon Polly PROVIDES, whose ids the enum declares, together
+// with the CUSTOM voices of the account, whose ids `CreateVoice` mints in the form
+// `CustomVoiceId` gives (`crate::service::validation::refused_voice_id`), after which the
+// voice store decides whether such an id names a voice at all
+// (`crate::state::SynthesisVoice`). Each drops only its own member's constraint traits;
+// every other member of the shape is still walked.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.polly#StartSpeechSynthesisTaskInput",
-    skip_validation = ["LanguageCode"]
+    skip_validation = ["LanguageCode", "VoiceId"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct StartSpeechSynthesisTaskInput {

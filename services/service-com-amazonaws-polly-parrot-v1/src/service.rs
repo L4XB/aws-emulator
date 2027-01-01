@@ -259,8 +259,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 ///   and the value that failed, so it is worded where the refusal is made
 ///   ([`crate::service::validation`]) rather than fixed per code here;
 /// * `ResourceNotFoundException` — its message NAMES the resource that was looked for,
-///   as the request named it ([`errors::resource_not_found_message`]), so it too is a
-///   function of the request rather than of the code alone.
+///   as the request named it ([`errors::resource_not_found_message`] for a lookup by ARN,
+///   [`errors::voice_not_found_message`] for a lookup of a voice by its id), so it too is
+///   a function of the request rather than of the code alone.
 pub mod errors {
     #[allow(unused_imports)]
     use crate::ops::types::*;
@@ -514,6 +515,34 @@ pub mod errors {
             message: resource_not_found_message(requested),
             resource_id: resource_id.to_string(),
             resource_type: resource_type.to_string(),
+        }
+    }
+
+    /// How a VOICE that was looked up and not found is worded: the fixed text, with the
+    /// `VoiceId` the request carried in the middle of it.
+    ///
+    /// OBSERVED: a synthesis call naming a voice this account and Region does not hold is
+    /// answered "Voice <the id the request carried> does not exist". The synthesis
+    /// operations look a voice up BY ITS ID, so the sentence names the voice, exactly as
+    /// the ARN-taking operations' own sentence names the resource their ARN addressed
+    /// ([`resource_not_found_message`]) — one message per kind of lookup, not one per
+    /// operation.
+    #[must_use]
+    pub fn voice_not_found_message(voice_id: &str) -> String {
+        format!("Voice {voice_id} does not exist")
+    }
+
+    /// No voice of this account and Region answers to the `VoiceId` the request named.
+    ///
+    /// The three members the shape requires: the sentence above, the id the request
+    /// carried and the type of the resource that was looked for — which is a voice, so it
+    /// is the model's own `ResourceType` value for one.
+    #[must_use]
+    pub fn voice_not_found(voice_id: &str) -> ResourceNotFoundException {
+        ResourceNotFoundException {
+            message: voice_not_found_message(voice_id),
+            resource_id: voice_id.to_string(),
+            resource_type: crate::state::RESOURCE_TYPE_VOICE.to_string(),
         }
     }
 

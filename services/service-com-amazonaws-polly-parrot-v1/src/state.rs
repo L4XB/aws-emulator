@@ -57,6 +57,11 @@ pub mod custom_voices;
 /// WHICH resource a caller-supplied ARN addresses, and what a tag set has to satisfy.
 pub mod resource_tags;
 
+/// WHICH VOICE a synthesis request's `VoiceId` names, whoever created it.
+pub mod synthesis_voice;
+
+pub use synthesis_voice::SynthesisVoice;
+
 pub use custom_voices::{
     described_custom_voice, mint_custom_voice_id, provided_voice, reported_custom_voice,
     settle_voice_status, CustomVoiceKey, PendingVoiceStatus, StoredCustomVoice, StoredEncryption,

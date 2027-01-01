@@ -21,20 +21,29 @@
 //! a month past that grace — so each row's expectation is read off BOTH bounds
 //! ([`past_the_billing_grace`]) rather than off the band alone, which is what
 //! makes these rows answer the same on every day of the calendar.
+//!
+//! The handler reads the real clock, so the rows above meet only the day the run falls on;
+//! the table at the end of this file drives the same window over the positions in a month
+//! the test DOES choose.
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::state::BILLING_CYCLE_GRACE_SECS;
+use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::state::{
+    usage_instant_problem, BATCH_METER_USAGE_WINDOW, BILLING_CYCLE_GRACE_SECS, METER_USAGE_WINDOW,
+};
 
 use super::*;
 
-/// One row: the operation, how old the reported instant is, and whether the call must be
-/// refused as out of range.
+/// One row: the operation, how old the reported instant is, and whether the reported
+/// instant's AGE alone puts the call out of range.
 struct EdgeRow {
     case: &'static str,
     operation: &'static str,
     /// The reported instant's age in seconds, as of the second the handler reads.
     age_secs: i64,
+    /// Whether that age is past the end of the operation's own band. The billing month
+    /// the instant falls in can put a younger instant out of range as well
+    /// ([`past_the_billing_grace`]).
     refused: bool,
 }
 
@@ -212,6 +221,10 @@ fn past_the_billing_grace(operation: &str, timestamp: i64, now: i64) -> bool {
 /// from there on, with the end of the band decided by how that operation's model words
 /// it — so the edge second is metered by `MeterUsage` and answered
 /// `TimestampOutOfBoundsException` by `BatchMeterUsage`.
+///
+/// A `BatchMeterUsage` record inside the band is metered unless the billing month it is
+/// dated in has stopped taking records, which the few hours of a first-of-the-month after
+/// 06:00 UTC are the only position in a month for ([`past_the_billing_grace`]).
 #[tokio::test]
 async fn each_band_ends_where_its_own_operation_documents_it() {
     for row in edge_rows() {
@@ -282,6 +295,152 @@ async fn each_band_ends_where_its_own_operation_documents_it() {
             stored,
             vec![timestamp],
             "case {case:?}: the ledger holds the instant that was metered, got {stored:?}"
+        );
+    }
+}
+
+/// One second of the calendar the window is judged as of, named by where in a month it
+/// sits.
+struct CalendarRow {
+    case: &'static str,
+    /// The second the judgement is taken at, as whole UTC seconds.
+    now: &'static str,
+}
+
+/// One epoch second from a row's UTC text of whole seconds.
+fn utc_second(text: &str) -> i64 {
+    chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%SZ")
+        .unwrap_or_else(|e| panic!("{text:?} names a UTC instant ({e})"))
+        .and_utc()
+        .timestamp()
+}
+
+/// The seconds a judgement is taken at, spanning the positions in a month the two bounds on
+/// a `BatchMeterUsage` record can meet each other in: the middle of a month, where the band
+/// is the only bound; the first day of a month either side of 06:00 UTC, where the month
+/// just ended stops taking records; the rest of that first day, where it stays shut; and
+/// the second day, where the band is once more the only bound. The months differ in the
+/// length of the one before them (30 days, 31 days, 28 and 29 in February) and one crosses
+/// a year.
+fn calendar_rows() -> Vec<CalendarRow> {
+    vec![
+        CalendarRow {
+            case: "the middle of a month",
+            now: "2026-03-15T12:00:00Z",
+        },
+        CalendarRow {
+            case: "the first of a month, a second before the grace period ends",
+            now: "2026-03-01T05:59:59Z",
+        },
+        CalendarRow {
+            case: "the first of a month, the second the grace period ends",
+            now: "2026-03-01T06:00:00Z",
+        },
+        CalendarRow {
+            case: "the first of a month, a second after the grace period ended",
+            now: "2026-03-01T06:00:01Z",
+        },
+        CalendarRow {
+            case: "the last second of the first of a month",
+            now: "2026-03-01T23:59:59Z",
+        },
+        CalendarRow {
+            case: "the first second of the second day of a month",
+            now: "2026-03-02T00:00:00Z",
+        },
+        CalendarRow {
+            case: "the first of a month following a 30-day one",
+            now: "2026-05-01T09:30:00Z",
+        },
+        CalendarRow {
+            case: "the first of March in a leap year",
+            now: "2024-03-01T09:30:00Z",
+        },
+        CalendarRow {
+            case: "the first of January, the month before it in another year",
+            now: "2027-01-01T08:00:00Z",
+        },
+    ]
+}
+
+/// What the documented window says about a `BatchMeterUsage` record, restated by the test:
+/// an instant in the future is out of range, an instant 24 hours or more after its event is
+/// out of range ("Usage records aren't accepted 24 hours or more after an event"), and so is
+/// one dated in a billing month that has stopped taking records
+/// ([`past_the_billing_grace`]).
+fn batch_window_refuses(timestamp: i64, now: i64) -> bool {
+    timestamp > now
+        || now - timestamp >= BATCH_METER_USAGE_BACKDATING_SECS
+        || past_the_billing_grace("BatchMeterUsage", timestamp, now)
+}
+
+/// Both bounds on a `BatchMeterUsage` record hold at every position in a month, and the
+/// instant this suite backdates a record to ([`super::backdated_inside_the_billing_cycle`])
+/// is inside the window at every one of them.
+///
+/// The handler reads the real clock, so the wire table above meets whichever position in a
+/// month the run falls on; these rows drive the same window over positions the test chooses,
+/// crossed with how old the reported instant is.
+#[test]
+fn the_window_holds_at_every_position_in_a_month() {
+    // How old the reported instant is, crossed with every row: an instant in the future,
+    // one just reported, one at `MeterUsage`'s band, one deep in the band, and the three
+    // seconds around `BatchMeterUsage`'s own edge.
+    let ages: &[i64] = &[
+        -3600,
+        60,
+        METER_USAGE_BACKDATING_SECS,
+        23 * 3600,
+        BATCH_METER_USAGE_BACKDATING_SECS - 1,
+        BATCH_METER_USAGE_BACKDATING_SECS,
+        BATCH_METER_USAGE_BACKDATING_SECS + 1,
+    ];
+
+    for row in calendar_rows() {
+        let case = row.case;
+        let now = utc_second(row.now);
+
+        for age in ages {
+            let timestamp = now - age;
+            let expected = batch_window_refuses(timestamp, now).then(|| {
+                format!(
+                    "Timestamp {} is out of allowed range",
+                    utc_instant_text(timestamp)
+                )
+            });
+            let actual = usage_instant_problem(timestamp, now, BATCH_METER_USAGE_WINDOW);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} at {age} seconds old: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        // `MeterUsage`'s own band reaches its edge wherever in a month the call falls: the
+        // six hours it may reach back over never leave the month a closed one has handed
+        // over to.
+        let at_the_meter_edge =
+            usage_instant_problem(now - METER_USAGE_BACKDATING_SECS, now, METER_USAGE_WINDOW);
+        assert_eq!(
+            at_the_meter_edge, None,
+            "case {case:?}: six hours after the event is inside MeterUsage's band, got {at_the_meter_edge:?}"
+        );
+
+        // The instant a case whose subject is not the window backdates its record to: inside
+        // the window here, and as far back as this position in the month lets it be — either
+        // the age it asked for, or the oldest second the window still admits.
+        let deep = backdated_inside_the_billing_cycle(now, 23 * 3600);
+        let problem = usage_instant_problem(deep, now, BATCH_METER_USAGE_WINDOW);
+        assert_eq!(
+            problem, None,
+            "case {case:?}: the backdated instant {} is inside the window, got {problem:?}",
+            utc_instant_text(deep)
+        );
+        let second_earlier = usage_instant_problem(deep - 1, now, BATCH_METER_USAGE_WINDOW);
+        assert!(
+            deep == now - 23 * 3600 || second_earlier.is_some(),
+            "case {case:?}: the backdated instant is 23 hours back, or the oldest second the \
+             window admits, got {} with {second_earlier:?} a second earlier",
+            utc_instant_text(deep)
         );
     }
 }

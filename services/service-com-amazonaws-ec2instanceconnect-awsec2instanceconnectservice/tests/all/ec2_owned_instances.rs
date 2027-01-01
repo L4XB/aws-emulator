@@ -652,3 +652,271 @@ async fn a_serial_console_push_reads_the_account_status_and_the_instance_type_fr
          serial console does not support, got {status} {body}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Relocated from the router's own test target, whose single test binary links every service
+// crate of the workspace and has to stay inside the x86-64 link budget. The rule below needs
+// this service and Amazon EC2 — which this crate depends on already, because the account's
+// serial-console grant is EC2's own fact — so it belongs in this crate's test binary, where
+// `Emulator` mounts both on one engine exactly as `core/router/src/lib.rs` mounts them.
+// ---------------------------------------------------------------------------
+
+/// The OS user the ungated `SendSSHPublicKey` of each row names.
+const OS_USER: &str = "ec2-user";
+
+/// The message AWS words `EC2InstanceNotFoundException` with.
+const NOT_FOUND_MESSAGE: &str = "Instance not found.";
+
+/// The HTTP status this service puts on a client error.
+const CLIENT_ERROR_STATUS: u16 = 400;
+
+/// EC2's own account-level serial-console toggles, which own that one fact.
+const GRANT_ACTION: &str = "EnableSerialConsoleAccess";
+const REVOKE_ACTION: &str = "DisableSerialConsoleAccess";
+
+/// The refusal AWS words for an account with no serial-console grant: fixed text, with the
+/// account the call was made under as its only variable part.
+fn access_disabled_message() -> String {
+    format!(
+        "The account ({}) is not authorized to use the EC2 Serial Console. To authorize the \
+         account, run the EnableSerialConsoleAccess API.",
+        engine::emulator_account_id()
+    )
+}
+
+/// One row of the account-gate table: the account-level toggles EC2 is asked to run before
+/// this row's pushes, and the grant the account holds afterwards.
+struct GateRow {
+    case: &'static str,
+    /// EC2 actions run in order before the pushes, newest last. The empty list is the
+    /// account's own starting value, where nothing has been granted yet.
+    toggles: &'static [&'static str],
+    /// Whether the account then has serial-console access.
+    access_granted: bool,
+}
+
+/// Look again at EC2's own `GetSerialConsoleAccessStatus` until it reports `expected`, which is
+/// the grant the account holds once the row's toggles have been run. The CONDITION ends the
+/// wait, never a measured duration.
+async fn until_access_is(emulator: &Emulator, case: &str, expected: bool) {
+    let deadline = Instant::now() + GENEROUS_DEADLINE;
+    loop {
+        let reported = emulator
+            .ec2(case, "GetSerialConsoleAccessStatus", &[])
+            .await;
+        let enabled = elements(&reported, "serialConsoleAccessEnabled")
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        if enabled == expected.to_string() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: EC2 must report serialConsoleAccessEnabled {expected}, got \
+             {enabled:?} in {reported}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// RULE: the account's EC2 serial-console grant is ONE fact, owned by Amazon EC2 — the setting
+/// `EnableSerialConsoleAccess` and `DisableSerialConsoleAccess` move and
+/// `GetSerialConsoleAccessStatus` reports — so `SendSerialConsoleSSHPublicKey` is decided by
+/// the status EC2 reports AT THE TIME OF THE CALL, before anything about the instance is
+/// reported: while the account has no grant the push is refused
+/// `SerialConsoleAccessDisabledException` whatever instance id it names, and once the account
+/// HAS the grant the identical request falls through to the instance decisions. The setting
+/// gates that push only: `SendSSHPublicKey` names no serial console and is unaffected by it.
+///
+/// The rows span every way the account's grant can stand when a push arrives (its starting
+/// value, granted, granted again, revoked, revoked-then-granted, granted-then-revoked),
+/// crossed with the two instance answers behind the gate, and every row leaves this service's
+/// own copy of the toggle set to the OPPOSITE of EC2's status, so a push that read a per-crate
+/// copy rather than the owner's status cannot pass any row.
+#[tokio::test]
+async fn the_serial_console_push_gates_on_the_account_grant_amazon_ec2_reports() {
+    let rows = [
+        GateRow {
+            case: "the account's starting value, with no grant ever asked for",
+            toggles: &[],
+            access_granted: false,
+        },
+        GateRow {
+            case: "after EnableSerialConsoleAccess",
+            toggles: &[GRANT_ACTION],
+            access_granted: true,
+        },
+        GateRow {
+            case: "after a second EnableSerialConsoleAccess over a granted account",
+            toggles: &[GRANT_ACTION],
+            access_granted: true,
+        },
+        GateRow {
+            case: "after DisableSerialConsoleAccess revokes the grant again",
+            toggles: &[REVOKE_ACTION],
+            access_granted: false,
+        },
+        GateRow {
+            case: "after a revoke and a grant in the same row",
+            toggles: &[REVOKE_ACTION, GRANT_ACTION],
+            access_granted: true,
+        },
+        GateRow {
+            case: "after a grant and a revoke in the same row",
+            toggles: &[GRANT_ACTION, REVOKE_ACTION],
+            access_granted: false,
+        },
+    ];
+
+    let emulator = Emulator::new();
+    let state = emulator.connect_state();
+    let (instance_id, _) = emulator
+        .launch("the instance every row pushes at", NITRO_INSTANCE_TYPE)
+        .await;
+    emulator
+        .until_running("the instance every row pushes at", &instance_id)
+        .await;
+
+    for row in &rows {
+        let case = row.case;
+
+        for toggle in row.toggles {
+            let answered = emulator.ec2(case, toggle, &[]).await;
+            let reported = elements(&answered, "serialConsoleAccessEnabled")
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            // Each toggle answers the grant IT leaves behind, whatever the account held before
+            // it: a grant from `EnableSerialConsoleAccess`, none from its opposite.
+            let left_behind = *toggle == GRANT_ACTION;
+            assert_eq!(
+                reported,
+                left_behind.to_string(),
+                "case {case:?}: EC2 {toggle} must answer with the grant it leaves behind, got \
+                 {reported:?} in {answered}"
+            );
+        }
+        until_access_is(&emulator, case, row.access_granted).await;
+
+        // This service's own copy of the toggle is left at the OPPOSITE of what EC2 reports: a
+        // push decided by a per-crate copy rather than by the owner's status answers the other
+        // side of the gate in every row below.
+        state.lock().serial_console_access_enabled = !row.access_granted;
+
+        // The id EC2 holds no instance under separates the account gate from the instance
+        // lookup behind it: refused for the ACCOUNT while there is no grant, and not found
+        // once there is one — the identical request either way.
+        let (unknown_status, unknown_body) = emulator
+            .connect(
+                SEND_SERIAL,
+                &json!({
+                    "InstanceId": UNKNOWN_INSTANCE_ID,
+                    "SerialPort": ec2ic::state::SERIAL_CONSOLE_PORT,
+                    "SSHPublicKey": ssh_key("gate-unknown"),
+                }),
+            )
+            .await;
+        let (expected_code, expected_message) = if row.access_granted {
+            (
+                "EC2InstanceNotFoundException",
+                NOT_FOUND_MESSAGE.to_string(),
+            )
+        } else {
+            (
+                "SerialConsoleAccessDisabledException",
+                access_disabled_message(),
+            )
+        };
+        assert_eq!(
+            error_code(&unknown_body),
+            expected_code,
+            "case {case:?}: a serial-console push for an id EC2 holds no instance under must \
+             answer {expected_code}, got {unknown_status} {unknown_body}"
+        );
+        assert_eq!(
+            message(&unknown_body),
+            expected_message,
+            "case {case:?}: the refusal must carry the message AWS words it with, got \
+             {unknown_body}"
+        );
+        assert_eq!(
+            unknown_status, CLIENT_ERROR_STATUS,
+            "case {case:?}: the refusal must carry the status this service puts on a client \
+             error, got {unknown_status} {unknown_body}"
+        );
+
+        // ... and the running, serial-console-capable instance EC2 really holds: refused for
+        // the account while there is no grant, served once there is one.
+        let serial_material = ssh_key(case);
+        let (status, body) = emulator
+            .connect(
+                SEND_SERIAL,
+                &json!({
+                    "InstanceId": &instance_id,
+                    "SerialPort": ec2ic::state::SERIAL_CONSOLE_PORT,
+                    "SSHPublicKey": &serial_material,
+                }),
+            )
+            .await;
+        if row.access_granted {
+            assert_eq!(
+                (status, body.get("Success").and_then(Value::as_bool)),
+                (200, Some(true)),
+                "case {case:?}: a granted account's serial-console push must be served, got \
+                 {status} {body}"
+            );
+            // The success is backed by the key really stored against that instance and port.
+            let stored = state
+                .lock()
+                .active_serial_console_key(
+                    &instance_id,
+                    ec2ic::state::SERIAL_CONSOLE_PORT,
+                    Instant::now(),
+                )
+                .map(|pushed| pushed.public_key.clone());
+            assert_eq!(
+                stored.as_deref(),
+                Some(serial_material.as_str()),
+                "case {case:?}: the pushed serial-console key must be readable from state, got \
+                 {stored:?}"
+            );
+        } else {
+            assert_eq!(
+                error_code(&body),
+                "SerialConsoleAccessDisabledException",
+                "case {case:?}: an account with no grant must be refused even for an instance \
+                 EC2 holds, got {status} {body}"
+            );
+            assert_eq!(
+                message(&body),
+                access_disabled_message(),
+                "case {case:?}: the refusal must carry the message AWS words it with, got {body}"
+            );
+            assert_eq!(
+                status, CLIENT_ERROR_STATUS,
+                "case {case:?}: the refusal must carry the status this service puts on a client \
+                 error, got {status} {body}"
+            );
+        }
+
+        // The account-level serial-console grant gates the SERIAL-CONSOLE push only: a plain
+        // `SendSSHPublicKey` names no serial console, so it is served in every row.
+        let (ssh_status, ssh_body) = emulator
+            .connect(
+                SEND_SSH,
+                &json!({
+                    "InstanceId": &instance_id,
+                    "InstanceOSUser": OS_USER,
+                    "SSHPublicKey": ssh_key("gate-ssh"),
+                }),
+            )
+            .await;
+        assert_eq!(
+            (ssh_status, ssh_body.get("Success").and_then(Value::as_bool)),
+            (200, Some(true)),
+            "case {case:?}: SendSSHPublicKey is not gated by the account's serial-console \
+             grant, got {ssh_status} {ssh_body}"
+        );
+    }
+}

@@ -119,7 +119,10 @@ fn both_identifiers_rows(now: i64) -> Vec<BothIdentifiersRow> {
             case: "an agreement naming its buyer by the legacy identifier, a decimal quantity",
             product_code: PRODUCT.to_string(),
             records: vec![json!({
-                "Timestamp": now - 23 * 3600,
+                // Far back in the band, but never beyond what the billing cycle still
+                // admits on the day the test runs: this row is refused for the member it
+                // named, so its instant must not be what refuses it on the first of a month.
+                "Timestamp": backdated_inside_the_billing_cycle(now, 23 * 3600),
                 "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
                 "Dimension": DIMENSIONS[1],
                 "QuantityAsDecimal": "2.5",

@@ -1460,3 +1460,150 @@ async fn reported_endpoint_urls_lead_back_to_this_emulator() {
         );
     }
 }
+
+/// The `iss` claim of one token the pool minted, read with this workspace's own reading of a
+/// compact JWS rather than a second decoder written here.
+fn issuer_claim(case: &str, token: &str) -> String {
+    let read = service_common::jwt::read_unsecured(token)
+        .unwrap_or_else(|defect| panic!("case {case:?}: {token:?} is a compact JWS ({defect:?})"));
+    read.claim_str("iss")
+        .unwrap_or_else(|| panic!("case {case:?}: a minted token carries a string iss claim"))
+        .to_string()
+}
+
+/// RULE: the OIDC issuer this service reports for ANOTHER service's resource is the issuer
+/// that resource publishes — so the `issuer` of a Cognito user-pool identity source, and the
+/// deprecated `details.discoveryUrl` it replaced, are the very string the named pool stamps
+/// into the `iss` claim of every token it mints. One pool has ONE issuer, whichever side of
+/// the emulator is asked, and a source whose pool is GONE still reports the issuer its stored
+/// ARN names, which is the member the model requires of it.
+///
+/// The rows span what the rule generalises over: TWO pools (so a reported issuer names its
+/// own pool rather than the emulator), both tokens a sign-in mints (the access token and the
+/// identity token), both readers of a stored source (`GetIdentitySource` and
+/// `ListIdentitySources`), and a pool deleted out from under its source.
+///
+/// Relocated here from the router's own test target, whose single test binary links every
+/// service crate of the workspace and has to stay inside the x86-64 link budget: this rule
+/// needs this service and the user-pool service this crate already depends on — both of which
+/// [`super::harness::router`] mounts on one engine, exactly as the emulator's own binary
+/// mounts them — so it belongs in this crate's test binary.
+#[tokio::test]
+async fn an_identity_source_reports_the_issuer_its_user_pool_mints_tokens_under() {
+    let router = super::harness::router();
+
+    // (the case, the pool, the source's store, the issuer the source reports)
+    let mut reported: Vec<(&str, String, String, String)> = Vec::new();
+    for case in ["the first pool of the store", "a second pool beside it"] {
+        let pool = super::harness::user_pool(&router, &format!("issuer-pool-{}", reported.len()))
+            .await;
+        let client = super::is_authorized_with_token::app_client(
+            &router,
+            &pool,
+            &format!("issuer-app-{}", reported.len()),
+        )
+        .await;
+        let signed_in = super::is_authorized_with_token::sign_in(
+            &router,
+            &pool,
+            &client,
+            "issuer-user",
+            &[],
+            &json!([]),
+        )
+        .await;
+        // A policy store holds ONE identity source, so each pool's source gets a store of its
+        // own: the issuer a read reports is the POOL's and names no store.
+        let store = store(&router).await;
+        let source = super::is_authorized_with_token::identity_source(
+            &router,
+            &store,
+            &pool,
+            &[&client],
+            None,
+        )
+        .await;
+
+        let read = ok(
+            &router,
+            "GetIdentitySource",
+            &json!({ "policyStoreId": &store, "identitySourceId": &source }),
+        )
+        .await;
+        let (issuer, discovery_url) = reported_endpoint_urls(case, "GetIdentitySource", &read);
+        assert_eq!(
+            discovery_url, issuer,
+            "case {case:?}: the deprecated discoveryUrl carries the reported issuer {issuer:?}, \
+             got {discovery_url:?}"
+        );
+
+        // What the POOL says: every token that sign-in minted claims the same issuer.
+        for (token_case, token) in [
+            ("the access token of a sign-in", &signed_in.access_token),
+            ("the identity token of a sign-in", &signed_in.id_token),
+        ] {
+            let claimed = issuer_claim(token_case, token);
+            assert_eq!(
+                claimed, issuer,
+                "case {case:?}: {token_case} must claim the issuer the source reports \
+                 {issuer:?}, got {claimed:?}"
+            );
+        }
+
+        // The other reader of a stored source reports that same issuer.
+        let listed = ok(
+            &router,
+            "ListIdentitySources",
+            &json!({ "policyStoreId": &store }),
+        )
+        .await;
+        let item = listed["identitySources"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|item| item["identitySourceId"] == json!(source))
+            .unwrap_or_else(|| panic!("case {case:?}: {source} must be listed, got {listed}"));
+        let (listed_issuer, listed_discovery) =
+            reported_endpoint_urls(case, "ListIdentitySources", &item);
+        assert_eq!(
+            (listed_issuer.as_str(), listed_discovery.as_str()),
+            (issuer.as_str(), issuer.as_str()),
+            "case {case:?}: ListIdentitySources reports the same issuer in both members, \
+             expected {issuer:?}"
+        );
+
+        reported.push((case, pool, store, issuer));
+    }
+
+    // One issuer per POOL, not one per emulator.
+    assert_ne!(
+        reported[0].3, reported[1].3,
+        "two pools must report two issuers, got {:?} twice",
+        reported[0].3
+    );
+
+    // A pool that is GONE publishes nothing, and the source still reports the member the model
+    // requires: the issuer the ARN it stored names.
+    let (case, pool, store, issuer) = reported[1].clone();
+    super::harness::delete_user_pool(&router, &pool).await;
+    let sources = ok(
+        &router,
+        "ListIdentitySources",
+        &json!({ "policyStoreId": &store }),
+    )
+    .await;
+    let orphaned = sources["identitySources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: the source outlives its pool, got {sources}"));
+    let (after, _) = reported_endpoint_urls(case, "ListIdentitySources after DeleteUserPool", &orphaned);
+    assert_eq!(
+        after, issuer,
+        "case {case:?}: a source whose pool is gone reports the issuer its stored ARN names \
+         {issuer:?}, got {after:?}"
+    );
+}

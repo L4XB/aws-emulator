@@ -593,3 +593,6 @@ pub const DELETE_WORKLOAD_IDENTITY_TEMPLATE_ATTESTATION_POLICY: &str =
 
 /// `iam:DeleteWorkloadIdentityTemplate`.
 pub const DELETE_WORKLOAD_IDENTITY_TEMPLATE: &str = "iam:DeleteWorkloadIdentityTemplate";
+
+/// `iam:ListWorkloadIdentityTemplateTags`.
+pub const LIST_WORKLOAD_IDENTITY_TEMPLATE_TAGS: &str = "iam:ListWorkloadIdentityTemplateTags";

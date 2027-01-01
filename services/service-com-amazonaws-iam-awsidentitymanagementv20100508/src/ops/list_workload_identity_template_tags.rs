@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListWorkloadIdentityTemplateTags
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListWorkloadIdentityTemplateTags`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListWorkloadIdentityTemplateTags::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the tags attached to one workload identity template, as a page of its own tag
+//! set: what the template persists, sorted by tag key, paged by `MaxItems`/`Marker`.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +160,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListWorkloadIdentityTemplateTags` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListWorkloadIdentityTemplateTagsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListWorkloadIdentityTemplateTags"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListWorkloadIdentityTemplateTagsErrorModeled::ServiceFailureException(
+                    ServiceFailureException {
+                        message: Some("the IAM store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The page resumes strictly after the POSITION the marker names in THIS template's
+        // tag order, so a token this service did not issue while paging this template's tags
+        // is refused as a request-validation fault — the code IAM answers a pagination marker
+        // it did not issue with — rather than read as "start from the beginning".
+        let scope = crate::state::entity_tags_marker_scope(&input.workload_identity_template_arn);
+        let resume_after = match &input.marker {
+            Some(marker) => match crate::state::decode_marker(&scope, marker) {
+                Some(key) => Some(key),
+                None => {
+                    return Err(crate::scaffolded::Scaffolded::validation_error(
+                        crate::state::INVALID_MARKER,
+                    ))
+                }
+            },
+            None => None,
+        };
+        // `maxItemsType` is range 1..1000 and the boundary validator has already refused
+        // anything outside it, so the only choice left here is the page size for an absent
+        // `MaxItems`: unlike IAM's older listings this member publishes no default — "there
+        // is no default value, so a request that omits this parameter leaves the page size to
+        // the service" (`$MaxItems`) — and a tag set is itself bounded by the tags one IAM
+        // resource may carry ([`crate::state::MAX_TAGS_PER_ENTITY`]), so the whole set is what
+        // the service reports when the caller asked for no page size. `.max(1)` is what makes
+        // the cast of a supplied size lossless.
+        let page_size = input
+            .max_items
+            .map_or(crate::state::MAX_TAGS_PER_ENTITY, |size| {
+                size.max(1) as usize
+            });
+
+        // A read: it reports the tags the template persists and writes nothing, so a later
+        // caller sees exactly what this one did.
+        let store = state.lock();
+
+        // IAM authorizes its own API: the caller's identity-based policies are evaluated
+        // before any tag is reported, and before the store is consulted for the template, so a
+        // caller that may not read a template's tags learns that it may not rather than
+        // whether the collection holds that template. The decision is made on the ARN the
+        // request addresses, while the refusal NAMES the entity that ARN identifies — the same
+        // wording the other readers of this resource carry.
+        crate::state::authorization::authorize_named(
+            &store,
+            ctx,
+            crate::state::authorization::LIST_WORKLOAD_IDENTITY_TEMPLATE_TAGS,
+            &input.workload_identity_template_arn,
+            &format!(
+                "{} {}",
+                crate::state::WORKLOAD_IDENTITY_TEMPLATE_RESOURCE_TYPE,
+                input.workload_identity_template_arn
+            ),
+        )?;
+
+        // A template is held under its ARN, so the ARN the request carries resolves it
+        // directly; an ARN the collection holds no template under names no template whose tags
+        // could be reported, which is the modelled client error this operation declares —
+        // worded as every read of this resource words that absence.
+        let Some(template) = store
+            .workload_identity_templates
+            .get(&input.workload_identity_template_arn)
+        else {
+            return Err(
+                ListWorkloadIdentityTemplateTagsErrorModeled::NoSuchEntityException(
+                    NoSuchEntityException {
+                        message: Some(crate::state::workload_identity_template_not_found(
+                            &input.workload_identity_template_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let page = crate::state::tag_page(
+            template.tags.as_ref(),
+            &scope,
+            resume_after.as_deref(),
+            page_size,
+        );
+        Ok(ListWorkloadIdentityTemplateTagsOutput {
+            // "If no tags are attached to the specified resource, the response contains an
+            // empty list" — the member is required, and empty is that answer.
+            tags: page.tags,
+            is_truncated: page.is_truncated,
+            marker: page.marker,
+        })
     }
 }

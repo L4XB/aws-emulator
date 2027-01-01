@@ -2285,6 +2285,24 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
     ),
 ];
 
+/// The statement classes session audit logging selects, which the parameter publishes as its
+/// `AllowedValues`: each audited class, the two keywords naming none and all of them, and the
+/// subtraction spelling of every class.
+///
+/// Source: the audit extension's own documentation of `pgaudit.log`, which lists the classes it
+/// takes and states that a class is subtracted by prefacing it with a `-` sign, in the order and
+/// the form the published column writes them: comma-separated, the audited classes first and
+/// their subtraction spellings after, with the two keywords that select none and all of them
+/// between.
+///
+/// The string is read two ways, which is why it is stated once: it is what
+/// `Parameter$AllowedValues` reports for the setting, and it is the domain each element of a
+/// value written to a group is held to
+/// (`service_common::rds_cluster_parameters::ClusterParameterSpec::unadmitted_part`), so a class
+/// the report publishes can never be a class the write refuses.
+const POSTGRES_PGAUDIT_LOG_CLASSES: &str =
+    "ddl,function,misc,read,role,write,none,all,-ddl,-function,-misc,-read,-role,-write";
+
 /// The parameters the PostgreSQL-compatible engines publish; see [`MYSQL_PARAMETERS`] for
 /// where the data comes from and what it does and does not claim.
 pub(crate) const POSTGRES_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
@@ -2444,6 +2462,93 @@ pub(crate) const POSTGRES_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         true,
         "",
         "Sets the maximum number of parallel processes per executor node.",
+    ),
+    // The settings the PostgreSQL audit extension adds to the engine, which both PostgreSQL
+    // engines of this vocabulary publish: the extension ships with the managed engine, so a
+    // family of either publishes the record of each of its settings — the domain each one
+    // admits included, which is what a value written to a group of the family is held to
+    // (`crate::state::validate_setting_value`). Their names carry the extension's own prefix,
+    // which the engine reads as a customized option of a loaded extension.
+    parameter(
+        "pgaudit.log",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        // The setting names a SELECTION of statement classes rather than one of them — the
+        // engine reads a comma-separated list out of the value — so the published record types
+        // it as a list and each element of a submitted value is held to the published set on
+        // its own (`service_common::rds_cluster_parameters::ClusterParameterSpec`).
+        crate::state::DATA_TYPE_LIST,
+        POSTGRES_PGAUDIT_LOG_CLASSES,
+        "none",
+        true,
+        "",
+        "Specifies which classes of statements will be logged by session audit logging.",
+    ),
+    parameter(
+        "pgaudit.log_catalog",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "1",
+        true,
+        "",
+        "Specifies that session logging should be enabled in the case where all relations in \
+         a statement are in pg_catalog.",
+    ),
+    parameter(
+        "pgaudit.log_client",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "0",
+        true,
+        "",
+        "Specifies whether log messages will be visible to a client process such as psql.",
+    ),
+    parameter(
+        "pgaudit.log_level",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        // The engine's own log levels, as the extension publishes the levels it will write an
+        // audit entry at: every level below an error, since an audit entry that aborted the
+        // statement it records would be no record of it.
+        "debug5,debug4,debug3,debug2,debug1,info,notice,warning,log",
+        "log",
+        true,
+        "",
+        "Specifies the log level that will be used for log entries.",
+    ),
+    parameter(
+        "pgaudit.log_parameter",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "0",
+        true,
+        "",
+        "Specifies that audit logging should include the parameters that were passed with the \
+         statement.",
+    ),
+    parameter(
+        "pgaudit.log_relation",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "0",
+        true,
+        "",
+        "Specifies whether session audit logging should create a separate log entry for each \
+         relation referenced in a SELECT or DML statement.",
+    ),
+    parameter(
+        "pgaudit.log_statement_once",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "0",
+        true,
+        "",
+        "Specifies whether logging will include the statement text and parameters with the \
+         first log entry for a statement/substatement combination or with every entry.",
     ),
     parameter(
         "random_page_cost",

@@ -29,6 +29,7 @@
 //! `DescribeGatewayInformationOutput`, `FileShareInfo`, `NFSFileShareInfo`) is
 //! built here, from the stored record, so no handler invents a value.
 
+mod cached;
 mod resource_arn;
 mod smb_ldaps;
 mod tags;
@@ -425,6 +426,8 @@ pub struct ComAmazonawsStoragegatewayStoragegateway20130630State {
     /// `ListGateways` the stable total order its `Marker` indexes into: an ARN
     /// ends in a fixed-width minted id, so ARNs sort in activation order.
     pub gateways: BTreeMap<String, Gateway>,
+    /// Cached appliance disks, volumes and bounded snapshot metadata.
+    pub storage: cached::CachedStorage,
     /// Every file share, keyed by its ARN, in the same stable order for
     /// `ListFileShares`. A share carries the `ClientToken` it was created with, so
     /// this map is also the idempotency index — there is no second collection of
@@ -509,6 +512,7 @@ impl ComAmazonawsStoragegatewayStoragegateway20130630State {
     /// Returns the removed gateway, or `None` when the ARN named none.
     pub fn remove_gateway(&mut self, gateway_arn: &str) -> Option<Gateway> {
         let gateway = self.gateways.remove(gateway_arn)?;
+        self.storage.remove_gateway(gateway_arn);
         self.file_shares
             .retain(|_, share| share.gateway_arn != gateway_arn);
         Some(gateway)

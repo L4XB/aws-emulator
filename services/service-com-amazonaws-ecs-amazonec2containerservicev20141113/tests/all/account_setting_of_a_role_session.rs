@@ -17,7 +17,9 @@
 //!
 //! So the same request may name that role's ARN explicitly — "in order to use this parameter,
 //! you must be the root user, or the principal" — and every account-setting operation agrees
-//! about whose setting it is: the write, the read and the read narrowed to that principal.
+//! about whose setting it is: the write, the read and the read narrowed to that principal. The
+//! one principal such a request may NOT name is the account's root user, whose setting is the
+//! account-wide default.
 //!
 //! # What the rows span
 //!
@@ -167,8 +169,24 @@ async fn a_setting_written_by_a_role_session_belongs_to_the_role() {
         );
     }
 
-    // A setting of ANOTHER principal is not the role's to write: the member bounds a caller to
-    // its own principal, whichever identity it is signed for.
+    // The account's ROOT user is the one principal no caller but itself may write: its setting
+    // is the account-wide default, so naming it is refused whichever identity the request is
+    // signed for — while another ROLE of the account, which is the account's own record of that
+    // role, is served.
+    let other_role = format!("arn:aws:iam::{ACCOUNT}:role/otherRole");
+    let named = succeeded(
+        &router,
+        &session.access_key_id,
+        "PutAccountSetting",
+        json!({ "name": "awsvpcTrunking", "value": "enabled", "principalArn": other_role }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        named["setting"]["principalArn"].as_str(),
+        Some(other_role.as_str()),
+        "case {case:?}: expected another role's setting to be stored for it, got {named}"
+    );
     let (status, answered) = ecs_as(
         &router,
         &session.access_key_id,
@@ -176,13 +194,13 @@ async fn a_setting_written_by_a_role_session_belongs_to_the_role() {
         json!({
             "name": "awsvpcTrunking",
             "value": "enabled",
-            "principalArn": format!("arn:aws:iam::{ACCOUNT}:role/otherRole"),
+            "principalArn": format!("arn:aws:iam::{ACCOUNT}:root"),
         }),
     )
     .await;
     assert_eq!(
         status, 400,
-        "case {case:?}: expected another principal's setting to be refused, got {status} with \
+        "case {case:?}: expected the account's root user to be refused, got {status} with \
          {answered}"
     );
 }

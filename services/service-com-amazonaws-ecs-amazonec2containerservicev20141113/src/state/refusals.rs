@@ -1706,9 +1706,9 @@ pub fn container_instance_reference_shape_violation<'a>(
 /// A value that is not one names no principal a setting could belong to, and is refused
 /// before it can become a key — as is one longer than [`MAX_PRINCIPAL_ARN_LENGTH`].
 ///
-/// This is the FORM of the value alone. WHOSE settings the caller may then reach — its own,
-/// or any principal of the account when it is the root user — is
-/// [`account_setting_principal_refusal`].
+/// This is the FORM of the value alone. WHOSE settings the caller may then reach — every
+/// principal of the account except the ROOT user's, which is the root user's own to view and
+/// modify — is [`account_setting_principal_refusal`].
 pub fn is_principal_arn(principal_arn: &str) -> bool {
     if principal_arn.len() > MAX_PRINCIPAL_ARN_LENGTH {
         return false;
@@ -1772,16 +1772,13 @@ pub fn account_setting_principal(caller_arn: &str) -> String {
     )
 }
 
-/// `InvalidParameterException$message` for an account-setting request that names a
-/// principal OTHER than the one it is signed for, from a caller that is not the account's
-/// root user.
+/// `InvalidParameterException$message` for an account-setting request that names the
+/// account's ROOT user from a caller that is not that root user.
 ///
-/// One account setting belongs to one principal, and whose settings a caller may reach is
-/// the account's own boundary: the root user's setting is the account-wide default
-/// ("Modifies an account setting for all users on an account for whom no individual account
-/// setting has been specified"), so only the root user may read or write what another
-/// principal holds, and every other caller reaches its own. Recorded behavior: this is the
-/// sentence the refusal carries.
+/// The root user's setting is the account-wide default ("Modifies an account setting for all
+/// users on an account for whom no individual account setting has been specified"), so it is
+/// the one principal's setting a caller may not reach unless it IS that principal. Recorded
+/// behavior: this is the sentence the refusal carries, and it carries no variable part.
 pub const PRINCIPAL_ARN_ROOT_ONLY_MESSAGE: &str =
     "Only the root user can view or modify the account settings for another user. You do \
      not need to specify a principalArn value to change your own account settings.";
@@ -1791,23 +1788,28 @@ pub const PRINCIPAL_ARN_ROOT_ONLY_MESSAGE: &str =
 /// when it may.
 ///
 /// "In order to use this parameter, you must be the root user, or the principal"
-/// (`ListAccountSettings$principalArn`, and the same sentence on the write of a setting): a
-/// request may name the principal the credential it was signed with SPEAKS FOR, and any other
-/// principal of the account only when that principal IS the account's root user — whose settings
-/// are the account-wide defaults. Every other caller reaches its own principal and no other,
-/// whatever IAM does or does not bound it with: what a policy permits is a different question
-/// from WHO the credential speaks for
-/// ([`crate::service::authorization::CallingPrincipal`]), and a credential that resolves to an
-/// IAM user of the account speaks for that user rather than for the account.
+/// (`ListAccountSettings$principalArn`, and the same sentence on the write and the disable of a
+/// setting). The one principal that sentence WITHHOLDS is the account's root user
+/// ([`root_principal_arn`]), whose setting is not that principal's alone but the account-wide
+/// default every principal without one of its own falls back to ("Modifies an account setting
+/// for all users on an account for whom no individual account setting has been specified"): a
+/// caller that is not the root user may not view or modify it, and is refused
+/// `InvalidParameterException`. Every OTHER principal of the account — an IAM user, or the role
+/// an ECS agent registers a container instance as, whose opt-in decides that fleet's capability
+/// — is named by any caller the action is permitted to, since a setting held for a principal is
+/// the ACCOUNT's record of that principal rather than something only that principal can see:
+/// what a caller may do with another principal's record is the question the identity-based
+/// decision answers ([`crate::service::authorization`]), not this one.
 ///
 /// Shared by every account-setting operation that takes a `principalArn`, so the same request
-/// is refused by all of them alike, whether it reads or writes.
+/// is refused by all of them alike, whether it reads, writes or disables.
 pub fn account_setting_principal_refusal(
     caller: &crate::service::authorization::CallingPrincipal,
     principal_arn: &str,
 ) -> Option<String> {
-    let reachable = principal_arn == caller.arn || caller.arn == root_principal_arn();
-    (!reachable).then(|| PRINCIPAL_ARN_ROOT_ONLY_MESSAGE.to_string())
+    let root = root_principal_arn();
+    let withheld = principal_arn == root && caller.arn != root;
+    withheld.then(|| PRINCIPAL_ARN_ROOT_ONLY_MESSAGE.to_string())
 }
 
 /// The ARN resource type a task-definition revision is named under, as the resource

@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHOSE account settings a request may name, decided by the PRINCIPAL the credential it was
-//! signed with speaks for — driven end to end over the real wire path, with the credential of
-//! an IAM user created through IAM's own API beside the account's own published one.
+//! WHOSE account settings a request may reach, decided by the PRINCIPAL the request names and
+//! the one the credential it was signed with speaks for — driven end to end over the real wire
+//! path, with the credential of an IAM user created through IAM's own API beside the account's
+//! own published one.
 //!
 //! THE RULE UNDER TEST: "In order to use this parameter, you must be the root user, or the
 //! principal" (`ListAccountSettings$principalArn`, and the same sentence on the write and the
-//! disable). A request reaches the settings of the one principal its credential speaks for — an
-//! IAM user's own access key speaks for that user — and naming ANY other principal of the
-//! account is refused `InvalidParameterException` with the one sentence Amazon ECS states for
-//! it, unless the principal the credential speaks for IS the account's root user. What a policy
-//! permits is a different question: the credential this emulator publishes carries no identity
-//! policy at all and still speaks for one IAM user of the account, so it reaches that user's
-//! settings and no other's.
+//! disable). The one principal that sentence withholds is the account's ROOT user, whose setting
+//! is the account-wide default every principal without one of its own falls back to: a caller
+//! that is not the root user naming it is refused `InvalidParameterException` with the one
+//! sentence Amazon ECS states for it. Every OTHER principal of the account — the caller's own,
+//! another IAM user, a role — is served, because a setting held for a principal is the ACCOUNT's
+//! record of that principal: an agent reads the role it registers as to learn that role's
+//! effective opt-in.
 //!
 //! The user and its access key are made the way a client makes them (`iam:CreateUser`,
 //! `iam:CreateAccessKey` over the wire against the same shared engine), so the principal the
@@ -37,8 +38,8 @@ const ACCOUNT_KEY: &str = "AKIDECSTEST";
 /// The principal that key speaks for: the IAM user this emulator authenticates it as.
 const EMULATOR_PRINCIPAL: &str = "emulator";
 
-/// The one sentence an account-setting call that names a principal its caller may not use is
-/// refused with.
+/// The one sentence an account-setting call that names the account's root user from a caller
+/// that is not it is refused with.
 const ROOT_ONLY_MESSAGE: &str =
     "Only the root user can view or modify the account settings for another user. You do \
      not need to specify a principalArn value to change your own account settings.";
@@ -121,7 +122,7 @@ fn refusal_of(answered: &Value, case: &str) -> (String, String) {
 }
 
 #[tokio::test]
-async fn a_caller_reaches_its_own_principals_settings_and_no_other_principals() {
+async fn a_caller_reaches_every_principals_settings_but_the_root_users() {
     let router = emulator();
     let case = "a principal's own credential";
     let caller_name = "settings-owner";
@@ -185,51 +186,97 @@ async fn a_caller_reaches_its_own_principals_settings_and_no_other_principals() 
          {implied}"
     );
 
-    // Every OTHER principal of the account is refused this caller, whichever operation names
-    // it: the rows span the principal kinds a request can name and all three operations.
-    let another: [(&str, String); 3] = [
-        ("the root user", format!("arn:aws:iam::{ACCOUNT}:root")),
+    // Every other principal of the account is SERVED this caller, whichever operation names it:
+    // the setting held for a role or for another user is the account's record of that principal,
+    // which is how an agent reads the effective opt-in of the role it registers as.
+    let served: [(&str, String); 2] = [
         ("another user", user_arn("settings-outsider")),
         ("a role", format!("arn:aws:iam::{ACCOUNT}:role/deployer")),
     ];
-    for (row, principal_arn) in another {
-        let calls: [(&str, Value); 3] = [
-            (
-                "ListAccountSettings",
-                json!({ "principalArn": principal_arn, "effectiveSettings": true }),
-            ),
-            (
-                "PutAccountSetting",
-                json!({
-                    "name": "awsvpcTrunking",
-                    "value": "enabled",
-                    "principalArn": principal_arn,
-                }),
-            ),
-            (
-                "DeleteAccountSetting",
-                json!({ "name": "awsvpcTrunking", "principalArn": principal_arn }),
-            ),
-        ];
-        for (operation, body) in calls {
-            let row_case = format!("{row} through {operation}");
-            let (status, answered) = ecs_as(&router, &caller_key, operation, body).await;
-            assert_eq!(
-                status, 400,
-                "case {row_case:?}: expected a principal this caller may not use to be \
-                 refused, got {status} with {answered}"
-            );
-            assert_eq!(
-                refusal_of(&answered, &row_case),
-                (INVALID_PARAMETER.to_string(), ROOT_ONLY_MESSAGE.to_string()),
-                "case {row_case:?}: expected the sentence Amazon ECS states for it, got \
-                 {answered}"
-            );
-        }
+    for (row, principal_arn) in served {
+        let row_case = format!("{row} through PutAccountSetting");
+        let (status, written) = ecs_as(
+            &router,
+            &caller_key,
+            "PutAccountSetting",
+            json!({
+                "name": "awsvpcTrunking",
+                "value": "enabled",
+                "principalArn": principal_arn,
+            }),
+        )
+        .await;
+        assert_eq!(
+            (status, written["setting"]["principalArn"].clone()),
+            (200, json!(principal_arn)),
+            "case {row_case:?}: the write must store the setting for the principal it names, \
+             got {status} with {written}"
+        );
+        let row_case = format!("{row} through ListAccountSettings");
+        let (status, listed) = ecs_as(
+            &router,
+            &caller_key,
+            "ListAccountSettings",
+            json!({ "principalArn": principal_arn, "effectiveSettings": false }),
+        )
+        .await;
+        assert_eq!(
+            (status, listed["settings"][0]["value"].clone()),
+            (200, json!("enabled")),
+            "case {row_case:?}: the read must answer that principal's own setting, got \
+             {status} with {listed}"
+        );
+        let row_case = format!("{row} through DeleteAccountSetting");
+        let (status, disabled) = ecs_as(
+            &router,
+            &caller_key,
+            "DeleteAccountSetting",
+            json!({ "name": "awsvpcTrunking", "principalArn": principal_arn }),
+        )
+        .await;
+        assert_eq!(
+            (status, disabled["setting"]["principalArn"].clone()),
+            (200, json!(principal_arn)),
+            "case {row_case:?}: the disable must report the setting it cleared for that \
+             principal, got {status} with {disabled}"
+        );
     }
 
-    // ... and nothing of those refusals was stored: the caller still holds only what it wrote
-    // for itself.
+    // The account's ROOT user is the one principal withheld from this caller, whichever
+    // operation names it: its setting is the account-wide default.
+    let root = format!("arn:aws:iam::{ACCOUNT}:root");
+    let calls: [(&str, Value); 3] = [
+        (
+            "ListAccountSettings",
+            json!({ "principalArn": root, "effectiveSettings": true }),
+        ),
+        (
+            "PutAccountSetting",
+            json!({ "name": "awsvpcTrunking", "value": "enabled", "principalArn": root }),
+        ),
+        (
+            "DeleteAccountSetting",
+            json!({ "name": "awsvpcTrunking", "principalArn": root }),
+        ),
+    ];
+    for (operation, body) in calls {
+        let row_case = format!("the root user through {operation}");
+        let (status, answered) = ecs_as(&router, &caller_key, operation, body).await;
+        assert_eq!(
+            status, 400,
+            "case {row_case:?}: expected the account's root user to be refused this caller, \
+             got {status} with {answered}"
+        );
+        assert_eq!(
+            refusal_of(&answered, &row_case),
+            (INVALID_PARAMETER.to_string(), ROOT_ONLY_MESSAGE.to_string()),
+            "case {row_case:?}: expected the sentence Amazon ECS states for it, got \
+             {answered}"
+        );
+    }
+
+    // ... and nothing of those refusals was stored, nor did a write for another principal land
+    // under this one: the caller still holds only what it wrote for itself.
     let (status, after) = ecs_as(
         &router,
         &caller_key,
@@ -244,9 +291,9 @@ async fn a_caller_reaches_its_own_principals_settings_and_no_other_principals() 
     );
 
     // The credential this emulator publishes speaks for ONE principal too — the IAM user
-    // `sts:GetCallerIdentity` reports for it — so it reaches that user's settings and is
-    // refused every other principal of the account, exactly as the user above is: carrying no
-    // identity policy is not being the root user.
+    // `sts:GetCallerIdentity` reports for it — so it reaches that user's settings and every
+    // other principal of the account but the root user's, exactly as the user above does:
+    // carrying no identity policy is not being the root user.
     let case = "the credential this emulator publishes";
     let (status, mine) = ecs_as(
         &router,
@@ -260,7 +307,6 @@ async fn a_caller_reaches_its_own_principals_settings_and_no_other_principals() 
         "case {case:?}: it must reach the principal it speaks for, got {status} with {mine}"
     );
     for (row, principal_arn) in [
-        ("the root user", format!("arn:aws:iam::{ACCOUNT}:root")),
         ("another user", user_arn("settings-outsider")),
         ("a role", format!("arn:aws:iam::{ACCOUNT}:role/deployer")),
     ] {
@@ -272,13 +318,25 @@ async fn a_caller_reaches_its_own_principals_settings_and_no_other_principals() 
         )
         .await;
         assert_eq!(
-            (status, refusal_of(&answered, row)),
-            (
-                400,
-                (INVALID_PARAMETER.to_string(), ROOT_ONLY_MESSAGE.to_string())
-            ),
-            "case {row:?}: expected {principal_arn} to be refused this caller too, got \
+            status, 200,
+            "case {row:?}: expected {principal_arn} to be served this caller too, got \
              {status} with {answered}"
         );
     }
+    let (status, answered) = ecs_as(
+        &router,
+        ACCOUNT_KEY,
+        "ListAccountSettings",
+        json!({ "principalArn": root, "effectiveSettings": true }),
+    )
+    .await;
+    assert_eq!(
+        (status, refusal_of(&answered, "the root user")),
+        (
+            400,
+            (INVALID_PARAMETER.to_string(), ROOT_ONLY_MESSAGE.to_string())
+        ),
+        "case {case:?}: expected the account's root user to be refused this caller too, got \
+         {status} with {answered}"
+    );
 }

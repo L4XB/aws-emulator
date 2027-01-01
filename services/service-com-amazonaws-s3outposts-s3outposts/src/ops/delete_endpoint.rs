@@ -160,6 +160,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM's decision, taken before anything is read or written: this call addresses the
+        // one endpoint the `(Outpost, endpoint)` pair names, taken from the REQUEST — so a
+        // refused call tears nothing down and discloses nothing about whether that pair
+        // resolves.
+        if let Some(denied) = crate::service::authorization::denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::Addressed::Endpoint(
+                &input.outpost_id,
+                &input.endpoint_id,
+            ),
+        ) {
+            return Err(DeleteEndpointErrorModeled::AccessDeniedException(denied).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteEndpointErrorModeled::InternalServerException(
                 InternalServerException {

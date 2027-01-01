@@ -379,11 +379,13 @@ impl EndpointRecord {
     /// endpoint's own Region: an endpoint has no Region apart from its parent
     /// Outpost's, so the two ARNs always agree on it.
     pub fn endpoint_arn(&self, home_region: &str) -> Option<String> {
-        let partition = admitted_arn_partition(home_region)?;
+        admitted_arn_partition(home_region)?;
         arn_admits_outpost(ENDPOINT_ARN_BRANCHES, &self.outpost_id).then(|| {
-            format!(
-                "arn:{partition}:s3-outposts:{home_region}:{}:outpost/{}/endpoint/{}",
-                self.owner_account, self.outpost_id, self.endpoint_id
+            endpoint_arn(
+                home_region,
+                &self.owner_account,
+                &self.outpost_id,
+                &self.endpoint_id,
             )
         })
     }
@@ -1054,6 +1056,25 @@ pub fn arn_partition(region: &str) -> &'static str {
         .iter()
         .find(|(prefix, _)| region.starts_with(prefix))
         .map_or("aws", |(_, partition)| *partition)
+}
+
+/// The ONE spelling of this service's endpoint ARN family:
+/// `arn:<partition>:s3-outposts:<region>:<account>:outpost/<outpost>/endpoint/<endpoint>`, as
+/// `EndpointArn`'s pattern writes one, in the partition `region` belongs to
+/// ([`arn_partition`]).
+///
+/// Stated once because two readers need the same family and must not spell it differently: the
+/// endpoint an operation REPORTS ([`EndpointRecord::endpoint_arn`], which names a stored
+/// endpoint and so is bounded by what that member's pattern admits), and the resource an
+/// authorization decision is taken about
+/// ([`crate::service::authorization`], which names what the REQUEST addressed and writes IAM's
+/// own `*` in each position the request does not name — a value no reported member carries).
+#[must_use]
+pub fn endpoint_arn(region: &str, account: &str, outpost_id: &str, endpoint_id: &str) -> String {
+    format!(
+        "arn:{}:s3-outposts:{region}:{account}:outpost/{outpost_id}/endpoint/{endpoint_id}",
+        arn_partition(region)
+    )
 }
 
 /// The partitions the ARN members of this service admit, spelled out by the

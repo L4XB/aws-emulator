@@ -141,6 +141,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM's decision, taken before anything is read: this listing is scoped by the
+        // caller's account rather than by one Outpost, so it addresses every endpoint of
+        // every Outpost. A refused call reports nothing of what the account holds.
+        if let Some(denied) = crate::service::authorization::denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::Addressed::EveryEndpoint,
+        ) {
+            return Err(ListEndpointsErrorModeled::AccessDeniedException(denied).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListEndpointsErrorModeled::InternalServerException(
                 InternalServerException {

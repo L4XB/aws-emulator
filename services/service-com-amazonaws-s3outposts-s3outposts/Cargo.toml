@@ -29,6 +29,15 @@ service-com-amazonaws-outposts-outpostsolafservice = { workspace = true }
 # refusal uses: the collecting walk that restores the value a constraint clause quotes
 # and the stated enum value sets a clause lists.
 service-common = { path = "../common" }
+# The account's IAM records, read by the authorization decision in front of every
+# operation: the documents in force on the calling principal, the permissions boundary
+# that caps them and the tags it carries are this account's IAM records, read through
+# that service's own accessors rather than copied here.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The session registry the same decision resolves a temporary credential through: which
+# principal an access key id speaks for, the session policies its mint scoped it with and
+# the session tags it carries.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

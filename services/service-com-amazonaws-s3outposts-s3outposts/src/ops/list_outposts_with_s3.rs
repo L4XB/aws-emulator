@@ -144,6 +144,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM's decision, taken before anything is read: this listing reports the account's
+        // Outposts rather than a resource of this service, and its published action carries
+        // no resource type of its own, so it is decided over every resource.
+        if let Some(denied) = crate::service::authorization::denial(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            crate::service::authorization::Addressed::NoResource,
+        ) {
+            return Err(ListOutpostsWithS3ErrorModeled::AccessDeniedException(denied).into());
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListOutpostsWithS3ErrorModeled::InternalServerException(
                 InternalServerException {

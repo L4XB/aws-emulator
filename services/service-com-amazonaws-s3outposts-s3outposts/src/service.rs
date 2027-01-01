@@ -45,6 +45,10 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// Whether IAM lets a request perform the action it asks for, which every operation of this
+/// service decides before it reads or writes anything.
+pub mod authorization;
+
 /// How this service words a request the framework refused before any handler ran.
 mod stated_refusal;
 

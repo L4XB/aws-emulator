@@ -47,13 +47,25 @@
 //! The resource is the one the REQUEST addresses ([`judged_resource`]): the ARN of this
 //! service its input names at the member the model BINDS one to ([`RESOURCE_ARN_MEMBER`], the
 //! `resourceArn` the tag calls carry — read only for the operations whose input declares it,
-//! [`RESOURCE_ARN_OPERATIONS`]), else the ARN this service mints for the resource whose
+//! [`RESOURCE_ARN_OPERATIONS`]), else the ARN of the PRINCIPAL a request that attaches one to a
+//! thing names ([`principal_in_header`]), else the ARN this service mints for the resource whose
 //! IDENTIFIER the request line carries ([`path_addressed_arn`] — the `thingName` of
 //! `/things/{thingName}`, the `policyName` of `/policies/{policyName}`), and [`ANY_RESOURCE`] —
 //! the resource IAM writes for a request that addresses no resource of its own — for everything
 //! else. Taking it from the request rather than from a stored record is what keeps the decision
 //! independent of whether that resource exists, which is also what keeps a refused call from
 //! telling an unauthorized caller whether it does.
+//!
+//! ## The condition keys a request carries
+//!
+//! A request also carries the REQUEST CONDITION KEYS this service publishes for it
+//! ([`request_context`]), which is what lets a grant written with a `Condition` over one of them
+//! be decided at all: a clause over a key the request does not carry leaves its statement
+//! undecided, and an undecided statement never grants
+//! ([`::service_common::iam_authorization`]). This service publishes
+//! [`THING_ARN_CONDITION_KEY`] for the THING a request addresses, so one statement scoped to a
+//! thing-name prefix covers every call about a thing under it, whichever resource the call
+//! itself is judged against.
 //!
 //! A request judged against [`ANY_RESOURCE`] names no resource of this service the decision can
 //! be scoped to — a listing, an account-wide setting, an operation bound as an action under a
@@ -128,6 +140,38 @@ const RESOURCE_ARN_MEMBER: &str = "resourceArn";
 /// the request line carries.
 const RESOURCE_ARN_OPERATIONS: &[&str] = &["TagResource", "UntagResource", "ListTagsForResource"];
 
+/// The header this model binds the PRINCIPAL of a thing-principal attachment to.
+///
+/// Source: `smithy_query(query="operation", operation="AttachThingPrincipal,
+/// DetachThingPrincipal")` — `principal`, "If the principal is a certificate, this value must be
+/// ARN of the certificate", bound to `x-amzn-principal` on both.
+const PRINCIPAL_HEADER: &str = "x-amzn-principal";
+
+/// The operations judged against the PRINCIPAL they name rather than against the thing their
+/// request line addresses: the two writes of the thing-principal relation.
+///
+/// Both are bound under `/things/{thingName}/principals` and carry the principal in
+/// [`PRINCIPAL_HEADER`], and AWS decides them on that principal — a refusal of one names the
+/// principal's ARN as the resource, while the thing the attachment is of travels as
+/// [`THING_ARN_CONDITION_KEY`]. The READ of the same relation (`ListThingPrincipals`) names no
+/// principal at all and stays judged against the thing its request line addresses.
+const THING_PRINCIPAL_WRITE_OPERATIONS: &[&str] = &["AttachThingPrincipal", "DetachThingPrincipal"];
+
+/// The request condition key this service publishes for the THING a request addresses: the ARN
+/// of that thing.
+///
+/// A grant of an IoT action may be scoped to the things it is about by a `Condition` over this
+/// key (AWS's service authorization reference for AWS IoT), so the value has to be in the
+/// request context for such a statement to be decided — a clause over a key the request does not
+/// carry leaves its statement undecided, and an undecided `Allow` grants nothing. IAM compares
+/// condition-key NAMES case-insensitively, so a document naming it with either leading case is
+/// decided against this one value.
+pub const THING_ARN_CONDITION_KEY: &str = "iot:thingArn";
+
+/// The leading path segment of every request line that addresses a THING, as this model binds
+/// one (`/things/{thingName}` and its sub-resources).
+const THINGS_COLLECTION: &str = "things";
+
 /// One refused request: the sentence IAM states the refusal with, and nothing else — the status
 /// and the error shape are this module's constants.
 #[derive(Debug, Clone)]
@@ -147,11 +191,14 @@ pub fn action_prefix<'ctx>(ctx: &'ctx ::smithy_server_runtime::OperationContext<
 /// The resource this request is judged against: the ARN of the resource it ADDRESSES, else
 /// [`ANY_RESOURCE`].
 ///
-/// Two ways a request names its resource, and this service's model uses both:
+/// Three ways a request names the resource it is judged against, and this service's model uses
+/// all of them:
 ///
 /// * the ARN itself, at the member the model BINDS one to ([`arn_in_input`]) — only for the
 ///   operations whose input declares it ([`RESOURCE_ARN_OPERATIONS`]), in the request DOCUMENT
 ///   for the two tag writes and as a query parameter for the tag read;
+/// * the ARN of the PRINCIPAL a thing-principal write names in the header the model binds it to
+///   ([`principal_in_header`]), which is the resource those two writes are decided on;
 /// * the resource's IDENTIFIER as the first `@httpLabel` of the request line, which is how
 ///   every other operation addresses the resource it acts on
 ///   ([`path_addressed_arn`]) — the ARN is then the one this service itself mints for that
@@ -173,8 +220,58 @@ pub fn judged_resource(
         req.body().bytes().unwrap_or_default(),
         req.uri(),
     )
+    .or_else(|| principal_in_header(operation, vendor, req))
     .or_else(|| path_addressed_arn(region, operation, ::service_common::request_path(req.uri())))
     .unwrap_or_else(|| ANY_RESOURCE.to_string())
+}
+
+/// The condition keys this request carries values for, as `(key, value)` pairs — the request
+/// context the decision's `Condition` clauses are evaluated against.
+///
+/// [`THING_ARN_CONDITION_KEY`] for a request whose request line addresses a THING, under the ARN
+/// this service mints for it ([`addressed_thing_arn`], the same reading the judged resource is
+/// taken by, so the thing a condition is decided against is the thing the request addresses);
+/// nothing for a request that addresses none, which leaves a clause over that key undecided (see
+/// the module docs).
+///
+/// `region` is the Region the request was signed for, the Region segment of an ARN this service
+/// mints.
+#[must_use]
+pub fn request_context(region: &str, operation: &str, req: &WireRequest) -> Vec<(String, String)> {
+    addressed_thing_arn(region, operation, ::service_common::request_path(req.uri()))
+        .map(|thing_arn| vec![(THING_ARN_CONDITION_KEY.to_string(), thing_arn)])
+        .unwrap_or_default()
+}
+
+/// The ARN of the PRINCIPAL a thing-principal write names at [`PRINCIPAL_HEADER`], or `None` for
+/// every request judged against something else.
+///
+/// `None` for an operation that is no such write ([`THING_PRINCIPAL_WRITE_OPERATIONS`]) — a value
+/// standing at that header name on any other request names nothing it acts on — and for a
+/// principal that is no ARN of this service: an Amazon Cognito identity is named `<region>:<id>`
+/// rather than by an ARN, so it names no resource the decision can be scoped to and the request
+/// falls back to the thing its request line addresses.
+fn principal_in_header(operation: &str, vendor: &str, req: &WireRequest) -> Option<String> {
+    if !THING_PRINCIPAL_WRITE_OPERATIONS.contains(&operation) {
+        return None;
+    }
+    req.headers()
+        .get(PRINCIPAL_HEADER)
+        .filter(|value| ::service_common::arn::is_resource_arn_of(value, vendor))
+        .map(str::to_string)
+}
+
+/// The ARN of the THING the request line `path` addresses, or `None` for a request line that
+/// addresses no thing.
+///
+/// The identifier is read by [`path_addressed_arn`], the one reading of an addressed resource
+/// this module has, so the thing a condition key names and the thing a decision is judged
+/// against cannot drift apart.
+fn addressed_thing_arn(region: &str, operation: &str, path: &str) -> Option<String> {
+    if ::service_common::nth_path_segment(path, 0)? != THINGS_COLLECTION {
+        return None;
+    }
+    path_addressed_arn(region, operation, path)
 }
 
 /// The ARN of `vendor` the input of `operation` NAMES at [`RESOURCE_ARN_MEMBER`], read from the
@@ -218,7 +315,7 @@ fn path_addressed_arn(region: &str, operation: &str, path: &str) -> Option<Strin
     // percent-encoded is the identifier the handler will act on.
     let identifier = ::service_common::percent_decode_path_label(addressed);
     Some(match collection {
-        "things" => crate::state::thing_arn(region, &identifier),
+        THINGS_COLLECTION => crate::state::thing_arn(region, &identifier),
         "thing-groups" => crate::state::thing_group_arn(region, &identifier),
         "billing-groups" => crate::state::billing_group_arn(region, &identifier),
         "thing-types" => crate::state::thing_type_arn(region, &identifier),
@@ -276,75 +373,162 @@ fn arn_in_query(vendor: &str, uri: &str) -> Option<String> {
 }
 
 /// Authorize this request, where `operation` is the operation's own name
-/// ([`smithy_server_runtime::Operation::NAME`]) and `resource` the ARN the request ADDRESSES
-/// ([`judged_resource`]).
+/// ([`smithy_server_runtime::Operation::NAME`]), `resource` the ARN the request ADDRESSES
+/// ([`judged_resource`]) and `context` the condition keys it carries ([`request_context`]).
 ///
 /// `Ok(())` for a request IAM permits (and for every caller this gate does not bound, see the
 /// module docs); the refusal otherwise. Taken BEFORE the operation runs, so a refused request
 /// reads and writes nothing.
-///
-/// Resolving the caller goes through STS's own `resolve_caller`, which first materialises the
-/// session expiries the clock has already made due; that write is owed at the same instant
-/// whether or not anybody called, which is why a REPORTING operation of this service takes this
-/// decision too.
 pub fn authorize<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     operation: &str,
     resource: &str,
+    context: &[(String, String)],
 ) -> Result<(), Denial> {
     let action = format!("{}:{operation}", action_prefix(ctx));
+    match prepared_caller(engine, ctx).decide(&action, resource, context) {
+        Some(denial) => Err(denial),
+        None => Ok(()),
+    }
+}
+
+/// The first refusal IAM states for `action` on any of `resources`, under the condition
+/// `context`, and `None` when it refuses none of them.
+///
+/// The same decision [`authorize`] takes, for an action this service does not name after one of
+/// its own operations: handing an IAM role to this service is `iam:PassRole` performed on that
+/// ROLE ([`super::passed_action_role`]), so the action and the resource are IAM's rather than
+/// this service's while who the caller is, what it may do and how the refusal is worded stay the
+/// ones every decision in front of this service is taken with.
+///
+/// The caller is resolved and its documents read ONCE for the whole list, because who the caller
+/// is does not depend on which resource the question is about: the stores are locked and the
+/// documents parsed one time however many resources one request hands over. The list itself is
+/// bounded by its caller ([`super::passed_action_role`]).
+///
+/// Resolving the caller goes through STS's own `resolve_caller`, which first materialises the
+/// session expiries the clock has already made due; that write is owed at the same instant
+/// whether or not anybody called, which is why a REPORTING operation of this service takes this
+/// decision too.
+pub fn first_denial_in_context<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    action: &str,
+    resources: &[String],
+    context: &[(String, String)],
+) -> Option<Denial> {
+    let caller = prepared_caller(engine, ctx);
+    resources
+        .iter()
+        .find_map(|resource| caller.decide(action, resource, context))
+}
+
+/// The caller a decision is made about, with its documents already read and parsed: what every
+/// question about one request shares, whichever resource each is about.
+struct PreparedCaller {
+    caller: Caller,
+    /// The identity-based documents in force, parsed once.
+    documents: Vec<iam::PreparedDocument>,
+    /// The permissions boundary in force, parsed once, when the principal carries one.
+    boundary: Option<Vec<iam::PreparedDocument>>,
+}
+
+/// The principal this request speaks for, with its policy documents read and parsed.
+fn prepared_caller<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> PreparedCaller {
     let caller = caller(engine, ctx);
-    // The principal spellings travel with the request because that is what a statement's
-    // `Principal` element would be matched against; an identity-based document states no such
-    // element, so the decision below rests on the action and the resource.
-    let request = iam::Request::new(&action, resource, &caller.principals);
     let documents = iam::prepare_documents(&caller.documents);
-    let identity_said = iam::identity_decision_prepared(&documents, &request);
-    // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read refuses
-    // the request whatever else the principal carries — including a grant this emulator cannot
-    // read, which only lifts the DEFAULT deny of a request no readable statement allows (see
-    // the module docs).
-    if identity_said == Decision::Denied {
-        return Err(not_authorized(
-            &caller.arn,
-            &action,
-            resource,
-            iam::IDENTITY_POLICY_EXPLICIT_DENY,
-        ));
+    let boundary = caller
+        .boundary
+        .as_ref()
+        .map(|boundary| iam::prepare_documents(::std::slice::from_ref(boundary)));
+    PreparedCaller {
+        caller,
+        documents,
+        boundary,
     }
-    let granted = iam::is_allowed(identity_said, Decision::NotStated)
-        || may_allow(&documents, &action, resource)
-        || caller.identity_is_unbounded();
-    if !granted {
-        return Err(not_authorized(
-            &caller.arn,
-            &action,
-            resource,
-            &iam::no_identity_policy_allows(&action),
-        ));
+}
+
+impl PreparedCaller {
+    /// Whether IAM refuses this caller `action` on `resource` under the condition `context`, and
+    /// `None` when nothing refuses it: the ONE evaluation every decision in front of this service
+    /// is taken by.
+    fn decide(
+        &self,
+        action: &str,
+        resource: &str,
+        context: &[(String, String)],
+    ) -> Option<Denial> {
+        self.decided(action, resource, context).err()
     }
-    // "A permissions boundary sets the maximum permissions that an identity-based policy can
-    // grant" (IAM, permissions boundaries): a grant the boundary does not also allow is not a
-    // permission the principal has. The account's own credential carries none.
-    if let Some(boundary) = &caller.boundary {
-        let boundary = iam::prepare_documents(::std::slice::from_ref(boundary));
-        let reason = match iam::identity_decision_prepared(&boundary, &request) {
-            Decision::Allowed => return Ok(()),
-            // An explicit deny is a fact about the boundary document, so the refusal names it;
-            // a boundary that merely states nothing withheld the grant the identity-based
-            // policies gave.
-            Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
-            Decision::NotStated => {
-                if may_allow(&boundary, &action, resource) {
-                    return Ok(());
+
+    /// That same decision as IAM's own reading states it, in its evaluation order.
+    fn decided(
+        &self,
+        action: &str,
+        resource: &str,
+        context: &[(String, String)],
+    ) -> Result<(), Denial> {
+        let caller = &self.caller;
+        // A key the request carries a value for is a key it MODELS, which is what lets a clause
+        // written with IAM's `IfExists` suffix, a negated clause or a set qualifier over it be
+        // answered; every other key stays one this emulator does not model.
+        let published: Vec<&str> = context.iter().map(|(key, _)| key.as_str()).collect();
+        // The principal spellings travel with the request because that is what a statement's
+        // `Principal` element would be matched against; an identity-based document states no such
+        // element, so the decision below rests on the action, the resource and the context.
+        let request = iam::Request::new(action, resource, &caller.principals)
+            .with_context(context)
+            .with_published_keys(&published);
+        let documents = &self.documents;
+        let identity_said = iam::identity_decision_prepared(documents, &request);
+        // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
+        // refuses the request whatever else the principal carries — including a grant this
+        // emulator cannot read, which only lifts the DEFAULT deny of a request no readable
+        // statement allows (see the module docs).
+        if identity_said == Decision::Denied {
+            return Err(not_authorized(
+                &caller.arn,
+                action,
+                resource,
+                iam::IDENTITY_POLICY_EXPLICIT_DENY,
+            ));
+        }
+        let granted = iam::is_allowed(identity_said, Decision::NotStated)
+            || may_allow(documents, action, resource)
+            || caller.identity_is_unbounded();
+        if !granted {
+            return Err(not_authorized(
+                &caller.arn,
+                action,
+                resource,
+                &iam::no_identity_policy_allows(action),
+            ));
+        }
+        // "A permissions boundary sets the maximum permissions that an identity-based policy can
+        // grant" (IAM, permissions boundaries): a grant the boundary does not also allow is not a
+        // permission the principal has. The account's own credential carries none.
+        if let Some(boundary) = &self.boundary {
+            let reason = match iam::identity_decision_prepared(boundary, &request) {
+                Decision::Allowed => return Ok(()),
+                // An explicit deny is a fact about the boundary document, so the refusal names
+                // it; a boundary that merely states nothing withheld the grant the
+                // identity-based policies gave.
+                Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
+                Decision::NotStated => {
+                    if may_allow(boundary, action, resource) {
+                        return Ok(());
+                    }
+                    iam::no_permissions_boundary_allows(action)
                 }
-                iam::no_permissions_boundary_allows(&action)
-            }
-        };
-        return Err(not_authorized(&caller.arn, &action, resource, &reason));
+            };
+            return Err(not_authorized(&caller.arn, action, resource, &reason));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Whether `documents` could allow `action` at all, asked only for a request judged against
@@ -525,6 +709,144 @@ mod tests {
 
     /// This service's ARN namespace, which is the vendor every ARN it mints carries.
     const VENDOR: &str = "iot";
+
+    /// The Region the constructed requests below are signed for.
+    const TEST_REGION: &str = "eu-west-1";
+
+    /// A request addressing `path`, carrying `principal` in the header the model binds one to
+    /// when the row names one — as an SDK client encodes such a request.
+    fn request(path: &str, principal: Option<&str>) -> WireRequest {
+        let mut req = WireRequest::new(::aws_smithy_types::body::SdkBody::empty());
+        req.set_uri(path.to_string()).expect("a path the test states");
+        if let Some(principal) = principal {
+            req.headers_mut()
+                .insert(PRINCIPAL_HEADER, principal.to_string());
+        }
+        req
+    }
+
+    /// RULE: a thing-principal WRITE is judged against the ARN of the principal it names, every
+    /// other request addressing a thing against that thing's own ARN — and either way the thing
+    /// the request line addresses travels as the `iot:thingArn` condition key, while a request
+    /// addressing no thing carries none.
+    ///
+    /// The rows differ along the operation (both writes of the relation, the read of it, a
+    /// registry read, a request addressing no thing at all) and along what the principal header
+    /// carries (a certificate ARN, an Amazon Cognito identity that is no ARN, another service's
+    /// ARN, nothing at all, and a value standing there on a request that binds no such member).
+    #[test]
+    fn a_thing_principal_write_is_judged_on_its_principal_and_carries_the_thing() {
+        let account = ::engine::emulator_account_id();
+        let certificate = format!("arn:aws:iot:{TEST_REGION}:{account}:cert/abc123");
+        let thing = format!("arn:aws:iot:{TEST_REGION}:{account}:thing/laser-1");
+        let cognito = "us-east-1:11111111-1111-1111-1111-111111111111";
+        /// One request, and what the gate reads off it.
+        struct Row {
+            case: &'static str,
+            operation: &'static str,
+            path: &'static str,
+            /// What the principal header carries, where the row sends one.
+            principal: Option<String>,
+            /// The resource the request is judged against.
+            resource: String,
+            /// The thing its condition context names, or `None` for a context carrying none.
+            thing_key: Option<String>,
+        }
+        let rows: Vec<Row> = vec![
+            Row {
+                case: "a detach naming a certificate",
+                operation: "DetachThingPrincipal",
+                path: "/things/laser-1/principals",
+                principal: Some(certificate.clone()),
+                resource: certificate.clone(),
+                thing_key: Some(thing.clone()),
+            },
+            Row {
+                case: "an attach naming a certificate",
+                operation: "AttachThingPrincipal",
+                path: "/things/laser-1/principals",
+                principal: Some(certificate.clone()),
+                resource: certificate.clone(),
+                thing_key: Some(thing.clone()),
+            },
+            Row {
+                case: "a detach naming an Amazon Cognito identity, which is no ARN",
+                operation: "DetachThingPrincipal",
+                path: "/things/laser-1/principals",
+                principal: Some(cognito.to_string()),
+                resource: thing.clone(),
+                thing_key: Some(thing.clone()),
+            },
+            Row {
+                case: "a detach naming another service's ARN",
+                operation: "DetachThingPrincipal",
+                path: "/things/laser-1/principals",
+                principal: Some("arn:aws:iam::000000000000:role/rules".to_string()),
+                resource: thing.clone(),
+                thing_key: Some(thing.clone()),
+            },
+            Row {
+                case: "a detach carrying no principal at all",
+                operation: "DetachThingPrincipal",
+                path: "/things/laser-1/principals",
+                principal: None,
+                resource: thing.clone(),
+                thing_key: Some(thing.clone()),
+            },
+            Row {
+                case: "the READ of the same relation, which names no principal",
+                operation: "ListThingPrincipals",
+                path: "/things/laser-1/principals",
+                principal: Some(certificate.clone()),
+                resource: thing.clone(),
+                thing_key: Some(thing.clone()),
+            },
+            Row {
+                case: "a registry read of the thing",
+                operation: "DescribeThing",
+                path: "/things/laser-1",
+                principal: None,
+                resource: thing.clone(),
+                thing_key: Some(thing.clone()),
+            },
+            Row {
+                case: "a listing, which addresses no thing",
+                operation: "ListThings",
+                path: "/things",
+                principal: None,
+                resource: ANY_RESOURCE.to_string(),
+                thing_key: None,
+            },
+            Row {
+                case: "a request addressing another resource family",
+                operation: "GetTopicRule",
+                path: "/rules/route_telemetry",
+                principal: Some(certificate.clone()),
+                resource: format!("arn:aws:iot:{TEST_REGION}:{account}:rule/route_telemetry"),
+                thing_key: None,
+            },
+        ];
+
+        for row in rows {
+            let req = request(row.path, row.principal.as_deref());
+            let judged = judged_resource(VENDOR, TEST_REGION, row.operation, &req);
+            assert_eq!(
+                judged, row.resource,
+                "case {:?}: expected the judged resource {:?}, got {judged:?}",
+                row.case, row.resource
+            );
+            let expected = row
+                .thing_key
+                .map(|arn| vec![(THING_ARN_CONDITION_KEY.to_string(), arn)])
+                .unwrap_or_default();
+            let context = request_context(TEST_REGION, row.operation, &req);
+            assert_eq!(
+                context, expected,
+                "case {:?}: expected the condition context {expected:?}, got {context:?}",
+                row.case
+            );
+        }
+    }
 
     /// RULE: the refusal names the principal, the action, the resource the request addressed and
     /// which of IAM's rules refused — every part taken from the request and the stored policies

@@ -66,7 +66,8 @@
 //! shape is looked at, so every request this service serves passes through
 //! [`AuthorizationGate`] first: a caller whose identity-based policies do not allow
 //! `iot:<OperationName>` is refused `AccessDeniedException` (HTTP 403) and the call performs
-//! nothing ([`authorization`]). That decision is the one refusal this layer owes, because it
+//! nothing ([`authorization`]), and so is one that may not hand this service a role a topic rule's
+//! actions name ([`passed_action_role`]). That decision is the one refusal this layer owes, because it
 //! is the one answer AWS gives in FRONT of the shape of a request: everything else about one —
 //! which resource it addresses, and whether this account holds that resource — belongs to the
 //! operation, answered with the errors that operation MODELS.
@@ -99,6 +100,11 @@ mod applied_patterns;
 // `service/command_execution_target.rs`.
 mod command_execution_target;
 mod thing_registration_role;
+
+// WHETHER the caller may HAND this service the roles a topic rule's actions name — `iam:PassRole`
+// on each of them, decided in front of the request for the same reason — lives in
+// `service/passed_action_role.rs`.
+mod passed_action_role;
 
 // The ONE reader of a request's query string, which the decision above reads a member from,
 // lives in `service/request_query.rs`.
@@ -339,18 +345,29 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizationGate<Eng> {
             // alike, so the ARN read out of the request is read as an ARN of THIS service —
             // and in the Region the request was signed for, which is the Region segment of an
             // ARN this service mints.
+            let region = crate::state::request_region(ctx.parts());
             let resource = authorization::judged_resource(
                 authorization::action_prefix(ctx),
-                &crate::state::request_region(ctx.parts()),
+                &region,
                 operation,
                 req,
             );
+            // The condition keys the request carries, which is what lets a grant conditioned on
+            // one of them be decided at all ([`authorization::request_context`]).
+            let context = authorization::request_context(&region, operation, req);
             // IAM's decision, taken before the operation reads or writes anything. A refused
             // request never reaches the delegate, so it mints nothing and reports nothing.
             if let Err(denial) =
-                authorization::authorize(&*self.engine, ctx, operation, &resource)
+                authorization::authorize(&*self.engine, ctx, operation, &resource, &context)
             {
                 return authorization::refusal_response(&denial);
+            }
+            // HANDING this service the roles a topic rule's actions name is `iam:PassRole` on each
+            // of those roles, a permission of the CALLER that AWS keeps separate from the
+            // permission to write the rule — decided here, so a write the caller may not make the
+            // hand-over for stores nothing ([`passed_action_role`]).
+            if let Some(refused) = passed_action_role::refusal(&*self.engine, ctx, operation, req) {
+                return refused;
             }
             // The role a BULK THING PROVISIONING task runs under is read on the same ground:
             // AWS reads that ARN before it reports anything about the request's members, so a

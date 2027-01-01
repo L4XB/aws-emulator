@@ -4,8 +4,9 @@
 //! IMPLEMENTED: mints a `VpcEndpointId`, stores a `VpcEndpointRecord` in [`crate::state`]
 //! holding the VPC, subnets and security groups the request named, and answers that stored
 //! record in the non-terminal `PENDING` status it settles out of — refusing an endpoint
-//! name already taken, an id list that names one id twice, and a create past the account's
-//! endpoint bound, and replaying the record a spent `clientToken` first created.
+//! name already taken, a VPC that already holds an endpoint of this account, an id list that
+//! names one id twice, and a create past the account's endpoint bound, and replaying the
+//! record a spent `clientToken` first created.
 //!
 //! ## Shape of an operation
 //!
@@ -254,8 +255,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateVpcEndpointErrorModeled::ConflictException(
                 ConflictException {
                     message: Some(format!(
-                        "A VPC endpoint with name '{}' already exists.",
+                        "A VpcEndpoint with name '{}' already exists.",
                         input.name
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // An account reaches OpenSearch Serverless from one VPC through ONE managed interface
+        // endpoint: a VPC that already holds an endpoint of this account holds no second one,
+        // so a create naming that VPC is the conflict `ConflictException` describes and mints
+        // nothing. Checked after the `clientToken` replay above, so a true retry of the call
+        // that created the first endpoint still answers that endpoint.
+        if store.vpc_endpoint_in_vpc(&input.vpc_id).is_some() {
+            return Err(CreateVpcEndpointErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::vpc_endpoint_vpc_taken_message(
+                        &input.name,
+                        &input.vpc_id,
                     )),
                 },
             )

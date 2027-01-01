@@ -21,7 +21,7 @@
 //! 3. the status a create answers with is a TRANSIENT one the clock moves on
 //!    (`CREATING`), and a write the resource's status does not admit is refused rather
 //!    than applied: a cancel of a job that has already stopped, a delete of a stream that
-//!    is no longer there;
+//!    is still being created;
 //! 4. a listing reports the resources of ONE collection, in one stable order that
 //!    `maxResults` and `nextToken` are a window on.
 //!
@@ -65,6 +65,7 @@ const STARTING: &str = "STARTING";
 /// `IngestionJobStatus` members a cancelled job passes through.
 const ACTIVE: &str = "ACTIVE";
 const DELETING: &str = "DELETING";
+const DELETED: &str = "DELETED";
 const CANCELLING: &str = "CANCELLING";
 const CANCELLED: &str = "CANCELLED";
 
@@ -84,7 +85,7 @@ const MAX_STREAM_BUCKETS: usize = 5;
 
 /// An IAM role ARN of the form `CreateIngestionStreamRequest$roleArn` states
 /// (`^arn:aws:iam::\d{12}:role/.+$`).
-fn role_arn() -> String {
+pub(crate) fn role_arn() -> String {
     format!("arn:aws:iam::{ACCOUNT}:role/OpenSearchIngestionRole")
 }
 
@@ -98,7 +99,7 @@ fn queue_arn(name: &str) -> String {
 ///
 /// A collection's encryption setting has to come from somewhere, and these cases are not
 /// about encryption, so each carries the AWS-owned key.
-async fn active_collection(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn active_collection(router: &MultiServiceRouter, name: &str) -> String {
     let (status, code, answer) = call(
         router,
         "CreateCollection",
@@ -141,7 +142,7 @@ fn is_ingestion_id(id: &str) -> bool {
 
 /// The `IngestionStreamSource` a stream of `buckets` reads, with `sqs` naming the queue its
 /// notifications arrive on.
-fn stream_source(queue: &str, buckets: &[Value]) -> Value {
+pub(crate) fn stream_source(queue: &str, buckets: &[Value]) -> Value {
     json!({ "s3": { "sqsArn": queue_arn(queue), "buckets": buckets } })
 }
 
@@ -227,7 +228,7 @@ fn stream_cases(collection_id: &str) -> Vec<StreamCase> {
 
 /// Read the stream `(collection, id)` addresses; answer the status, the error code and the
 /// parsed answer.
-async fn get_stream(
+pub(crate) async fn get_stream(
     router: &MultiServiceRouter,
     collection: &str,
     id: &str,
@@ -766,7 +767,7 @@ async fn a_replayed_client_token_answers_the_resource_the_first_call_created() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_ingestion_stream_settles_and_its_accepted_deletion_purges_it() {
+async fn an_ingestion_stream_settles_and_its_accepted_deletion_leaves_it_deleted() {
     let router = emulator();
     let collection = active_collection(&router, "ingest-stream-delete").await;
 
@@ -848,23 +849,28 @@ async fn an_ingestion_stream_settles_and_its_accepted_deletion_purges_it() {
          got {answer}"
     );
 
-    // The purge is owed by the clock too, so the stream stays readable in `DELETING` until
-    // it falls due and is addressed by nothing afterwards.
-    let mut purged = false;
+    // The rest of the deletion is owed by the clock too, so the stream stays readable in
+    // `DELETING` until it falls due and reads the terminal `DELETED` afterwards.
+    let mut deleted = false;
     for _ in 0..SETTLE_ATTEMPTS {
-        let (status, code, _) = get_stream(&router, &collection, &id).await;
-        if (status, code.as_str()) == (CLIENT_ERROR, "ResourceNotFoundException") {
-            purged = true;
+        let (status, code, answer) = get_stream(&router, &collection, &id).await;
+        assert_eq!(
+            status, 200,
+            "case the settled deletion: expected 200, got {status} {code} with {answer}"
+        );
+        if text(&answer, "ingestionStreamDetail.status") == DELETED {
+            deleted = true;
             break;
         }
         tokio::time::sleep(SETTLE_PAUSE).await;
     }
     assert!(
-        purged,
-        "case the purge: a stream whose deletion was accepted must stop being readable"
+        deleted,
+        "case the settled deletion: a stream whose deletion was accepted must read {DELETED}"
     );
 
-    // ... and a delete of what is no longer there is refused rather than accepted again.
+    // ... and a delete of what is already deleted answers that same deletion rather than
+    // conflicting with it.
     let (status, code, answer) = call(
         &router,
         "DeleteIngestionStream",
@@ -872,13 +878,29 @@ async fn an_ingestion_stream_settles_and_its_accepted_deletion_purges_it() {
     )
     .await;
     assert_eq!(
-        (status, code.as_str()),
-        (CLIENT_ERROR, "ResourceNotFoundException"),
-        "case the second delete: expected it refused as not found, got {status} {code} with \
+        status, 200,
+        "case the second delete: expected the deletion answered again, got {status} {code} with \
          {answer}"
     );
+    assert_eq!(
+        (
+            text(&answer, "ingestionStreamId"),
+            text(&answer, "collectionId"),
+            text(&answer, "ingestionStreamName"),
+            text(&answer, "status"),
+        ),
+        (
+            id.clone(),
+            collection.clone(),
+            "deleted-stream".to_string(),
+            DELETED.to_string(),
+        ),
+        "case the second delete: it must answer the stream's identity and the status it is now \
+         in, got {answer}"
+    );
 
-    // The listing follows the store: the purged stream is in none of its pages.
+    // The listing follows the store: the deleted stream is still one of its rows, in the
+    // status it now stands in.
     let (status, code, answer) = call(
         &router,
         "ListIngestionStreams",
@@ -887,12 +909,19 @@ async fn an_ingestion_stream_settles_and_its_accepted_deletion_purges_it() {
     .await;
     assert_eq!(
         status, 200,
-        "case the listing after the purge: expected 200, got {status} {code} with {answer}"
+        "case the listing after the deletion: expected 200, got {status} {code} with {answer}"
     );
+    let summaries = at(&answer, "ingestionStreamSummaries")
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(
-        at(&answer, "ingestionStreamSummaries"),
-        &json!([]),
-        "case the listing after the purge: it must report no stream at all, got {answer}"
+        summaries
+            .iter()
+            .map(|summary| (text(summary, "ingestionStreamId"), text(summary, "status")))
+            .collect::<Vec<_>>(),
+        vec![(id.clone(), DELETED.to_string())],
+        "case the listing after the deletion: it must report the deleted stream, got {answer}"
     );
 }
 

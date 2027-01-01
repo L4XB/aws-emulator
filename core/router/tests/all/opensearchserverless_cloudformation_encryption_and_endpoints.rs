@@ -536,70 +536,80 @@ fn a_stack_publishes_the_vpc_endpoint_id_the_owning_service_minted() {
         let runtime = runtime();
 
         // The network the endpoints are placed in is EC2's, so every id below is one EC2
-        // itself minted.
-        let vpc = element(
-            &ec2(
-                &router,
-                &runtime,
-                "CreateVpc",
-                &[("CidrBlock", "10.70.0.0/16")],
-            ),
-            "vpcId",
-        );
-        let subnets: Vec<String> = ["10.70.1.0/24", "10.70.2.0/24"]
-            .iter()
-            .map(|cidr| {
-                element(
-                    &ec2(
-                        &router,
-                        &runtime,
-                        "CreateSubnet",
-                        &[("VpcId", vpc.as_str()), ("CidrBlock", cidr)],
-                    ),
-                    "subnetId",
-                )
-            })
-            .collect();
-        let security_group = element(
-            &ec2(
-                &router,
-                &runtime,
-                "CreateSecurityGroup",
-                &[
-                    ("GroupName", "aoss-cfn-endpoint"),
-                    ("GroupDescription", "the stack endpoint"),
-                    ("VpcId", vpc.as_str()),
-                ],
-            ),
-            "groupId",
-        );
+        // itself minted. One VPC holds at most ONE OpenSearch Serverless-managed endpoint,
+        // so each row below is placed in a VPC of its own.
+        let mut network: Vec<(String, Vec<String>, String)> = Vec::new();
+        for (index, (vpc_cidr, subnet_cidrs)) in [
+            ("10.70.0.0/16", ["10.70.1.0/24", "10.70.2.0/24"]),
+            ("10.71.0.0/16", ["10.71.1.0/24", "10.71.2.0/24"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let vpc = element(
+                &ec2(&router, &runtime, "CreateVpc", &[("CidrBlock", vpc_cidr)]),
+                "vpcId",
+            );
+            let subnets: Vec<String> = subnet_cidrs
+                .iter()
+                .map(|cidr| {
+                    element(
+                        &ec2(
+                            &router,
+                            &runtime,
+                            "CreateSubnet",
+                            &[("VpcId", vpc.as_str()), ("CidrBlock", cidr)],
+                        ),
+                        "subnetId",
+                    )
+                })
+                .collect();
+            let security_group = element(
+                &ec2(
+                    &router,
+                    &runtime,
+                    "CreateSecurityGroup",
+                    &[
+                        ("GroupName", &format!("aoss-cfn-endpoint-{index}")),
+                        ("GroupDescription", "the stack endpoint"),
+                        ("VpcId", vpc.as_str()),
+                    ],
+                ),
+                "groupId",
+            );
+            network.push((vpc, subnets, security_group));
+        }
+        let (first_vpc, first_subnets, _) = network[0].clone();
+        let (second_vpc, second_subnets, second_group) = network[1].clone();
 
-        // (case, the declared properties, the subnets the endpoint must report) — the rows
-        // span how many subnets the placement names and whether security groups travel with
-        // it.
-        let rows: Vec<(&str, Value, Vec<String>)> = vec![
+        // (case, the declared properties, the VPC and the subnets the endpoint must report)
+        // — the rows span how many subnets the placement names and whether security groups
+        // travel with it.
+        let rows: Vec<(&str, Value, String, Vec<String>)> = vec![
             (
                 "one subnet and no security group",
                 json!({
                     "Name": "cfn-endpoint-one",
-                    "VpcId": &vpc,
-                    "SubnetIds": [&subnets[0]],
+                    "VpcId": &first_vpc,
+                    "SubnetIds": [&first_subnets[0]],
                 }),
-                vec![subnets[0].clone()],
+                first_vpc.clone(),
+                vec![first_subnets[0].clone()],
             ),
             (
                 "two subnets and a security group",
                 json!({
                     "Name": "cfn-endpoint-two",
-                    "VpcId": &vpc,
-                    "SubnetIds": [&subnets[0], &subnets[1]],
-                    "SecurityGroupIds": [&security_group],
+                    "VpcId": &second_vpc,
+                    "SubnetIds": [&second_subnets[0], &second_subnets[1]],
+                    "SecurityGroupIds": [&second_group],
                 }),
-                subnets.clone(),
+                second_vpc.clone(),
+                second_subnets.clone(),
             ),
         ];
 
-        for (position, (case, properties, placed_in)) in rows.into_iter().enumerate() {
+        for (position, (case, properties, placed_vpc, placed_in)) in rows.into_iter().enumerate() {
             let declared_name = member_text(&properties, "Name");
             let stack_name = format!("aoss-endpoint-{position}");
             let (status, described) = deployed(
@@ -655,7 +665,7 @@ fn a_stack_publishes_the_vpc_endpoint_id_the_owning_service_minted() {
             );
             assert_eq!(
                 member_text(&detail, "vpcId"),
-                vpc,
+                placed_vpc,
                 "case {case:?}: expected the endpoint to report EC2's own VPC, got {detail}"
             );
             assert_eq!(
@@ -677,7 +687,7 @@ fn a_stack_publishes_the_vpc_endpoint_id_the_owning_service_minted() {
             &vpc_endpoint_template(json!({
                 "Name": "cfn-endpoint-phantom",
                 "VpcId": "vpc-0f1e2d3c4b5a69780",
-                "SubnetIds": [&subnets[0]],
+                "SubnetIds": [&first_subnets[0]],
             })),
         );
         assert_ne!(

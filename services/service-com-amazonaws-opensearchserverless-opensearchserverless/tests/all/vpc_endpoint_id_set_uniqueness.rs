@@ -31,8 +31,11 @@ use service_com_amazonaws_opensearchserverless_opensearchserverless::state::{
 use crate::collection_lifecycle::{call, emulator, text, CLIENT_ERROR};
 use crate::vpc_endpoint::{await_active, create_endpoint, ids, read_one};
 
-/// A VPC whose id satisfies `VpcId`'s `^vpc-[0-9a-z]*$`.
+/// A VPC whose id satisfies `VpcId`'s `^vpc-[0-9a-z]*$`, and a second one: one VPC holds at
+/// most ONE OpenSearch Serverless-managed endpoint, so a case that stands two endpoints side
+/// by side names two VPCs.
 const VPC_ID: &str = "vpc-0123456789abcdef0";
+const SECOND_VPC_ID: &str = "vpc-0123456789abcdef1";
 
 /// A subnet id of the SHORT modelled width: `SubnetId` is
 /// `^subnet-([0-9a-f]{8}|[0-9a-f]{17})$` (`smithy_query(query="shape", shape="SubnetIds")`).
@@ -238,8 +241,9 @@ async fn a_repeated_id_is_refused_wherever_a_vpc_endpoint_write_names_one() {
         },
     ];
 
-    // Every create row gets its own `VpcEndpointName` (`^[a-z][a-z0-9-]+$`, 3..32), so each
-    // name is still free afterwards for the check below that nothing was stored under it.
+    // Every create row gets its own `VpcEndpointName` (`^[a-z][a-z0-9-]+$`, 3..32) and its
+    // own `VpcId`, so each name is still free afterwards for the check below that nothing
+    // was stored under it, and the create it is re-used by has a VPC of its own.
     let mut refused_names: Vec<String> = Vec::new();
     for (index, row) in rows.iter_mut().enumerate() {
         if row.operation == "CreateVpcEndpoint" {
@@ -283,12 +287,16 @@ async fn a_repeated_id_is_refused_wherever_a_vpc_endpoint_write_names_one() {
     // Nothing the refused creates named was stored either: each name is free, so the same
     // name with distinct ids is accepted rather than conflicting with a half-created
     // endpoint.
-    for name in &refused_names {
+    for (index, name) in refused_names.iter().enumerate() {
         let case = format!("the name {name} after its refused create");
         let created = create_endpoint(
             &router,
             &case,
-            json!({ "name": name, "vpcId": VPC_ID, "subnetIds": [subnet(9)] }),
+            json!({
+                "name": name,
+                "vpcId": format!("vpc-{index:08x}"),
+                "subnetIds": [subnet(9)],
+            }),
         )
         .await;
         // `CreateVpcEndpointDetail` models id, name and status only
@@ -390,7 +398,7 @@ async fn distinct_ids_are_stored_as_sent_and_the_bounds_count_them_once() {
     let created = create_endpoint(
         &router,
         "the bound case",
-        json!({ "name": "set-rule-bound", "vpcId": VPC_ID, "subnetIds": [subnet(10)] }),
+        json!({ "name": "set-rule-bound", "vpcId": SECOND_VPC_ID, "subnetIds": [subnet(10)] }),
     )
     .await;
     let bounded = text(&created, "id");

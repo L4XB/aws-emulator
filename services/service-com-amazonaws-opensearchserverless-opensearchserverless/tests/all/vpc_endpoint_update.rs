@@ -92,7 +92,14 @@ async fn active_endpoint(
 ) -> String {
     let mut request = json!({
         "name": name,
-        "vpcId": "vpc-0123456789abcdef0",
+        // One VPC holds at most one OpenSearch Serverless-managed endpoint, so each
+        // endpoint of a row is created in its own, derived from its name.
+        "vpcId": format!(
+            "vpc-{}",
+            name.chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect::<String>()
+        ),
         "subnetIds": list(subnets),
     });
     if !groups.is_empty() {

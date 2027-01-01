@@ -41,19 +41,24 @@ fn subnet_ids(first: usize, count: usize) -> Vec<String> {
 async fn each_endpoint_carries_its_own_full_subnet_list() {
     let router = emulator();
     // Two endpoints, each naming a disjoint list at the bound: if the bound were an
-    // account-wide total, the second create would be refused.
+    // account-wide total, the second create would be refused. Each is in its own VPC,
+    // because one VPC holds at most one OpenSearch Serverless-managed endpoint.
     let rows = [
-        ("first-endpoint", subnet_ids(0, MAX_SUBNET_IDS)),
-        ("second-endpoint", subnet_ids(MAX_SUBNET_IDS, MAX_SUBNET_IDS)),
+        ("first-endpoint", "vpc-1a2b3c4d", subnet_ids(0, MAX_SUBNET_IDS)),
+        (
+            "second-endpoint",
+            "vpc-9f8e7d6c",
+            subnet_ids(MAX_SUBNET_IDS, MAX_SUBNET_IDS),
+        ),
     ];
 
-    for (name, requested) in rows {
+    for (name, vpc, requested) in rows {
         let (status, code, answer) = call(
             &router,
             "CreateVpcEndpoint",
             json!({
                 "name": name,
-                "vpcId": "vpc-1a2b3c4d",
+                "vpcId": vpc,
                 "subnetIds": requested.clone(),
             }),
         )

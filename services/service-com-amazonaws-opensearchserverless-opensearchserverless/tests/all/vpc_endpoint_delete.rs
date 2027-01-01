@@ -251,7 +251,14 @@ async fn a_delete_of_an_endpoint_not_in_a_deletable_status_is_refused() {
     for (case, name, token) in cases {
         let request = json!({
             "name": name,
-            "vpcId": "vpc-1a2b3c4d",
+            // Its own VPC per row: one VPC holds at most one managed endpoint, and the
+            // rows before this one left theirs stored.
+            "vpcId": format!(
+                "vpc-{}",
+                name.chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect::<String>()
+            ),
             "subnetIds": ["subnet-1a2b3c4d"],
         });
         let created = create_endpoint(&router, case, request.clone()).await;

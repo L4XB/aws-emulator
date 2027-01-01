@@ -32,9 +32,20 @@ use crate::vpc_endpoint::{await_active, create_endpoint, read_one};
 /// (`smithy_query(query="shape", shape="CollectionStatus,VpcEndpointStatus")`).
 const DELETING: &str = "DELETING";
 
-/// The `VpcId` every endpoint here is created in; `VpcId`'s modelled pattern is
-/// `^vpc-([0-9a-f]{8}|[0-9a-f]{17})$` (`smithy_query(query="shape", shape="VpcId")`).
-const VPC_ID: &str = "vpc-0123456789abcdef0";
+/// The `VpcId` the endpoint named `label` is created in, which `VpcId`'s modelled
+/// `^vpc-[0-9a-z]*$` (`smithy_query(query="shape", shape="VpcId")`) admits.
+///
+/// One per endpoint, because one VPC holds at most ONE OpenSearch Serverless-managed
+/// endpoint.
+fn vpc_id(label: &str) -> String {
+    format!(
+        "vpc-{}",
+        label
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+    )
+}
 
 /// The subnet every endpoint here is created with; `SubnetId` is
 /// `^subnet-([0-9a-f]{8}|[0-9a-f]{17})$` (`smithy_query(query="shape", shape="SubnetId")`).
@@ -74,7 +85,7 @@ async fn active_endpoint(router: &MultiServiceRouter, case: &str, label: &str) -
     let detail = create_endpoint(
         router,
         case,
-        json!({ "name": label, "vpcId": VPC_ID, "subnetIds": [SUBNET_ID] }),
+        json!({ "name": label, "vpcId": vpc_id(label), "subnetIds": [SUBNET_ID] }),
     )
     .await;
     let id = text(&detail, "id");
@@ -126,7 +137,7 @@ impl Spender {
                     case,
                     json!({
                         "name": "token-spent-on-a-create",
-                        "vpcId": VPC_ID,
+                        "vpcId": vpc_id("token-spent-on-a-create"),
                         "subnetIds": [SUBNET_ID],
                         "clientToken": token,
                     }),

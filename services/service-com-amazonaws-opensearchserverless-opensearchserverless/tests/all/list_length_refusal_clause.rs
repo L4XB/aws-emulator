@@ -37,8 +37,18 @@ const MAX_SECURITY_GROUP_IDS: usize = 5;
 /// `smithy_query(query="shape", shape="SecurityGroupIds")` -> `@length(min: 1)`.
 const MIN_LIST_ENTRIES: usize = 1;
 
-/// A VPC whose id satisfies `VpcId`'s `^vpc-[0-9a-z]*$`.
-const VPC_ID: &str = "vpc-0123456789abcdef0";
+/// The VPC the endpoint named `name` is created in, satisfying `VpcId`'s `^vpc-[0-9a-z]*$`.
+///
+/// One per endpoint, because one VPC holds at most ONE OpenSearch Serverless-managed
+/// endpoint.
+fn vpc_id(name: &str) -> String {
+    format!(
+        "vpc-{}",
+        name.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+    )
+}
 
 /// `count` distinct subnet ids of the short modelled `SubnetId` width, starting at `from`:
 /// `smithy_query(query="shape", shape="SubnetId")` ->
@@ -103,7 +113,7 @@ async fn active_endpoint(
     subnet_ids: &[String],
     group_ids: &[String],
 ) -> String {
-    let mut request = json!({ "name": name, "vpcId": VPC_ID, "subnetIds": subnet_ids });
+    let mut request = json!({ "name": name, "vpcId": vpc_id(name), "subnetIds": subnet_ids });
     if !group_ids.is_empty() {
         request["securityGroupIds"] = json!(group_ids);
     }
@@ -240,7 +250,7 @@ async fn a_list_length_refusal_names_the_item_count_and_none_of_the_entries() {
 
     for (case, operation, member, entries, constraint) in rows {
         let mut request = if operation == "CreateVpcEndpoint" {
-            json!({ "name": "list-clause-create", "vpcId": VPC_ID })
+            json!({ "name": "list-clause-create", "vpcId": vpc_id("list-clause-create") })
         } else {
             json!({ "id": endpoint })
         };

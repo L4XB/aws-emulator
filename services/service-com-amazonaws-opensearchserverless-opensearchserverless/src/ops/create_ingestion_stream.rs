@@ -327,7 +327,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated_at: created_at,
             failure_reasons: Vec::new(),
             active_alerts: Vec::new(),
-            purge_at: None,
+            // Nothing is owed on a fresh stream; a deletion is what makes a step due.
+            settle_at: None,
         };
         store.insert_ingestion_stream(record);
         if let Some(token) = input.client_token.as_deref() {

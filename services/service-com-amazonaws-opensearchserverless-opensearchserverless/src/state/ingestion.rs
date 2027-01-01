@@ -37,6 +37,15 @@ pub const INGESTION_STREAM_ACTIVE: &str = "ACTIVE";
 /// `IngestionStreamStatus$DELETING`: "Ingestion stream is being deleted".
 pub const INGESTION_STREAM_DELETING: &str = "DELETING";
 
+/// `IngestionStreamStatus$DELETED`: "Ingestion stream was deleted" — the TERMINAL status an
+/// accepted deletion ends in, which a reader still reports until the record is purged.
+pub const INGESTION_STREAM_DELETED: &str = "DELETED";
+
+/// The statuses a stream whose deletion this service has already ACCEPTED stands in: the one
+/// it is being deleted in and the one it was deleted in.
+pub const INGESTION_STREAM_DELETION_ACCEPTED_STATUSES: [&str; 2] =
+    [INGESTION_STREAM_DELETING, INGESTION_STREAM_DELETED];
+
 /// `IngestionStreamStatus$CREATE_FAILED`: "Ingestion stream creation failed".
 pub const INGESTION_STREAM_CREATE_FAILED: &str = "CREATE_FAILED";
 
@@ -180,8 +189,16 @@ pub fn ingestion_job_not_found_message(id: &str) -> String {
 /// How this service words a create whose ingestion-stream name is already taken in the
 /// collection it names — the conflict `ConflictException` describes ("thrown when a resource
 /// with the same name already exists or is being created").
+///
+/// The sentence names the ingestion by the name the request asked for and the account the
+/// caller is in, which is the account every resource this emulator mints belongs to
+/// (`engine::emulator_account_id`); the name a stream already on its way out still holds is
+/// taken just as an `ACTIVE` one's is, since the record is what holds it.
 pub fn ingestion_stream_exists_message(name: &str) -> String {
-    format!("An ingestion stream with name '{name}' already exists.")
+    format!(
+        "An ingestion named '{name}' already exists in account '{}'.",
+        ::engine::emulator_account_id()
+    )
 }
 
 /// How this service words a create whose ingestion-job name is already taken.
@@ -284,10 +301,10 @@ pub struct IngestionStreamRecord {
     pub updated_at: i64,
     pub failure_reasons: Vec<IngestionFailureReason>,
     pub active_alerts: Vec<IngestionAlert>,
-    /// When this stream's accepted deletion is due to be PURGED — the instant from which it
-    /// is no longer a stream any read reports. Held exactly as
-    /// [`super::VpcEndpointRecord::purge_at`] is.
-    pub purge_at: Option<Instant>,
+    /// When the rest of this stream's accepted deletion is due — the instant from which it
+    /// reads the terminal `DELETED` rather than `DELETING`. Held the way every clock-owed
+    /// step of this service is ([`super::VpcEndpointRecord::purge_at`]).
+    pub settle_at: Option<Instant>,
 }
 
 impl IngestionStreamRecord {
@@ -335,22 +352,44 @@ impl IngestionStreamRecord {
         }
     }
 
-    /// Accept this stream's deletion: report it `DELETING` from now, and owe its PURGE from
-    /// [`super::SETTLE_AFTER`] onwards, exactly as
-    /// [`super::VpcEndpointRecord::begin_deletion`] does for a managed endpoint. The stream
-    /// stays readable in `DELETING` until the purge, so a caller polling the deletion
-    /// observes it rather than seeing the resource vanish in one step.
+    /// Accept this stream's deletion: report it `DELETING` from now, and owe the rest of
+    /// that deletion from [`super::SETTLE_AFTER`] onwards. The stream stays readable in
+    /// `DELETING` until then, so a caller polling the deletion observes it rather than
+    /// seeing the resource change in one step.
     pub fn begin_deletion(&mut self, written_at: i64) {
         self.status = INGESTION_STREAM_DELETING.to_string();
         self.state = INGESTION_STATE_STOPPED.to_string();
         self.revision += 1;
         self.updated_at = written_at;
-        self.purge_at = Some(Instant::now() + super::SETTLE_AFTER);
+        self.settle_at = Some(Instant::now() + super::SETTLE_AFTER);
     }
 
-    /// Whether the clock has already made this stream's purge due at `now`.
-    pub fn is_purge_due(&self, now: Instant) -> bool {
-        self.purge_at.is_some_and(|due_at| now >= due_at)
+    /// Carry a `DELETING` stream to the TERMINAL `DELETED` status its own status enum
+    /// declares (`IngestionStreamStatus$DELETED`, "Ingestion stream was deleted"), which is
+    /// where its deletion ends.
+    ///
+    /// A deletion this service accepted ends in a status a reader REPORTS rather than in the
+    /// record disappearing: the deleted stream still reads `DELETED`, which is what lets a
+    /// delete of it answer the same deletion and keeps the name it holds taken. Nothing is
+    /// owed on it afterwards.
+    pub fn settle_deletion(&mut self, written_at: i64) {
+        self.status = INGESTION_STREAM_DELETED.to_string();
+        self.state = INGESTION_STATE_STOPPED.to_string();
+        self.revision += 1;
+        self.updated_at = written_at;
+        self.settle_at = None;
+    }
+
+    /// Whether this stream's deletion has already been ACCEPTED: it is on its way out
+    /// (`DELETING`) or already out (`DELETED`), so another delete of it asks for nothing
+    /// that is not already under way.
+    pub fn deletion_accepted(&self) -> bool {
+        INGESTION_STREAM_DELETION_ACCEPTED_STATUSES.contains(&self.status.as_str())
+    }
+
+    /// Whether the clock has already made the rest of this stream's deletion due at `now`.
+    pub fn is_settle_due(&self, now: Instant) -> bool {
+        self.settle_at.is_some_and(|due_at| now >= due_at)
     }
 }
 
@@ -476,22 +515,28 @@ pub fn failure_reason(code: &str, message: String) -> IngestionFailureReason {
 }
 
 impl ServiceState {
-    /// Purge every ingestion stream whose accepted deletion the clock has already made due
-    /// at `now`.
+    /// Carry every ingestion resource the clock has already made a step due for at `now`:
+    /// a stream whose accepted deletion is due to reach the terminal `DELETED` status its
+    /// own status enum declares, and every job's own progress.
     ///
-    /// The purge was owed at `now` whether or not anybody called, so applying it is what a
+    /// The step was owed at `now` whether or not anybody called, so applying it is what a
     /// later caller sees rather than a change a read made — the stance
     /// [`ServiceState::settle_due_transitions`] takes for every other resource of this
     /// service, which is where this is called from.
-    pub fn purge_due_ingestion_streams(&mut self, now: Instant, written_at: i64) {
-        let purged: Vec<String> = self
+    pub fn settle_due_ingestion_resources(&mut self, now: Instant, written_at: i64) {
+        let due: Vec<String> = self
             .ingestion_streams
             .values()
-            .filter(|record| record.is_purge_due(now))
+            .filter(|record| record.is_settle_due(now))
             .map(|record| record.id.clone())
             .collect();
-        for id in purged {
-            self.remove_ingestion_stream(&id);
+        for id in due {
+            if let Some(record) = self.ingestion_streams.get_mut(&id) {
+                record.settle_deletion(written_at);
+            }
+            // Nothing is left for its task to ingest into, so the task is stopped rather
+            // than left to notice on its next round.
+            self.abort_ingestion_task(&id);
         }
         for record in self.ingestion_jobs.values_mut() {
             record.settle(now, written_at);
@@ -640,5 +685,87 @@ impl ServiceState {
             .idempotency_tokens
             .get(&super::idempotency_key(operation, token))?;
         self.ingestion_jobs.get(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream record in `status`, carrying nothing else a case reads.
+    fn stream(status: &str) -> IngestionStreamRecord {
+        IngestionStreamRecord {
+            id: "abcdefghijklmnopqrst".to_string(),
+            collection_id: "abcdefghijk".to_string(),
+            collection_arn: String::new(),
+            arn: String::new(),
+            name: "a-stream".to_string(),
+            index_name: "orders".to_string(),
+            failure_index_name: None,
+            source: IngestionStreamSource::default(),
+            role_arn: String::new(),
+            tags: Vec::new(),
+            status: status.to_string(),
+            state: INGESTION_STATE_STARTING.to_string(),
+            statistics: IngestionCounters::default(),
+            revision: 1,
+            created_at: 0,
+            updated_at: 0,
+            failure_reasons: Vec::new(),
+            active_alerts: Vec::new(),
+            settle_at: None,
+        }
+    }
+
+    /// RULE: an accepted deletion of an ingestion stream runs through the statuses its own
+    /// status enum declares — `DELETING` while it is under way and the terminal `DELETED`
+    /// afterwards — and a stream in either of them has its deletion already accepted, so
+    /// another delete of it asks for nothing new. Every other status it can stand in has
+    /// not.
+    #[test]
+    fn an_accepted_deletion_runs_from_deleting_to_deleted() {
+        let mut record = stream(INGESTION_STREAM_ACTIVE);
+        assert!(
+            !record.deletion_accepted(),
+            "case ACTIVE: expected no accepted deletion, got {:?}",
+            record.status
+        );
+
+        record.begin_deletion(7);
+        assert_eq!(
+            (record.status.as_str(), record.deletion_accepted()),
+            (INGESTION_STREAM_DELETING, true),
+            "case the accepted delete: expected DELETING and an accepted deletion, got {:?}",
+            record.status
+        );
+        let under_way = record.revision;
+
+        record.settle_deletion(8);
+        assert_eq!(
+            (record.status.as_str(), record.deletion_accepted()),
+            (INGESTION_STREAM_DELETED, true),
+            "case the settled delete: expected DELETED and an accepted deletion, got {:?}",
+            record.status
+        );
+        assert!(
+            record.revision > under_way,
+            "case the settled delete: expected the write that settled it to bump the revision, \
+             got {}",
+            record.revision
+        );
+
+        // Every other status a stream stands in is one whose deletion has NOT been
+        // accepted, so a delete of it is still decided by the status precondition.
+        for status in [
+            INGESTION_STREAM_CREATING,
+            INGESTION_STREAM_ACTIVE,
+            INGESTION_STREAM_CREATE_FAILED,
+            INGESTION_STREAM_DELETE_FAILED,
+        ] {
+            assert!(
+                !stream(status).deletion_accepted(),
+                "case {status}: expected no accepted deletion"
+            );
+        }
     }
 }

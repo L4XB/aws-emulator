@@ -2,12 +2,13 @@
 
 //! @op DeleteIngestionStream
 //! IMPLEMENTED: accepts the deletion of the stream the request's `collectionId` and
-//! `ingestionStreamId` address — the stream reports `DELETING` from now and is PURGED once
-//! the clock makes that due ([`crate::state::IngestionStreamRecord::begin_deletion`]), so a
-//! caller polling the deletion observes it instead of seeing the resource vanish in one step
-//! — and answers the stream's identity and that status. A pair that addresses no stream is a
-//! `ResourceNotFoundException`; a stream whose status a delete is not accepted in is a
-//! `ConflictException`.
+//! `ingestionStreamId` address — the stream reports `DELETING` from now and reaches the
+//! terminal `DELETED` its status enum declares once the clock makes that due
+//! ([`crate::state::IngestionStreamRecord::begin_deletion`]), so a caller polling the deletion
+//! observes it instead of seeing the resource change in one step — and answers the stream's
+//! identity and that status. A delete of a stream whose deletion was already accepted answers
+//! that same deletion; a pair that addresses no stream is a `ResourceNotFoundException`; a
+//! stream whose status a delete is not accepted in is a `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -174,15 +175,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_due_transitions();
 
-        // A replayed `clientToken` is a retry of the delete that was already accepted, so it
-        // answers that acceptance rather than conflicting with the `DELETING` stream it
-        // left behind — scoped to the stream THIS request addresses.
-        let replayed = input.client_token.as_deref().is_some_and(|token| {
-            store
-                .replayed_ingestion_stream(Self::NAME, token)
-                .is_some_and(|record| record.id == input.ingestion_stream_id)
-        });
-
         let Some(record) = store
             .ingestion_stream_of(&input.collection_id, &input.ingestion_stream_id)
             .cloned()
@@ -197,7 +189,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        if replayed {
+        // The deletion of this stream has already been ACCEPTED — it is on its way out
+        // (`DELETING`) or already out (`DELETED`) — so this call asks for nothing that is not
+        // already under way and is answered with the deletion the stored record stands in,
+        // whether it carries the `clientToken` that started the deletion or another one. The
+        // deletion ends in a status the stream's own status enum declares, so a second delete
+        // of it is satisfied rather than in conflict: `ConflictException` is for a status
+        // that genuinely rules a delete out, which on this resource is the stream still being
+        // created.
+        if record.deletion_accepted() {
             return Ok(DeleteIngestionStreamOutput {
                 ingestion_stream_id: Some(record.id.clone()),
                 collection_id: Some(record.collection_id.clone()),
@@ -207,8 +207,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `ConflictException` is "when deleting a resource, thrown when the resource is not
-        // in the ACTIVE, FAILED, or UPDATE_FAILED state": a stream still being created, or
-        // already on its way out, is not one a delete is accepted for.
+        // in the ACTIVE, FAILED, or UPDATE_FAILED state": a stream still being created is
+        // not one a delete is accepted for.
         if !INGESTION_STREAM_DELETABLE_STATUSES.contains(&record.status.as_str()) {
             return Err(DeleteIngestionStreamErrorModeled::ConflictException(
                 ConflictException {
@@ -237,12 +237,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 )
             })?;
-        if let Some(token) = input.client_token.as_deref() {
-            store.remember_token(Self::NAME, token, &accepted.id);
-        }
 
         // Answered from the STORED record, so the delete reports the status a read of the
-        // stream reports until the purge falls due.
+        // stream reports until the clock carries the deletion on.
         Ok(DeleteIngestionStreamOutput {
             ingestion_stream_id: Some(accepted.id),
             collection_id: Some(accepted.collection_id),

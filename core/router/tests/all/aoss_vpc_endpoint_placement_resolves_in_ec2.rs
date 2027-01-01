@@ -329,8 +329,12 @@ async fn a_vpc_endpoint_is_placed_only_in_a_network_ec2_holds() {
     let (router, engine) = emulator();
     let first = ec2_vpc(&router, 90, &["us-west-2a", "us-west-2b", "us-west-2c"]).await;
     let second = ec2_vpc(&router, 91, &["us-west-2a"]).await;
+    // One VPC holds at most ONE OpenSearch Serverless-managed endpoint, so each accepted row
+    // below is placed in a VPC of its own.
+    let third = ec2_vpc(&router, 93, &["us-west-2a", "us-west-2b", "us-west-2c"]).await;
+    let fourth = ec2_vpc(&router, 94, &["us-west-2a", "us-west-2b", "us-west-2c"]).await;
 
-    // The accepted side of the rule, over subnet counts and over two of EC2's own VPCs:
+    // The accepted side of the rule, over subnet counts and over four of EC2's own VPCs:
     // each create names a VPC and subnets EC2 itself minted, so each is accepted and is
     // what the readers report.
     let mut accepted = 0usize;
@@ -343,16 +347,16 @@ async fn a_vpc_endpoint_is_placed_only_in_a_network_ec2_holds() {
         ),
         (
             "two of EC2's subnets",
-            &first,
-            first.subnets[..2].to_vec(),
+            &third,
+            third.subnets[..2].to_vec(),
         ),
         (
-            "all three subnets of the first VPC",
-            &first,
-            first.subnets.clone(),
+            "all three subnets of a VPC",
+            &fourth,
+            fourth.subnets.clone(),
         ),
         (
-            "the only subnet of a second VPC",
+            "the only subnet of a single-subnet VPC",
             &second,
             second.subnets.clone(),
         ),

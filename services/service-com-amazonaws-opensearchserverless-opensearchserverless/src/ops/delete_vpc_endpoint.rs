@@ -195,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DeleteVpcEndpointErrorModeled::ConflictException(
                 ConflictException {
                     message: Some(format!(
-                        "VPC endpoint cannot be deleted because it is not in {} status.",
+                        "VpcEndpoint cannot be deleted because it is not in {} status.",
                         crate::state::statuses_phrase(
                             &crate::state::VPC_ENDPOINT_DELETABLE_STATUSES
                         )

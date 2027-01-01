@@ -322,10 +322,10 @@ async fn the_sources_a_statement_states_decide_which_requests_an_endpoint_answer
     let (router, _engine) = emulator();
     let (default_vpc, default_subnet) = default_network(&router).await;
     let (own_vpc, own_subnet) = own_network(&router).await;
-    // Two doors in the network the account's clients are in, and one in a network of its own
-    // making — so a statement can name the right network, the wrong one, or neither.
+    // One door in the network the account's clients are in, and one in a network of its own
+    // making — so a statement can name the right network, the wrong one, or neither. One VPC
+    // holds at most ONE managed endpoint, so there is exactly one door per network.
     let inside = interface_endpoint(&router, "inside-endpoint", &default_vpc, &default_subnet).await;
-    let beside = interface_endpoint(&router, "beside-endpoint", &default_vpc, &default_subnet).await;
     let outside = interface_endpoint(&router, "outside-endpoint", &own_vpc, &own_subnet).await;
     let rows: Vec<Row> = vec![
         Row {
@@ -336,11 +336,6 @@ async fn the_sources_a_statement_states_decide_which_requests_an_endpoint_answer
         Row {
             case: "an endpoint in the network the request comes from".to_string(),
             sources: json!({ "AllowFromPublic": false, "SourceVPCEs": [&inside] }),
-            admitted: true,
-        },
-        Row {
-            case: "a second endpoint in that same network".to_string(),
-            sources: json!({ "AllowFromPublic": false, "SourceVPCEs": [&beside] }),
             admitted: true,
         },
         Row {

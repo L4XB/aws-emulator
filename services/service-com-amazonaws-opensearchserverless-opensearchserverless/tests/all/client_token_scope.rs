@@ -22,9 +22,13 @@ use crate::collection_lifecycle::{at, call, emulator, text};
 use crate::encryption_indexes_and_tagging::active_collection;
 use crate::vpc_endpoint::{await_active, create_endpoint, read_one, SETTLE_WAIT};
 
-/// The `VpcId` every endpoint here is created in; `VpcId`'s modelled pattern is
+/// The `VpcId`s the endpoints here are created in; `VpcId`'s modelled pattern is
 /// `^vpc-([0-9a-f]{8}|[0-9a-f]{17})$` (`smithy_query(query="shape", shape="VpcId")`).
+///
+/// Two of them, because one VPC holds at most ONE OpenSearch Serverless-managed endpoint:
+/// a row that stands two endpoints side by side puts each in its own VPC.
 const VPC_ID: &str = "vpc-0123456789abcdef0";
+const SECOND_VPC_ID: &str = "vpc-0123456789abcdef1";
 
 /// The subnet every endpoint here is created with, which no row changes.
 const BASE_SUBNET: &str = "subnet-00000001";
@@ -105,10 +109,15 @@ async fn create_resource(
             }
         }
         Update::VpcEndpoint => {
+            let vpc = if label == "first" {
+                VPC_ID
+            } else {
+                SECOND_VPC_ID
+            };
             let detail = create_endpoint(
                 router,
                 case,
-                json!({ "name": name, "vpcId": VPC_ID, "subnetIds": [BASE_SUBNET] }),
+                json!({ "name": name, "vpcId": vpc, "subnetIds": [BASE_SUBNET] }),
             )
             .await;
             let id = text(&detail, "id");

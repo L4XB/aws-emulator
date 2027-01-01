@@ -57,6 +57,16 @@ emulator-core-build-support = { workspace = true }
 # Declares one `mod <name>;` per `tests/all/<name>.rs` from `tests/all/main.rs`, so a
 # suite needs no declaration of its own.
 automod = { workspace = true }
+# The Amazon S3 object store, mounted beside this service on ONE shared engine by the
+# ingestion suites: a bulk ingestion job and an ingestion stream read the objects of an
+# Amazon S3 source, so the bucket the ingestion reads is the one the suite writes to and
+# what it accounts for is what a client staged. TEST-ONLY — this service reaches S3 over the
+# in-process callback rather than as a store.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The Amazon SQS queue an ingestion STREAM's Amazon S3 event notifications arrive on, mounted
+# beside this service on that same engine: the notification the suite sends is the one the
+# stream's own consumer takes off the queue. TEST-ONLY, for the same reason.
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 
 [lints]
 workspace = true

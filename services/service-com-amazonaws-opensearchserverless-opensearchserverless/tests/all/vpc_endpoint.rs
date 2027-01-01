@@ -376,12 +376,14 @@ async fn a_vpc_endpoint_name_already_taken_is_refused() {
     );
 
     // A free name is still created, so the refusal is about the name and not the account.
+    // It names its OWN VPC: the account reaches this service from one VPC through one
+    // managed endpoint, so a second endpoint lives in a second VPC.
     let other = create_endpoint(
         &router,
         "a free name",
         json!({
             "name": "free-name",
-            "vpcId": "vpc-1a2b3c4d",
+            "vpcId": "vpc-5e4d3c2b",
             "subnetIds": ["subnet-1a2b3c4d"],
         }),
     )
@@ -421,13 +423,13 @@ async fn a_replayed_client_token_answers_the_endpoint_its_first_call_created() {
     );
 
     // The same token spent on another name is a request for another endpoint, which is
-    // created on its own terms.
+    // created on its own terms — in its own VPC, since one VPC holds one managed endpoint.
     let other = create_endpoint(
         &router,
         "the token on another name",
         json!({
             "name": "other-endpoint",
-            "vpcId": "vpc-1a2b3c4d",
+            "vpcId": "vpc-9f8e7d6c",
             "subnetIds": ["subnet-22222222"],
             "clientToken": "a-client-token",
         }),
@@ -462,14 +464,15 @@ async fn a_replayed_client_token_answers_the_endpoint_its_first_call_created() {
 async fn batch_get_reports_the_not_found_error_detail_for_an_unknown_id() {
     let router = emulator();
 
+    // One endpoint per VPC, so each of the two names its own.
     let mut ids = Vec::new();
-    for name in ["read-one", "read-two"] {
+    for (name, vpc) in [("read-one", "vpc-1a2b3c4d"), ("read-two", "vpc-9f8e7d6c")] {
         let detail = create_endpoint(
             &router,
             name,
             json!({
                 "name": name,
-                "vpcId": "vpc-1a2b3c4d",
+                "vpcId": vpc,
                 "subnetIds": ["subnet-1a2b3c4d"],
             }),
         )

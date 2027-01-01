@@ -2755,6 +2755,17 @@ pub fn vpc_endpoint_not_found_message(id: &str) -> String {
     format!("VpcEndpoint with ID '{id}' cannot be found.")
 }
 
+/// How this service refuses a create that would put a SECOND managed interface endpoint in a
+/// VPC that already holds one: naming the endpoint the request asked for, the account it
+/// would have been created in, and the VPC that already holds one.
+pub fn vpc_endpoint_vpc_taken_message(name: &str, vpc_id: &str) -> String {
+    format!(
+        "Failed to create a VpcEndpoint {name} for AccountId {} :: There is already a \
+         VpcEndpoint exist under VpcId {vpc_id}",
+        ::engine::emulator_account_id()
+    )
+}
+
 /// How an operation that models NO not-found error words a managed interface endpoint that
 /// is not there: as the state conflict it reports instead, naming the same id.
 pub fn vpc_endpoint_absent_conflict_message(id: &str) -> String {
@@ -3571,7 +3582,7 @@ impl ComAmazonawsOpensearchserverlessOpensearchserverlessState {
     /// caller observes a status the service has already moved on from. See
     /// [`CollectionRecord::settle`], [`CollectionRecord::begin_deletion`],
     /// [`VpcEndpointRecord::settle`], [`VpcEndpointRecord::begin_deletion`] and
-    /// [`Self::purge_due_ingestion_streams`].
+    /// [`Self::settle_due_ingestion_resources`].
     pub fn settle_due_transitions(&mut self) {
         let now = Instant::now();
         for record in self.collections.values_mut() {
@@ -3600,7 +3611,7 @@ impl ComAmazonawsOpensearchserverlessOpensearchserverlessState {
         for id in purged {
             self.remove_vpc_endpoint(&id);
         }
-        self.purge_due_ingestion_streams(now, now_epoch_millis());
+        self.settle_due_ingestion_resources(now, now_epoch_millis());
     }
 
     /// The collection whose ARN is `arn`, if one is stored under it.
@@ -4183,6 +4194,18 @@ impl ComAmazonawsOpensearchserverlessOpensearchserverlessState {
     pub fn vpc_endpoint_by_name(&self, name: &str) -> Option<&VpcEndpointRecord> {
         let id = self.vpc_endpoint_name_index.get(name)?;
         self.vpc_endpoints.get(id)
+    }
+
+    /// The managed interface endpoint stored in the VPC `vpc_id`, if one is.
+    ///
+    /// An account holds at most one OpenSearch Serverless-managed endpoint per VPC, so this
+    /// answers the one that holds the VPC whichever status it stands in — an endpoint still
+    /// being brought up, or on its way out, is one the VPC holds until it is purged, exactly
+    /// as it holds its name until then ([`Self::vpc_endpoint_by_name`]).
+    pub fn vpc_endpoint_in_vpc(&self, vpc_id: &str) -> Option<&VpcEndpointRecord> {
+        self.vpc_endpoints
+            .values()
+            .find(|record| record.vpc_id == vpc_id)
     }
 
     /// Store `record` under its id, indexing its name.

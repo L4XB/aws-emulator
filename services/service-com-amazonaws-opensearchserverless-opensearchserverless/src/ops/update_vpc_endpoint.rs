@@ -338,7 +338,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 UpdateVpcEndpointErrorModeled::ConflictException(ConflictException {
                     message: Some(format!(
-                        "VPC endpoint cannot be updated because it is not in {} status.",
+                        "VpcEndpoint cannot be updated because it is not in {} status.",
                         crate::state::statuses_phrase(
                             &crate::state::VPC_ENDPOINT_UPDATABLE_STATUSES
                         )

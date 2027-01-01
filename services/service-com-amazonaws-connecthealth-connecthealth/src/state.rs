@@ -67,6 +67,11 @@ pub use feedback::*;
 /// job that leave a work product behind.
 mod object_store_write;
 
+/// The output location a start is configured with, resolved against the object store that
+/// owns it before the start is accepted.
+mod output_destination;
+pub use output_destination::*;
+
 use crate::ops::types::{
     CreateSubscriptionOutput, CreateSubscriptionRecord, CreateWebAppConfiguration,
     EncryptionContext, InputDataConfig, InsightsContext, InsightsOutput,

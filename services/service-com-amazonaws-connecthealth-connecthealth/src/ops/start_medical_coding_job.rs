@@ -25,6 +25,14 @@
 //! applied here ([`encounter_context_within_its_members`]) — both refused with this
 //! endpoint's one fixed request-validation sentence, before anything is minted.
 //!
+//! The DESTINATION the start promises its results to is resolved too, against the object
+//! store that owns it and before any id is minted
+//! ([`crate::state::unusable_output_destination`]): the codes document goes to the
+//! `s3OutputPath` the request configured, which is a place in the caller's own account, so a
+//! start whose bucket that store holds none of is the modelled client-input refusal, and one
+//! whose caller that store does not permit the write is the modelled `AccessDeniedException`
+//! — each carrying that answer's own fixed sentence, and neither minting anything.
+//!
 //! The clinical `text` is bounded here too, and for the reason those member rules are: its
 //! target shape declares no `@length` at all, so nothing at the boundary measures the note,
 //! while the service states a ceiling on the text it codes
@@ -219,68 +227,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::region_of(ctx);
         let now = ::std::time::SystemTime::now();
 
-        let mut store = state.lock();
-        // The one preamble every handler shares, before anything is resolved or written:
-        // everything the CLOCK already made due — so the dataset this start may name is
-        // judged in the status the clock had already moved it to.
-        store.materialise_due(now);
-
-        // The rules this request's own members declare that the boundary walk does not
-        // apply, judged before anything is minted and refused as this endpoint refuses a
-        // request its shapes reject.
-        if input.text.chars().count() > crate::state::MAX_MEDICAL_CODING_TEXT_CHARS {
-            // The note is past the ceiling this service enforces on the text it codes: the
-            // job is refused at submit time, so no id, ARN or record is minted for work that
-            // would never run. Stated in the endpoint's own sentence for this bound rather
-            // than the fixed request-validation one, because the refusal names the limit.
-            return Err(StartMedicalCodingJobErrorModeled::ValidationException(
-                crate::state::invalid_request(crate::service::error_detail::text_over_limit_message(
-                    crate::state::MAX_MEDICAL_CODING_TEXT_CHARS,
-                )),
-            )
-            .into());
-        }
-        if !encounter_context_within_its_members(input.encounter_context.as_ref()) {
-            return Err(StartMedicalCodingJobErrorModeled::ValidationException(
-                crate::state::invalid_request(
-                    crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE,
-                ),
-            )
-            .into());
-        }
-
-        let Some(domain_arn) = store
-            .live_domain(&region, &input.domain_id)
-            .map(|domain| domain.arn.clone())
-        else {
-            return Err(not_found(
-                crate::service::error_detail::domain_not_found_message(&input.domain_id),
-            ));
+        let domain_arn = {
+            let mut store = state.lock();
+            // The one preamble every handler shares, before anything is resolved or written:
+            // everything the CLOCK already made due — so the dataset this start may name is
+            // judged in the status the clock had already moved it to.
+            store.materialise_due(now);
+            Self::resolvable_under_its_domain(&mut store, &region, &input)?
         };
 
-        // The dataset the codes are tailored to, when the request names one: it has to be a
-        // dataset of THIS domain, and ACTIVE.
-        if let Some(dataset_id) = input.dataset_id.as_deref() {
-            let Some(dataset) = store.reportable_dataset(&region, &input.domain_id, dataset_id)
-            else {
-                return Err(not_found(
-                    crate::service::error_detail::dataset_not_found_message(dataset_id),
-                ));
-            };
-            if dataset.status != crate::state::DatasetStatus::Active {
-                return Err(StartMedicalCodingJobErrorModeled::ConflictException(
-                    ConflictException {
-                        message: Some(format!(
-                            "Dataset {} is not ACTIVE: its status is {}",
-                            crate::service::error_detail::echoed(dataset_id),
-                            dataset.status.as_wire()
-                        )),
-                        ..Default::default()
-                    },
-                )
-                .into());
-            }
+        // The DESTINATION this start promises its results to, resolved against the object
+        // store that OWNS it while the call is being served: a start whose output location
+        // that store cannot serve for this caller mints nothing. Asked with NO guard of this
+        // service's own store held, because it awaits.
+        if let Some(unusable) = crate::state::unusable_output_destination(
+            &*self.engine,
+            ctx,
+            &region,
+            &input.output_data_config.s3_output_path,
+        )
+        .await
+        {
+            return Err(output_destination_refused(unusable));
         }
+
+        let mut store = state.lock();
+        // Everything the clock made due while the destination was being resolved, so this
+        // start is written into the domain in the state the clock had already moved it to.
+        store.materialise_due(::std::time::SystemTime::now());
 
         // Bound the store BEFORE minting, so a refused request advances nothing.
         if store
@@ -323,8 +297,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configured location naming no object address leaves nothing to deliver.
         job.output_delivery = job.owed_delivery(&region);
         let Some(domain) = store.live_domain_mut(&region, &input.domain_id) else {
-            // The domain resolved above under this same lock, so this is unreachable; it is
-            // answered with the same miss rather than unwrapped.
+            // The domain resolved above, so this is unreachable; it is answered with the same
+            // miss rather than unwrapped.
             return Err(not_found(
                 crate::service::error_detail::domain_not_found_message(&input.domain_id),
             ));
@@ -338,6 +312,110 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: Some(crate::state::to_timestamp(stored.created_at)),
         })
     }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartMedicalCodingJob<Eng> {
+    /// The ARN of the domain this start would run under, once everything THIS SERVICE's own
+    /// store decides about the request has been decided: the rules the request's own members
+    /// declare that the boundary walk does not apply, the domain itself, and the dataset the
+    /// codes are tailored to.
+    ///
+    /// Taken under one guard, and before the destination the start promises its results to is
+    /// resolved, so a request this service cannot serve at all is refused without a question
+    /// about the location it named being put to another service.
+    fn resolvable_under_its_domain(
+        store: &mut crate::state::ComAmazonawsConnecthealthConnecthealthState,
+        region: &str,
+        input: &StartMedicalCodingJobInput,
+    ) -> Result<String, StartMedicalCodingJobError> {
+        // The rules this request's own members declare that the boundary walk does not
+        // apply, judged before anything is minted and refused as this endpoint refuses a
+        // request its shapes reject.
+        if input.text.chars().count() > crate::state::MAX_MEDICAL_CODING_TEXT_CHARS {
+            // The note is past the ceiling this service enforces on the text it codes: the
+            // job is refused at submit time, so no id, ARN or record is minted for work that
+            // would never run. Stated in the endpoint's own sentence for this bound rather
+            // than the fixed request-validation one, because the refusal names the limit.
+            return Err(StartMedicalCodingJobErrorModeled::ValidationException(
+                crate::state::invalid_request(crate::service::error_detail::text_over_limit_message(
+                    crate::state::MAX_MEDICAL_CODING_TEXT_CHARS,
+                )),
+            )
+            .into());
+        }
+        if !encounter_context_within_its_members(input.encounter_context.as_ref()) {
+            return Err(StartMedicalCodingJobErrorModeled::ValidationException(
+                crate::state::invalid_request(
+                    crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE,
+                ),
+            )
+            .into());
+        }
+
+        let Some(domain_arn) = store
+            .live_domain(region, &input.domain_id)
+            .map(|domain| domain.arn.clone())
+        else {
+            return Err(not_found(
+                crate::service::error_detail::domain_not_found_message(&input.domain_id),
+            ));
+        };
+
+        // The dataset the codes are tailored to, when the request names one: it has to be a
+        // dataset of THIS domain, and ACTIVE.
+        if let Some(dataset_id) = input.dataset_id.as_deref() {
+            let Some(dataset) = store.reportable_dataset(region, &input.domain_id, dataset_id)
+            else {
+                return Err(not_found(
+                    crate::service::error_detail::dataset_not_found_message(dataset_id),
+                ));
+            };
+            if dataset.status != crate::state::DatasetStatus::Active {
+                return Err(StartMedicalCodingJobErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(format!(
+                            "Dataset {} is not ACTIVE: its status is {}",
+                            crate::service::error_detail::echoed(dataset_id),
+                            dataset.status.as_wire()
+                        )),
+                        ..Default::default()
+                    },
+                )
+                .into());
+            }
+        }
+
+        Ok(domain_arn)
+    }
+}
+
+/// The modelled refusal a start earns whose configured output location the object store cannot
+/// serve: the destination does not resolve, or the write this service would make into it is not
+/// the caller's to make ([`crate::state::UnusableOutputDestination`]).
+///
+/// The two answers are different facts about the destination, so they go out under different
+/// modelled shapes — a destination that resolves to nothing is a value of the request the caller
+/// fixes, which is this operation's modelled client-input error, while a write the store
+/// withholds is an authorization failure of the principal, which is its modelled
+/// `AccessDeniedException` — each carrying that answer's own fixed sentence and nothing of the
+/// request.
+fn output_destination_refused(
+    unusable: crate::state::UnusableOutputDestination,
+) -> StartMedicalCodingJobError {
+    match unusable {
+        crate::state::UnusableOutputDestination::NotFound => {
+            StartMedicalCodingJobErrorModeled::ValidationException(crate::state::invalid_request(
+                unusable.message(),
+            ))
+        }
+        crate::state::UnusableOutputDestination::WriteWithheld => {
+            StartMedicalCodingJobErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(unusable.message().to_string()),
+                ..Default::default()
+            })
+        }
+    }
+    .into()
 }
 
 /// The `@pattern` `MedicalCodesEncounterContext$encounterReason` declares ON THE MEMBER:

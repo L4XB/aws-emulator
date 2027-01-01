@@ -111,6 +111,17 @@ mod create_domain_customer_managed_key;
 #[path = "client_refusal_is_modelled/medical_coding_text_ceiling.rs"]
 mod medical_coding_text_ceiling;
 
+/// What `StartMedicalCodingJob` refuses about the OUTPUT LOCATION it is configured with, and
+/// which modelled shape each answer of the object store earns — the rule beside this suite's,
+/// which is about which SHAPE the handler raises.
+///
+/// A suite of its own rather than more rows here, because it mounts Amazon S3 beside this service
+/// to answer what a bucket really is and who may write into it; and declared HERE, as this
+/// suite's own child module, for the reason the siblings above are: `tests/all.rs` is this
+/// crate's declaration list and the merge gate refuses a fix that edits it.
+#[path = "client_refusal_is_modelled/medical_coding_output_destination.rs"]
+mod medical_coding_output_destination;
+
 /// The Region every request of this suite is signed for.
 const REGION: &str = "us-west-2";
 

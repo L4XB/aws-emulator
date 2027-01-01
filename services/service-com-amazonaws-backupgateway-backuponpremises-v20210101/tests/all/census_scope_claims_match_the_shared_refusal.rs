@@ -51,7 +51,11 @@ use crate::validation_census_names_every_cause::{error_census, ops_dir};
 /// maintainer reads for that operation — as one run of words, the comment markers dropped
 /// and every run of whitespace reduced to one space, so what the contract STATES is what is
 /// asserted wherever its lines happen to wrap.
-fn contract_of(source: &str) -> String {
+///
+/// Shared with the sibling `census_enumerations_name_every_answering_operation` suite, which
+/// holds the operations a contract ENUMERATES against the handlers, so both read one
+/// rendering of what a contract states.
+pub(crate) fn contract_of(source: &str) -> String {
     let path = ops_dir().join(source);
     let text = fs::read_to_string(&path).unwrap_or_else(|error| {
         panic!(
@@ -68,7 +72,7 @@ fn contract_of(source: &str) -> String {
 
 /// The sentences of one contract: a claim is made in a sentence, so a sentence is the span a
 /// scope claim and its qualification are read in.
-fn sentences(contract: &str) -> Vec<&str> {
+pub(crate) fn sentences(contract: &str) -> Vec<&str> {
     contract.split(". ").collect()
 }
 

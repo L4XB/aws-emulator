@@ -90,9 +90,16 @@
 //!   [`crate::state::GATEWAY_NOT_FOUND_MESSAGE`], which carries no part of the request:
 //!   all three parts of it are read off [`crate::state::MissingResource`], the one place
 //!   this service chooses how it refuses an ARN it holds no record under, so this is the
-//!   same answer — status, `ErrorCode` and sentence alike — every other gateway operation
-//!   of this service gives (`get_gateway`, `delete_gateway`,
-//!   `update_gateway_information`).
+//!   same answer — status, `ErrorCode` and sentence alike — every other operation of this
+//!   service that REPORTS the gateway an ARN names as missing gives (`delete_gateway`,
+//!   `update_gateway_information`, `associate_gateway_to_server`,
+//!   `disassociate_gateway_from_server`, `put_bandwidth_rate_limit_schedule`,
+//!   `get_bandwidth_rate_limit_schedule`, and the three operations whose one member takes
+//!   any resource this service holds — `tag_resource`, `list_tags_for_resource`,
+//!   `untag_resource` — which reach the same arm through
+//!   [`crate::state::MintedResource::missing`]), and not the answer of an operation whose
+//!   recordings show the whole REQUEST refused for such an ARN instead, the three of which
+//!   [`crate::state::INVALID_PARAMETER`] names.
 //! * `ValidationException` (HTTP 400) — the refusal for a request naming BOTH `DayOfWeek`
 //!   and `DayOfMonth`, `ErrorCode`
 //!   [`crate::state::MAINTENANCE_START_TIME_INVALID`]: a maintenance start time is weekly

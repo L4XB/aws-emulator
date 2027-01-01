@@ -116,7 +116,12 @@
 //!   one place this service chooses how it refuses a hypervisor it holds no record of, so
 //!   this is the same answer — status, `ErrorCode` and sentence alike — every other
 //!   operation of this service that resolves a hypervisor AS THE SUBJECT of the call gives
-//!   (`get_hypervisor`, `delete_hypervisor`, `update_hypervisor`), which is the scope
+//!   (`get_hypervisor`, `update_hypervisor`, `delete_hypervisor`,
+//!   `get_hypervisor_property_mappings`, `put_hypervisor_property_mappings`,
+//!   `associate_gateway_to_server`, whose `ServerArn` names the hypervisor the gateway is
+//!   to serve, and the three operations whose one member takes any resource this service
+//!   holds — `tag_resource`, `list_tags_for_resource`, `untag_resource` — which reach the
+//!   same arm through [`crate::state::MintedResource::missing`]), which is the scope
 //!   [`crate::state::HYPERVISOR_NOT_FOUND`] itself states and not every member carrying a
 //!   hypervisor ARN: an operation resolving one for something ELSE settles that something
 //!   else ahead of any existence lookup and answers this nowhere, as

@@ -3,29 +3,29 @@
 //! The members a SearchText request may not set BESIDE a `QueryId`, and the members
 //! it may.
 //!
-//! An id stands for a query another call already asked and already SHAPED, so a
-//! request that names its query by one re-states neither the query nor the shape it
-//! was asked in: the other way of naming the query (`QueryText`, the exclusivity the
-//! model spells out — "exactly one of the following fields must be set: `QueryText`
-//! or `QueryId`", `SearchTextRequest$QueryId`) and the position "the results should
+//! An id stands for a query another call already asked, already SHAPED and already
+//! SIZED, so a request that names its query by one re-states neither the query, nor
+//! the shape it was asked in, nor how much of its answer one call returns: the other
+//! way of naming the query (`QueryText`, the exclusivity the model spells out —
+//! "exactly one of the following fields must be set: `QueryText` or `QueryId`",
+//! `SearchTextRequest$QueryId`), the limit on "the number of results returned in a
+//! single call" (`SearchTextRequest$MaxResults`) and the position "the results should
 //! be close to" (`SearchTextRequest$BiasPosition`), one of the three alternative ways
 //! a request says WHERE, are each refused beside an id, with ONE `FieldList` entry per
 //! such member the request set so a caller learns in one answer every field it has to
 //! drop. Every OTHER member keeps the meaning its own documentation gives it, because
 //! an id "retains context from the original Suggest request"
 //! (`SuggestQueryResult$QueryId`) and says nothing about how a result is rendered or
-//! priced, how MANY results one call returns, nor about which page to carry
-//! on from — `MaxResults`, "an optional limit for the number of results returned in a
-//! single call" (`SearchTextRequest$MaxResults`), is one of those, and the id retains
-//! no page size of its own for it to re-state.
+//! priced, nor about which page to carry on from.
 //!
 //! The first table below spans that class: every non-empty combination of the
 //! members a request can set beside an id, so the rows differ along WHICH of them
 //! accompany it and along how MANY do (one, two, three, up to all six). The second is
 //! the page size, each published bound of the model's own `range 1..100` and one past
-//! each of them, sent beside an id and beside the query term the id stands for, and
-//! the cursor that walks a resumed answer one place at a time. What an id retains, and
-//! what a resuming request names instead, is
+//! each of them, sent beside an id and beside the query term the id stands for: a
+//! value outside that range is refused on the range whichever member named the query,
+//! and a value inside it is served beside the term and refused beside the id. What an
+//! id retains, and what a resuming request names instead, is
 //! [`crate::suggest_query_id_retained_context`].
 //!
 //! The emulator is driven as real HTTP through the same router the front door
@@ -66,7 +66,7 @@ pub(crate) fn only_one_of(member: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// A member an id does not admit beside it: the other way of naming the query,
-    /// or the bias position. Each one present earns its own entry.
+    /// the page size, or the bias position. Each one present earns its own entry.
     NotAdmitted,
     /// A member of the area group an id DOES admit (`Filter.BoundingBox`,
     /// `Filter.Circle`), held to that group's own rule — "exactly one of the
@@ -99,11 +99,12 @@ fn companions(term: &str) -> Vec<Companion> {
         ("QueryText", json!({"QueryText": term}), Kind::NotAdmitted),
         (
             // "An optional limit for the number of results returned in a single
-            // call" (`SearchTextRequest$MaxResults`): a member of its own, which
-            // bounds the answer this call returns and selects no place away.
+            // call" (`SearchTextRequest$MaxResults`): how MUCH of the query's answer
+            // the call asks for, which the call that minted the id already asked,
+            // so an id does not admit it beside itself.
             "MaxResults",
             json!({"MaxResults": PAGE_SIZE}),
-            Kind::OfItsOwn,
+            Kind::NotAdmitted,
         ),
         (
             "BiasPosition",
@@ -184,8 +185,8 @@ fn expected(chosen: &[&Companion]) -> Option<Refusal> {
     not_admitted_refusal(chosen).or_else(|| area_refusal(chosen))
 }
 
-/// The query text and the bias position are the members an id does not admit beside
-/// it: a request that sets either of them is refused with one entry per
+/// The query text, the page size and the bias position are the members an id does
+/// not admit beside it: a request that sets any of them is refused with one entry per
 /// member it set, and a request that sets only members of its own is ANSWERED — held,
 /// where the member belongs to the area group, to that group's own rule rather than
 /// to the id.
@@ -296,20 +297,21 @@ struct PageSizeRow {
     /// The bound the value breaks, where it breaks one: a value outside the member's
     /// OWN modelled range is refused on that range — the constraint the model states
     /// about the value — whichever member named the query. A row inside the range
-    /// breaks no bound, and is served the page it asked for, whichever member named
-    /// the query.
+    /// breaks no bound: named beside the query TERM it is served the page it asked
+    /// for, and named beside an ID it is refused as a member the id does not admit,
+    /// whatever the size says.
     broken_bound: Option<&'static str>,
 }
 
-/// A `MaxResults` sizes the page whichever member named the query: "an optional limit
-/// for the number of results returned in a single call. Default value: 20"
-/// (`SearchTextRequest$MaxResults`, `range 1..100`) bounds the answer THIS call
-/// returns and selects no place away, so a request that names its query by a
-/// Suggest-minted id is served the limit it names — the id retains no page size of
-/// its own for the limit to re-state — a request that names none is served the
+/// A `MaxResults` sizes the page of the query its own request asked: "an optional
+/// limit for the number of results returned in a single call. Default value: 20"
+/// (`SearchTextRequest$MaxResults`, `range 1..100`) says how MUCH of the answer one
+/// call returns, which is part of what the call that minted a `QueryId` already
+/// asked — so a request that names its query by a Suggest-minted id may not name a
+/// size of its own and is refused on that pair, one that names none is served the
 /// documented default, and a value outside the member's own range is refused on that
-/// range either way. The cursor the sized answer hands out then carries the resumed
-/// query on, page by page, over the whole answer.
+/// range whichever member named the query, because the range is the constraint the
+/// model states about the VALUE.
 ///
 /// The rows are each published bound of `SearchTextRequest$MaxResults`, a size
 /// between them, the documented default and one value past each bound, each sent both
@@ -317,7 +319,7 @@ struct PageSizeRow {
 /// the same query answers with at its ceiling, so no expectation is a count typed out
 /// by hand.
 #[tokio::test]
-async fn a_page_size_sizes_the_page_whichever_member_named_the_query() {
+async fn a_page_size_is_refused_beside_an_id_and_held_to_its_range_either_way() {
     let emulator = Emulator::new();
     let (query_id, term) = minted_query(&emulator, QUERY).await;
     let resumed = |max_results: Option<i64>| {
@@ -385,29 +387,42 @@ async fn a_page_size_sizes_the_page_whichever_member_named_the_query() {
     ];
 
     for row in rows {
-        // The same size named both ways: by the id standing for the query, and by
-        // the query's own text. Each form is held to the member's own bound where
-        // the value breaks one, and served the page it asked for otherwise.
-        for (form, body) in [
-            ("query-id", resumed(Some(row.max_results))),
-            ("query-text", by_text(row.max_results)),
-        ] {
-            let case = format!("{form}-{}", row.case);
-            let call = emulator.post(SEARCH_TEXT, &body).await;
-            match row.broken_bound {
-                Some(rule) => assert_member_refusal(&case, &call, "MaxResults", rule),
-                None => {
-                    assert_success(&case, &call);
-                    let served = items(&call.json()).len();
-                    let wanted = (row.max_results as usize).min(available);
-                    assert_eq!(
-                        served, wanted,
-                        "case {case}: expected {wanted} of the {available} places the query \
-                         matches for MaxResults {}, got {served}",
-                        row.max_results
-                    );
-                }
+        // The same size named beside the query's own text: held to the member's own
+        // bound where the value breaks one, and served the page it asked for
+        // otherwise.
+        let case = format!("query-text-{}", row.case);
+        let call = emulator.post(SEARCH_TEXT, &by_text(row.max_results)).await;
+        match row.broken_bound {
+            Some(rule) => assert_member_refusal(&case, &call, "MaxResults", rule),
+            None => {
+                assert_success(&case, &call);
+                let served = items(&call.json()).len();
+                let wanted = (row.max_results as usize).min(available);
+                assert_eq!(
+                    served, wanted,
+                    "case {case}: expected {wanted} of the {available} places the query \
+                     matches for MaxResults {}, got {served}",
+                    row.max_results
+                );
             }
+        }
+
+        // The same size named beside the ID: a value outside the member's own range
+        // is still refused on that range, and a value inside it is refused as a
+        // member the id does not admit beside it.
+        let case = format!("query-id-{}", row.case);
+        let call = emulator
+            .post(SEARCH_TEXT, &resumed(Some(row.max_results)))
+            .await;
+        match row.broken_bound {
+            Some(rule) => assert_member_refusal(&case, &call, "MaxResults", rule),
+            None => assert_refusal(
+                &case,
+                &call,
+                REASON_FIELD_VALIDATION_FAILED,
+                &only_one_of("MaxResults"),
+                &[("MaxResults".to_string(), only_one_of("MaxResults"))],
+            ),
         }
     }
 
@@ -423,43 +438,19 @@ async fn a_page_size_sizes_the_page_whichever_member_named_the_query() {
          inside the documented default page of 20, got {default_page}"
     );
 
-    // The cursor a sized resumed answer hands out carries that query on: one place
-    // per page, every page of the id's own answer, and no page left over.
-    let mut walked: Vec<String> = Vec::new();
-    let mut cursor: Option<String> = None;
-    for page in 0..=available {
-        let case = format!("resumed-page-{page}");
-        let mut body = resumed(Some(1));
-        if let Some(token) = &cursor {
-            body = merged(&body, &json!({"NextToken": token}));
-        }
-        let answered = emulator.post_ok(&case, SEARCH_TEXT, &body).await;
-        let ids = place_ids(&answered);
-        assert_eq!(
-            ids.len(),
-            1,
-            "case {case}: expected one place per page of the sized resumed query, got {answered}"
-        );
-        walked.extend(ids);
-        cursor = Some(text(&answered, "NextToken")).filter(|token| !token.is_empty());
-        if cursor.is_none() {
-            break;
-        }
-    }
-    assert!(
-        cursor.is_none(),
-        "case resumed-pages: expected the cursor to run out after the {available} places of the \
-         resumed query, got one more after {} places",
-        walked.len()
-    );
-    let whole = place_ids(
+    // And that default page is the page the same query gives at the same size when
+    // its own text named it: the size a resuming request is served is the member's
+    // documented default, not an unbounded answer.
+    let by_the_default = place_ids(
         &emulator
-            .post_ok("resumed-whole-answer", SEARCH_TEXT, &resumed(Some(100)))
+            .post_ok("query-text-at-the-default", SEARCH_TEXT, &by_text(20))
             .await,
     );
     assert_eq!(
-        walked, whole,
-        "case resumed-pages: expected the sized pages to walk the resumed query's whole answer, \
-         expected {whole:?}, got {walked:?}"
+        place_ids(&default_page),
+        by_the_default,
+        "case no-page-size: expected the resumed query's default page to hold the places the \
+         query gives at the documented default of 20, expected {by_the_default:?}, got {:?}",
+        place_ids(&default_page)
     );
 }

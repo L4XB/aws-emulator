@@ -83,7 +83,13 @@ enum Outcome {
 const SESSION_NOT_FOUND: &str = "Session not found.";
 
 /// The message the self-service revocation refuses the calling session with.
-const CURRENT_SESSION: &str = "The current session cannot be revoked with RevokeUserSession.";
+///
+/// The sentence and the three readings below are `pub(crate)` so the sibling suite
+/// asserting the SAME rule over the GENERATIONS of one session's tokens
+/// (`crate::revoked_token_session_spans_its_generations`) drives them rather than a second
+/// copy of them.
+pub(crate) const CURRENT_SESSION: &str =
+    "The current session cannot be revoked with RevokeUserSession.";
 
 /// The message a revocation on a pool that tracks no session is refused with, the one its
 /// listings give.
@@ -98,7 +104,7 @@ struct Row {
 }
 
 /// The `message` of an error body.
-fn message_of(payload: &Value) -> &str {
+pub(crate) fn message_of(payload: &Value) -> &str {
     payload
         .get("message")
         .and_then(Value::as_str)
@@ -106,7 +112,7 @@ fn message_of(payload: &Value) -> &str {
 }
 
 /// The ids of the sessions `AdminListUserSessions` reports for `username`.
-async fn listed_sessions(
+pub(crate) async fn listed_sessions(
     router: &MultiServiceRouter,
     user_pool_id: &str,
     username: &str,
@@ -130,7 +136,10 @@ async fn listed_sessions(
 
 /// Whether the access token `access_token` still authorizes the user's own calls, asked
 /// through the self-service read every signed-in user makes.
-async fn token_still_authorizes(router: &MultiServiceRouter, access_token: &str) -> (u16, String) {
+pub(crate) async fn token_still_authorizes(
+    router: &MultiServiceRouter,
+    access_token: &str,
+) -> (u16, String) {
     let answered = dispatch(
         router,
         "GetUser",

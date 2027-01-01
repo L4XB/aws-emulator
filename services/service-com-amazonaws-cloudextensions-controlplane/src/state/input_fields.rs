@@ -88,12 +88,14 @@ pub struct FieldRule {
     /// Whether the EMPTY string satisfies this member whatever [`Self::length`] and
     /// [`Self::pattern`] state.
     ///
-    /// The model spells a CLEARABLE member as its own shape widened to admit the empty
-    /// string (`ClearableDescription_256` beside `Description_256`), because that string is
-    /// how a caller says "remove the value" rather than a value of its own. A refusal states
-    /// the bound of the VALUE — the recorded refusal of an over-long description on an update
-    /// names `len(1,256)`, the description's own bound and not the widened one — so the
-    /// sentinel is admitted here instead of widening what the refusal states.
+    /// True for a member the empty string states NO VALUE for rather than a value of its own,
+    /// which is what the recorded service admits it as: there is then nothing for the value's
+    /// own length and grammar to judge. The model spells it out where the string also REMOVES
+    /// a stored value, as its own shape widened to admit that string
+    /// (`ClearableDescription_256` beside `Description_256`). A refusal states the bound of
+    /// the VALUE — the recorded refusal of an over-long description on an update names
+    /// `len(1,256)`, the description's own bound and not the widened one — so the string is
+    /// admitted here instead of widening what the refusal states.
     pub admits_empty: bool,
     /// Whether a refusal about this member's PATTERN echoes the value it refused. False for
     /// a member whose value tells the caller nothing it does not already hold.
@@ -116,8 +118,9 @@ impl FieldRule {
         }
     }
 
-    /// This rule with the empty string admitted as the sentinel that CLEARS the member.
-    const fn clearable(self) -> Self {
+    /// This rule with the empty string admitted as the one that states no value for the
+    /// member ([`Self::admits_empty`]).
+    const fn admitting_empty(self) -> Self {
         Self {
             admits_empty: true,
             ..self
@@ -441,12 +444,16 @@ pub const NAME_FILTER: FieldRule = FieldRule::new(
     Some(NAME_PATTERN),
 );
 
-/// The `description` of a create (`Description_256`, len 1..256).
+/// The `description` of a create (`Description_256`, len 1..256), which admits the empty
+/// string that states no description: the recorded service accepts such a create and answers
+/// the description it stored, so the description's own bound and grammar judge a description
+/// and not the absence of one.
 pub const DESCRIPTION: FieldRule = FieldRule::new(
     "description",
     Some(LengthBound { min: 1, max: 256 }),
     Some(DESCRIPTION_PATTERN),
-);
+)
+.admitting_empty();
 
 /// The `description` of an update (`ClearableDescription_256`), which admits the empty
 /// string that removes the stored one and otherwise holds a description's own bound.
@@ -455,7 +462,7 @@ pub const CLEARABLE_DESCRIPTION: FieldRule = FieldRule::new(
     Some(LengthBound { min: 1, max: 256 }),
     Some(DESCRIPTION_PATTERN),
 )
-.clearable();
+.admitting_empty();
 
 /// The `clientToken` of a create (`ClientToken`, len 1..64).
 pub const CLIENT_TOKEN: FieldRule = FieldRule::new(
@@ -486,7 +493,7 @@ pub const CLEARABLE_EXECUTION_ROLE: FieldRule = FieldRule::new(
     Some(LengthBound { min: 20, max: 1011 }),
     Some(ROLE_ARN_PATTERN),
 )
-.clearable();
+.admitting_empty();
 
 /// The `extensionDefaults.executionRole` a profile sets (`ClearableRoleArn`), which admits
 /// the empty string that removes the stored default and otherwise holds a role ARN's own
@@ -496,7 +503,7 @@ pub const DEFAULT_EXECUTION_ROLE: FieldRule = FieldRule::new(
     Some(LengthBound { min: 20, max: 1011 }),
     Some(ROLE_ARN_PATTERN),
 )
-.clearable();
+.admitting_empty();
 
 /// The `versionPolicy.versionSelector` an entry constrains its releases with
 /// (`SemanticVersionSelector`, which declares no `@length`).

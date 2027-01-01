@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ops::types::{
-    ExtensionDefaults, HttpInterfaceDefaults, InterfaceDefaults, InterfaceOptions, VersionPolicy,
+    ExtensionDefaults, InterfaceDefaults, InterfaceOptions, VersionPolicy,
 };
 
 use super::ComAmazonawsCloudextensionsControlplaneState;
@@ -286,7 +286,9 @@ impl ProfileUpdate {
 /// A member the request carries replaces the stored one, a member it omits keeps it, and a
 /// clearable string it carries EMPTY removes it ("On update, an empty string removes the
 /// default role." — `ExtensionDefaults$executionRole`), which is what makes omission mean
-/// "unchanged" rather than "removed" at every level of the structure.
+/// "unchanged" rather than "removed" at every level of the structure. What the request
+/// carries for ONE interface type replaces the defaults the profile holds for that type
+/// ([`merged_interface_defaults`]).
 pub fn merged_extension_defaults(
     stored: Option<ExtensionDefaults>,
     provided: ExtensionDefaults,
@@ -322,6 +324,15 @@ pub fn normalized_extension_defaults(
 }
 
 /// [`merged_extension_defaults`] for the interface defaults inside it.
+///
+/// The defaults for ONE interface type are replaced WHOLE by the ones the request carries for
+/// that type — "Default options for the interfaces of the extensions in this profile, by
+/// interface type" (`ExtensionDefaults$interfaceDefaults`): what the request carries for the
+/// http type is what the profile then holds for it, so an update carrying those defaults with
+/// no authentication chosen inside them (a union carried with no member, which states no
+/// choice — [`crate::service`]'s front) leaves the profile with no http authentication of its
+/// own, and every read of it reports the service's own instead. A type the request does not
+/// carry keeps the defaults the profile holds for it.
 fn merged_interface_defaults(
     stored: Option<InterfaceDefaults>,
     provided: InterfaceDefaults,
@@ -329,24 +340,9 @@ fn merged_interface_defaults(
     let stored = stored.unwrap_or_default();
     InterfaceDefaults {
         http: match provided.http {
-            Some(provided) => Some(merged_http_defaults(stored.http, provided)),
+            Some(provided) => Some(provided),
             None => stored.http,
         },
-    }
-}
-
-/// [`merged_extension_defaults`] for the HTTP interface defaults inside it.
-fn merged_http_defaults(
-    stored: Option<HttpInterfaceDefaults>,
-    provided: HttpInterfaceDefaults,
-) -> HttpInterfaceDefaults {
-    HttpInterfaceDefaults {
-        // `Authentication` is a union — "Exactly one member must be set" — so an
-        // authentication the request carries replaces the stored one whole rather than
-        // merging into it.
-        authentication: provided
-            .authentication
-            .or_else(|| stored.and_then(|stored| stored.authentication)),
     }
 }
 

@@ -56,9 +56,13 @@ use std::sync::Arc;
 mod constraint_report;
 
 /// How a request that does not set exactly one member of a union-typed input member is
-/// refused: this service's own modelled `ValidationException`, which the framework's reader
-/// cannot carry. See that module's own docs.
+/// answered: this service's own modelled `ValidationException` where it set two, and the
+/// member read as unstated where it set none. See that module's own docs.
 mod union_arity;
+
+/// How a union-typed member a request carries with NO member set is taken off the request, so
+/// the operation reads it as a member the request does not state. See that module's own docs.
+mod unstated_unions;
 
 /// The `com-amazonaws-cloudextensions-controlplane` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.

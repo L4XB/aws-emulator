@@ -15,9 +15,9 @@
 //! * a pagination token is read as the encoded token it is: its alphabet before its length,
 //!   named for that character class, and a token this service cannot read back is the
 //!   semantic problem `CORRUPTED` rather than a field constraint;
-//! * a union-typed member set other than exactly once is the semantic problem
-//!   `REQUIRES_EXACTLY_ONE_MEMBER`, naming the union's own path and the members the request
-//!   set;
+//! * a union-typed member set MORE THAN ONCE — and one set with no member at all where the
+//!   request states its key as well — is the semantic problem `REQUIRES_EXACTLY_ONE_MEMBER`,
+//!   naming the union's own path and the members the request set;
 //! * a `resourceArn` outside the ARN grammar the model declares is refused by the
 //!   resource-tagging layer in front of this service, before anything is looked up.
 
@@ -462,14 +462,18 @@ fn listed_members(value: &str) -> Vec<String> {
     members
 }
 
-/// RULE: a union carries exactly one member, so a request that sets two of them — or none —
-/// is refused with the modelled `ValidationException` whose `semanticError` names the problem
-/// `REQUIRES_EXACTLY_ONE_MEMBER`, the dotted path of the offending union, and the members the
-/// request did set, bracketed and comma-separated.
+/// RULE: a union carries one member, so a request that sets TWO of them states no value the
+/// shape can carry and is refused with the modelled `ValidationException` whose `semanticError`
+/// names the problem `REQUIRES_EXACTLY_ONE_MEMBER`, the dotted path of the offending union,
+/// and the members the request did set, bracketed and comma-separated. So is a union carried
+/// with NO member as the ENTRY of a map, whose key the request states as well and which
+/// therefore cannot be read as a member the request left out.
 ///
 /// The rows span what the rule generalises over: which union it is and where it sits (a
-/// profile's nested defaults, an entry's interface map), how many members were set (two, none
-/// at all, and the union stated as null), and which operation carried it.
+/// profile's nested defaults, an entry's interface map), which members were set, and which
+/// operation carried it. A union carried with no member as the MEMBER of a record makes no
+/// choice rather than an impossible one, and is served — `unstated_union_members` asserts
+/// that.
 #[tokio::test]
 async fn a_union_set_other_than_once_is_a_semantic_problem() {
     let router = emulator();
@@ -512,34 +516,26 @@ async fn a_union_set_other_than_once_is_a_semantic_problem() {
                     }
                 }
             }),
-            item: defaults_path.clone(),
+            item: defaults_path,
             members: vec!["extensionKey", "runtimeCredentials"],
         },
         UnionCase {
-            case: "no authentication member at all",
-            method: "PATCH",
-            path: format!("/profiles/{profile_id}"),
+            case: "two authentication members inside an entry's interface options",
+            method: "POST",
+            path: format!("/profiles/{profile_id}/entries"),
             body: json!({
-                "extensionDefaults": {
-                    "interfaceDefaults": { "http": { "authentication": {} } }
-                }
+                "extensionIdentifier": SECRETS_EXTENSION,
+                "approve": ["secretsmanager"],
+                "interfaces": {
+                    "httpApi": {
+                        "http": {
+                            "authentication": { "none": true, "runtimeCredentials": {} },
+                        },
+                    },
+                },
             }),
-            item: defaults_path.clone(),
-            members: Vec::new(),
-        },
-        UnionCase {
-            // Null states no member either: there is no value to name, so the refusal names
-            // the problem and the path alone.
-            case: "the authentication union stated as null",
-            method: "PATCH",
-            path: format!("/profiles/{profile_id}"),
-            body: json!({
-                "extensionDefaults": {
-                    "interfaceDefaults": { "http": { "authentication": null } }
-                }
-            }),
-            item: defaults_path,
-            members: Vec::new(),
+            item: "interfaces.httpApi.http.authentication".to_string(),
+            members: vec!["none", "runtimeCredentials"],
         },
         UnionCase {
             case: "an entry's interface options with no member set",

@@ -141,6 +141,8 @@ mod tests {
                 Some((5, true)),
             ),
             ("a suffix itself", "co.uk", Some((5, true))),
+            ("a top-level domain asked alone", "com", Some((3, true))),
+            ("another one, under which names are registered", "uk", Some((2, true))),
             ("a deeper name", "a.b.example.com", Some((3, true))),
             ("a reserved label", "localhost", Some((9, false))),
             ("an unassigned label", "example.zzz", Some((3, false))),

@@ -293,7 +293,9 @@ pub const PROBLEM_REQUIRES_EXACTLY_ONE_MEMBER: &str = "REQUIRES_EXACTLY_ONE_MEMB
 /// The arity is "A problem with the request that a single field constraint doesn't describe"
 /// — no one value is wrong — so it is a `semanticError`: the problem code, the dotted path of
 /// the union, and the members the request did set as "The value that caused the problem".
-/// A request that set NONE of them has no such value, and the member is left out.
+/// What earns this refusal is a union carrying MORE THAN ONE member, which states no value the
+/// shape can carry; a union carrying none makes no choice at all and states no value for its
+/// member instead (`crate::service`'s front), so it names nothing here.
 pub fn union_arity_refusal(item: &str, stated: &[String]) -> ValidationException {
     let set = (!stated.is_empty()).then(|| format!("[{}]", stated.join(", ")));
     semantic_error(PROBLEM_REQUIRES_EXACTLY_ONE_MEMBER, item, set.as_deref())

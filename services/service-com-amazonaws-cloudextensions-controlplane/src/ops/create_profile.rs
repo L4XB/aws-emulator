@@ -8,7 +8,8 @@
 //! `ListProfiles`. The profile belongs to that region — the region its ARN names — and is
 //! reachable only through it. A repeated `clientToken` returns the profile that token
 //! already created there; a `name` another profile of that region already holds is the
-//! modelled `ConflictException` and stores nothing.
+//! modelled `ConflictException` and stores nothing. A `description` carried as the empty
+//! string states no description and is stored and answered as the caller wrote it.
 //!
 //! ## Shape of an operation
 //!

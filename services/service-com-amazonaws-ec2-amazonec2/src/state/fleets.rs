@@ -2855,14 +2855,26 @@ pub fn ipam_routing_policy_registration_payload_bytes(
         .saturating_add(asn_bytes)
 }
 
-/// The bytes one stored delta holds: its JSON specification and its state message, on top of
-/// the same fixed overhead.
+/// The bytes one stored delta holds: its JSON specification, its state message, and the
+/// prefixes the record keeps beside that view, on top of the same fixed overhead.
+///
+/// `cidrs` is the list of prefixes the delta records the change for, which the record retains
+/// for as long as it is stored. It is caller-chosen text of the caller's own length, so it is
+/// charged here with the rest of the record rather than being held outside the budget: the
+/// record COUNT ceiling bounds how many deltas there are, not how large one is.
 pub fn ipam_routing_policy_registration_delta_payload_bytes(
     view: &IpamRoutingPolicyRegistrationDelta,
+    cidrs: &[String],
 ) -> usize {
     STORED_RECORD_OVERHEAD_BYTES
         .saturating_add(view.delta_json.as_deref().map_or(0, str::len))
         .saturating_add(view.state_message.as_deref().map_or(0, str::len))
+        .saturating_add(
+            cidrs
+                .iter()
+                .map(String::len)
+                .fold(0usize, usize::saturating_add),
+        )
 }
 
 impl ComAmazonawsEc2Amazonec2State {

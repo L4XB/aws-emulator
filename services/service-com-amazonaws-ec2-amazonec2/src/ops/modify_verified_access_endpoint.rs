@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyVerifiedAccessEndpoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyVerifiedAccessEndpoint`'s real behaviour. Implement it here — this is
+//! Implemented: applies the members the request carries to the Verified Access endpoint it
+//! names, leaves every member it does not carry as it was, and answers the record the store
+//! now holds, so `DescribeVerifiedAccessEndpoints` reports what this call applied — this is
 //! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyVerifiedAccessEndpoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +142,345 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyVerifiedAccessEndpoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyVerifiedAccessEndpointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyVerifiedAccessEndpoint"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            idempotent_parameter_mismatch, invalid_subnet_id_not_found,
+            invalid_verified_access_endpoint_id_not_found,
+            invalid_verified_access_group_id_not_found, require_service_state,
+            verified_access_endpoint_is_deleting, verified_access_endpoint_limit_exceeded,
+            verified_access_endpoint_modification_payload_bytes,
+            verified_access_endpoint_payload_bytes, verified_access_endpoint_reported,
+            VerifiedAccessEndpointModification, MAX_CLIENT_TOKEN_CHARS, MAX_RESOURCE_IDS,
+            MAX_STORED_BYTES, MAX_VERIFIED_ACCESS_ENDPOINT_PORT_RANGES,
+        };
+
+        // `ctx` carries request metadata only, and this call derives nothing from the request
+        // beyond its members: the generated endpoint domain names the Region the endpoint was
+        // CREATED in, and a modify carries no member that would move it.
+        let _ = ctx;
+
+        // Bounded the way every other client token this service accepts is, so one
+        // modification cannot retain caller-chosen text the budget was never asked about.
+        if input
+            .client_token
+            .as_deref()
+            .is_some_and(|token| token.chars().count() > MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "clientToken accepts at most {MAX_CLIENT_TOKEN_CHARS} characters"
+            )));
+        }
+
+        // The options blocks the request carries, each read into the one form this service holds
+        // a block in, beside the KIND of endpoint it describes.
+        let requested = requested_options(&input);
+
+        // How many port ranges a block carries is the CALLER's choice, and the modelled list
+        // declares no `@length`, so the count is capped here — before the record that would keep
+        // every entry for the process's lifetime is built, and before the state lock is taken —
+        // against the same ceiling a create's block is held to.
+        let supplied_ranges = requested
+            .iter()
+            .flat_map(|(_, _, options)| options.port_ranges.iter().flatten())
+            .count();
+        if supplied_ranges > MAX_VERIFIED_ACCESS_ENDPOINT_PORT_RANGES {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "portRanges carries {supplied_ranges} ranges, above the maximum of \
+                 {MAX_VERIFIED_ACCESS_ENDPOINT_PORT_RANGES}"
+            )));
+        }
+
+        // A port range runs from its lower bound to its upper one: a range whose `FromPort` is
+        // above its `ToPort` names no port at all, so it is refused rather than stored. The
+        // modelled `range 1..65535` on each member has already refused a port outside the
+        // published range before this handler runs.
+        for range in requested
+            .iter()
+            .flat_map(|(_, _, options)| options.port_ranges.iter().flatten())
+        {
+            match (range.from_port, range.to_port) {
+                (Some(from), Some(to)) if from > to => {
+                    return Err(Scaffolded::invalid_parameter_value(format!(
+                        "A port range runs from fromPort to toPort, so {from} is not a valid \
+                         fromPort for toPort {to}"
+                    )));
+                }
+                _ => {}
+            }
+        }
+
+        // Resolving the subnets the request names costs one lookup per id, and the model bounds
+        // the list with no `@length`, so the request-controlled count is capped here — before any
+        // work proportional to it is done under the state lock — against the same ceiling the
+        // describes cap a request's id list with.
+        let subnet_ids: Vec<String> = requested
+            .iter()
+            .flat_map(|(_, _, options)| options.subnet_ids.iter().flatten())
+            .cloned()
+            .collect();
+        if subnet_ids.len() > MAX_RESOURCE_IDS {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "The request names {} resource ids, above the maximum of {MAX_RESOURCE_IDS}",
+                subnet_ids.len()
+            )));
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+
+        // Materialise what the clock already owed before reading the store, so this call applies
+        // to the endpoint the state a caller would have seen anyway holds — an endpoint whose own
+        // removal has fallen due is already gone.
+        store.materialize_due_transitions();
+
+        // "Modifies the configuration of the specified Amazon Web Services Verified Access
+        // endpoint": an id that names no endpoint of the account modifies nothing and is refused,
+        // whatever the id looks like. An endpoint whose deletion has already been asked for is on
+        // its way out and is no longer one a configuration change acts on, so it is refused the
+        // same way `DeleteVerifiedAccessEndpoint` refuses a second delete of it.
+        let Some(current) = store
+            .verified_access_endpoints
+            .get(&input.verified_access_endpoint_id)
+            .filter(|record| !verified_access_endpoint_is_deleting(&record.view))
+            .cloned()
+        else {
+            return Err(invalid_verified_access_endpoint_id_not_found(
+                &input.verified_access_endpoint_id,
+            ));
+        };
+
+        // Each KIND of endpoint takes its OWN options block and only that one, as the create's
+        // blocks are "required if the endpoint type is <kind>": the kind an endpoint IS was fixed
+        // when it was created ("The type of Verified Access endpoint to create",
+        // `CreateVerifiedAccessEndpointRequest$EndpointType`; a modify carries no member for it),
+        // so a block belonging to another kind is refused rather than accepted and dropped —
+        // which would report a modification this store never applied.
+        let endpoint_type = current.view.endpoint_type.clone().unwrap_or_default();
+        if let Some((kind, member, _)) = requested
+            .iter()
+            .find(|(kind, _, _)| *kind != endpoint_type.as_str())
+        {
+            return Err(Scaffolded::invalid_parameter_combination(format!(
+                "{member} may be specified only when the endpoint's endpointType is {kind}, and \
+                 '{}' is {endpoint_type}",
+                input.verified_access_endpoint_id
+            )));
+        }
+
+        // The modification this request asks for: the endpoint it names and the members it
+        // carries. A member it does not carry is absent here too, so applying this leaves that
+        // member of the endpoint as it was. At most one options block is left after the check
+        // above, because an endpoint has exactly one kind.
+        let modification = VerifiedAccessEndpointModification {
+            verified_access_endpoint_id: input.verified_access_endpoint_id.clone(),
+            verified_access_group_id: input.verified_access_group_id.clone(),
+            description: input.description.clone(),
+            options: requested
+                .into_iter()
+                .next()
+                .map(|(_, _, options)| options),
+        };
+
+        // "The ID of the Verified Access group"
+        // (`ModifyVerifiedAccessEndpointRequest$VerifiedAccessGroupId`): the group the endpoint is
+        // to be attached to. An id that names no group of the account is refused with that
+        // resource's own `NotFound` code and nothing is applied — an endpoint belongs to a group,
+        // so an endpoint on a group the account does not hold would be a dangling reference,
+        // exactly as a create of an endpoint refuses one.
+        if let Some(group_id) = modification
+            .verified_access_group_id
+            .as_deref()
+            .filter(|group_id| !store.verified_access_groups.contains_key(*group_id))
+        {
+            return Err(invalid_verified_access_group_id_not_found(group_id));
+        }
+
+        // Every other EC2 resource the request references has to be one the account holds too,
+        // answered with that resource's own `Invalid<Kind>.NotFound` code. The RDS endpoint a
+        // block may carry names a resource of ANOTHER service, which this store does not hold, so
+        // it is stored as given.
+        if let Some(unknown) = subnet_ids
+            .iter()
+            .find(|subnet_id| !store.subnets.contains_key(subnet_id.as_str()))
+        {
+            return Err(invalid_subnet_id_not_found(unknown));
+        }
+
+        // Idempotency: "A unique, case-sensitive token that you provide to ensure idempotency of
+        // your modification request" (`ModifyVerifiedAccessEndpointRequest$ClientToken`) — a
+        // repeat of one request applies nothing further and reports the endpoint as it stands,
+        // while the same token carrying a DIFFERENT request is the mismatch EC2 refuses rather
+        // than a second modification. Read here, answered below the DryRun check, because a
+        // replay writes nothing and so passes the budget a fresh modification has to clear.
+        let replayed = match input.client_token.as_deref() {
+            None => false,
+            Some(token) => match store.verified_access_endpoint_modification_for_token(token) {
+                None => false,
+                Some(recorded) if recorded == &modification => true,
+                Some(_) => return Err(idempotent_parameter_mismatch()),
+            },
+        };
+
+        // The budget is asked about the NET change only on the path that writes: this call stores
+        // no further endpoint, so the endpoint ceiling cannot bound it, and the members it sets
+        // are caller-chosen text — replacing a short description with a long one grows the store
+        // by the difference, and the token it is recorded under is retained too.
+        if !replayed {
+            let refund = verified_access_endpoint_payload_bytes(&current, None, None);
+            // What this call would leave behind, computed by the store's ONE definition of what a
+            // modification does to an endpoint, so the figure checked here is exactly the one the
+            // write charges.
+            let charge =
+                verified_access_endpoint_payload_bytes(&modification.applied_to(&current), None, None)
+                    .saturating_add(input.client_token.as_deref().map_or(0, |token| {
+                        verified_access_endpoint_modification_payload_bytes(&modification, token)
+                    }));
+            if store.would_exceed_stored_bytes_after_refund(charge, refund) {
+                return Err(verified_access_endpoint_limit_exceeded(format!(
+                    "This emulator holds {} of at most {MAX_STORED_BYTES} bytes of \
+                     caller-supplied data, so it cannot store this modification's {charge} bytes",
+                    store.stored_bytes()
+                )));
+            }
+        }
+
+        // DryRun sits AFTER every parameter has been validated and every reference resolved, and
+        // BEFORE the first write: the flag asks whether the request WOULD have worked, so one
+        // that would have been refused is refused with that reason instead, and one that would
+        // have succeeded leaves state untouched.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
+        // A replay applies nothing — not a second `LastUpdatedTime`, and not a second move the
+        // clock would owe — and reports the endpoint as it stands, which is what the first call
+        // left behind. Both paths report the STORED record through the one reading of an endpoint
+        // every report of one answers with.
+        let verified_access_endpoint = if replayed {
+            store
+                .verified_access_endpoints
+                .get(&modification.verified_access_endpoint_id)
+                .map(|record| verified_access_endpoint_reported(&record.view))
+                .ok_or_else(|| {
+                    Scaffolded::internal_error(format!(
+                        "the Verified Access endpoint '{}' could not be read back",
+                        modification.verified_access_endpoint_id
+                    ))
+                })?
+        } else {
+            // Written through the store's ONE writer of a modification, so what this answers is
+            // the stored record a later read of the same endpoint reports.
+            store
+                .modify_verified_access_endpoint(
+                    &modification,
+                    input.client_token.as_deref(),
+                    ::std::time::SystemTime::now(),
+                )
+                .ok_or_else(|| {
+                    Scaffolded::internal_error(format!(
+                        "the Verified Access endpoint '{}' could not be read back after its \
+                         modification",
+                        modification.verified_access_endpoint_id
+                    ))
+                })?
+        };
+
+        Ok(ModifyVerifiedAccessEndpointOutput {
+            verified_access_endpoint: Some(verified_access_endpoint),
+        })
     }
+}
+
+/// The options blocks `input` carries, each as `(the endpoint kind it describes, the request
+/// member it was given as, its members)`.
+///
+/// The four request blocks are the same members in different combinations, so each is read into
+/// the one form this service holds a block in
+/// ([`crate::state::VerifiedAccessEndpointOptionsModification`]) and the KIND it belongs to is
+/// carried beside it — which is what lets one check refuse a block that does not belong to the
+/// endpoint's own kind, and one bound cover every block's port ranges and subnet ids.
+fn requested_options(
+    input: &ModifyVerifiedAccessEndpointInput,
+) -> Vec<(
+    &'static str,
+    &'static str,
+    crate::state::VerifiedAccessEndpointOptionsModification,
+)> {
+    use crate::state::{
+        VerifiedAccessEndpointOptionsModification, VERIFIED_ACCESS_ENDPOINT_TYPE_CIDR,
+        VERIFIED_ACCESS_ENDPOINT_TYPE_LOAD_BALANCER,
+        VERIFIED_ACCESS_ENDPOINT_TYPE_NETWORK_INTERFACE, VERIFIED_ACCESS_ENDPOINT_TYPE_RDS,
+    };
+
+    let mut blocks = Vec::new();
+    if let Some(options) = input.load_balancer_options.as_ref() {
+        blocks.push((
+            VERIFIED_ACCESS_ENDPOINT_TYPE_LOAD_BALANCER,
+            "loadBalancerOptions",
+            VerifiedAccessEndpointOptionsModification {
+                protocol: options.protocol.clone(),
+                port: options.port,
+                subnet_ids: options.subnet_ids.clone(),
+                rds_endpoint: None,
+                port_ranges: recorded_port_ranges(options.port_ranges.as_deref()),
+            },
+        ));
+    }
+    if let Some(options) = input.network_interface_options.as_ref() {
+        blocks.push((
+            VERIFIED_ACCESS_ENDPOINT_TYPE_NETWORK_INTERFACE,
+            "networkInterfaceOptions",
+            VerifiedAccessEndpointOptionsModification {
+                protocol: options.protocol.clone(),
+                port: options.port,
+                subnet_ids: None,
+                rds_endpoint: None,
+                port_ranges: recorded_port_ranges(options.port_ranges.as_deref()),
+            },
+        ));
+    }
+    if let Some(options) = input.rds_options.as_ref() {
+        blocks.push((
+            VERIFIED_ACCESS_ENDPOINT_TYPE_RDS,
+            "rdsOptions",
+            VerifiedAccessEndpointOptionsModification {
+                protocol: None,
+                port: options.port,
+                subnet_ids: options.subnet_ids.clone(),
+                rds_endpoint: options.rds_endpoint.clone(),
+                port_ranges: None,
+            },
+        ));
+    }
+    if let Some(options) = input.cidr_options.as_ref() {
+        blocks.push((
+            VERIFIED_ACCESS_ENDPOINT_TYPE_CIDR,
+            "cidrOptions",
+            VerifiedAccessEndpointOptionsModification {
+                protocol: None,
+                port: None,
+                subnet_ids: None,
+                rds_endpoint: None,
+                port_ranges: recorded_port_ranges(options.port_ranges.as_deref()),
+            },
+        ));
+    }
+    blocks
+}
+
+/// The request's port ranges in the comparable form a recorded modification holds them in — the
+/// one bridge between the request spelling (`ModifyVerifiedAccessEndpointPortRange`) and that
+/// form, so a range the request set round-trips member for member.
+fn recorded_port_ranges(
+    ranges: Option<&[ModifyVerifiedAccessEndpointPortRange]>,
+) -> Option<Vec<crate::state::VerifiedAccessEndpointPortRangeSpec>> {
+    ranges.map(|ranges| {
+        ranges
+            .iter()
+            .map(|range| crate::state::VerifiedAccessEndpointPortRangeSpec {
+                from_port: range.from_port,
+                to_port: range.to_port,
+            })
+            .collect()
+    })
 }

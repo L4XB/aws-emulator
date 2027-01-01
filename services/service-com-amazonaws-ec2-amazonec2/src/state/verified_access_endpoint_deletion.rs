@@ -122,11 +122,10 @@ impl ComAmazonawsEc2Amazonec2State {
         // Amazon Web Services Verified Access endpoint"
         // (`VerifiedAccessEndpoint$Description`) a caller never set is empty text rather than an
         // absent member — the create is what echoes the request it was given. The same reading
-        // [`Self::remove_verified_access_group`] answers a deleted group with.
+        // [`verified_access_endpoint_reported`] gives every other report of an endpoint, so no
+        // two of them report one stored record differently.
         let mut answered = record.clone();
-        if answered.view.description.is_none() {
-            answered.view.description = Some(String::new());
-        }
+        answered.view = verified_access_endpoint_reported(&answered.view);
         self.verified_access_endpoint_delete_at
             .insert(endpoint_id.to_string(), Instant::now() + TRANSITION_DELAY);
         if let Some(token) = client_token {

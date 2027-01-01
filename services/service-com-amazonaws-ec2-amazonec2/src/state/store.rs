@@ -2729,6 +2729,13 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// create's: a token names the request it was given with.
     pub verified_access_endpoint_policy_client_tokens:
         HashMap<String, VerifiedAccessEndpointPolicyModification>,
+    /// A `ModifyVerifiedAccessEndpoint` `ClientToken` and the modification it applied, so a
+    /// repeat of the same request applies nothing further and the same token carrying a
+    /// different request is refused instead of modifying the endpoint twice. Separate from
+    /// [`Self::verified_access_endpoint_policy_client_tokens`] for the reason that map is
+    /// separate from the create's: a token names the request it was given with.
+    pub verified_access_endpoint_modification_client_tokens:
+        HashMap<String, VerifiedAccessEndpointModification>,
     /// Every AMI the account can see, by `ImageId`, as the modelled [`Image`] shape itself
     /// — the Amazon-published catalog a fresh account already has (see the module docs)
     /// plus any image a writer stores later. Ordered by id, which is the order the

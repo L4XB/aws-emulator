@@ -513,6 +513,18 @@
 //! refused. Both that call and `GetVerifiedAccessEndpointPolicy` answer through
 //! [`verified_access_endpoint_policy_reported`], the one reading of a stored policy.
 //!
+//! [`ComAmazonawsEc2Amazonec2State::modify_verified_access_endpoint`] is the one way the
+//! endpoint's own CONFIGURATION changes, on those same terms: the members a
+//! `ModifyVerifiedAccessEndpoint` request carried
+//! ([`VerifiedAccessEndpointModification::applied_to`]) replace the stored ones, every other
+//! member stays as it was, the instance is re-read off the group the endpoint ends up on, and
+//! the endpoint is left in the non-terminal `updating` status with its way back to `active` owed
+//! to the same clock. The request is kept under the idempotency token it was given
+//! ([`ComAmazonawsEc2Amazonec2State::verified_access_endpoint_modification_for_token`]) so a
+//! repeat of it applies nothing further and the same token carrying a different request is
+//! refused. That call answers through [`verified_access_endpoint_reported`], the one reading of
+//! a stored endpoint every report of one goes through.
+//!
 //! An endpoint LEAVES that store the way a transit gateway does rather than the way a group
 //! does: `DeleteVerifiedAccessEndpoint` leaves it in the non-terminal `deleting` status the
 //! `VerifiedAccessEndpointStatusCode` catalog carries
@@ -3907,6 +3919,13 @@ mod verified_access_endpoint_deletion;
 /// as more lines here. Everything it declares is re-exported below, so a handler reaches it as
 /// `crate::state::VerifiedAccessEndpointPolicyModification` like any primitive of this module.
 mod verified_access_endpoint_policy;
+/// What one `ModifyVerifiedAccessEndpoint` request changes about a stored Verified Access
+/// endpoint: the record of that request its idempotency token is kept under, the one definition
+/// of what applying it leaves behind, the one writer that applies it, and the one reading of a
+/// stored endpoint a report of one answers with — in a file of its own rather than as more lines
+/// here. Everything it declares is re-exported below, so a handler reaches it as
+/// `crate::state::VerifiedAccessEndpointModification` like any primitive of this module.
+mod verified_access_endpoint_modifications;
 /// Proving that the owner of an endpoint service owns the private DNS name assigned to it:
 /// the verification a start begins, and the state the clock owes that name once the
 /// verification has run. Everything it declares is re-exported below, so a handler reaches it
@@ -4125,6 +4144,7 @@ pub use verified_access_group_modifications::*;
 pub use verified_access_group_policy::*;
 pub use verified_access_endpoint_deletion::*;
 pub use verified_access_endpoint_policy::*;
+pub use verified_access_endpoint_modifications::*;
 pub use vpc_endpoint_service_private_dns_verification::*;
 pub use vpc_endpoint_service_permissions::*;
 pub use images_and_zone_facts::*;
@@ -4436,7 +4456,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 IPAM_ROUTING_POLICY_REGISTRATION_DELTA_PENDING_MESSAGE.to_string(),
             ),
         };
-        let charge = ipam_routing_policy_registration_delta_payload_bytes(&view);
+        let charge = ipam_routing_policy_registration_delta_payload_bytes(&view, &spec.cidrs);
         if !self.has_ipam_routing_policy_registration_delta_capacity()
             || self.would_exceed_stored_bytes(charge)
         {

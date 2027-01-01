@@ -110,6 +110,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             verified_access_endpoint_delete_at: BTreeMap::new(),
             verified_access_endpoint_deletions: VecDeque::new(),
             verified_access_endpoint_policy_client_tokens: HashMap::new(),
+            verified_access_endpoint_modification_client_tokens: HashMap::new(),
             local_gateway_route_table_virtual_interface_group_associations: BTreeMap::new(),
             local_gateway_route_table_vpc_associations: BTreeMap::new(),
             // A local gateway route table lives on an Outpost, which no EC2 call creates.

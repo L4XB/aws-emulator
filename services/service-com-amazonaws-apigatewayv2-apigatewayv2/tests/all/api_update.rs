@@ -6,7 +6,8 @@
 //!
 //! * **`PATCH /v2/apis/{ApiId}` is a patch of the STORED api**: a member the request
 //!   carries replaces the stored one, a member it omits leaves the stored value as it
-//!   was, and what the call reports is what a later `GetApi` reports. An OPTIONAL string
+//!   was — inside the `CorsConfiguration` structure as much as at the top level — and what
+//!   the call reports is what a later `GetApi` reports. An OPTIONAL string
 //!   member carried EMPTY is the one exception to "replaces": it asks for the stored
 //!   member to be REMOVED, so neither the patch's answer nor any later read reports it. An
 //!   `ApiId` the store does not hold — one never minted, or one a `DeleteApi` removed — is
@@ -15,7 +16,10 @@
 //!   the wildcard ORIGIN**, so such a document is refused with `BadRequestException` (400)
 //!   and nothing is written, while the wildcard in `AllowMethods` or `AllowHeaders` beside
 //!   allowed credentials is stored. The rule belongs to the configuration, so every writer of
-//!   one applies it: `CreateApi` and `UpdateApi` are both driven here.
+//!   one applies it: `CreateApi` and `UpdateApi` are both driven here. A patch reaches INTO
+//!   the document the same way it reaches the api's own members — a `Cors` member the request
+//!   names replaces the stored one and a member it omits keeps its stored value — so what the
+//!   rule is applied to is the MERGED document.
 //! * **An `AllowOrigins` entry carries the scheme and host an origin names an endpoint by**,
 //!   and whatever follows the authority is stored verbatim, so a front end on an explicit
 //!   port or under a path prefix is allowed as written; a value stating no endpoint is
@@ -84,8 +88,10 @@ async fn update_api(
 /// the patch's value, every other member keeps the stored one, and an OPTIONAL member
 /// ([`CLEARED_BY_EMPTY`]) sent as the EMPTY STRING is REMOVED — an empty value describes no
 /// value to store, so it asks for the stored member to be cleared rather than rewritten and
-/// no reader reports it afterwards. That is the patch rule itself, written once, so a
-/// row only has to supply the patch.
+/// no reader reports it afterwards. A STRUCTURE member is patched the same way one level
+/// down: `CorsConfiguration` keeps every `Cors` member the patch does not name, so widening
+/// one collection leaves the rest of the policy in place. That is the patch rule itself,
+/// written once, so a row only has to supply the patch.
 fn patched_record(created: &Value, patch: &Value) -> Value {
     let mut expected = created.clone();
     for (member, value) in patch.as_object().expect("the patch is a JSON object") {
@@ -94,12 +100,25 @@ fn patched_record(created: &Value, patch: &Value) -> Value {
                 .as_object_mut()
                 .expect("the api record is a JSON object")
                 .remove(member);
+        } else if member == CORS_MEMBER {
+            let mut merged = expected
+                .get(member)
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            for (configured, value) in value.as_object().expect("the configuration is an object")
+            {
+                merged[configured] = value.clone();
+            }
+            expected[member] = merged;
         } else {
             expected[member] = value.clone();
         }
     }
     expected
 }
+
+/// The one STRUCTURE member of an api a patch reaches into, member by member.
+const CORS_MEMBER: &str = "corsConfiguration";
 
 /// The members of an api a patch CLEARS by carrying them empty: its OPTIONAL string members,
 /// the ones an api may simply not have and whose readers report them only while they hold a
@@ -189,7 +208,8 @@ fn patch_rows() -> Vec<PatchRow> {
             }),
         },
         PatchRow {
-            case: "a CORS configuration widened to every origin, credentials off",
+            case: "a CORS configuration widened to every origin, credentials off — the max age \
+                   it does not name stays as it was",
             http: true,
             patch: json!({
                 "corsConfiguration": { "allowOrigins": ["*"], "allowCredentials": false }
@@ -347,11 +367,24 @@ async fn update_api_on_an_api_the_store_does_not_hold_is_not_found() {
     );
 }
 
-/// One row of the CORS table: a configuration and whether an api may carry it.
+/// One row of the CORS table: a configuration, whether an api may be CREATED carrying it, and
+/// what the api carries once the same document reaches it as a PATCH of [`credentialed_base`]
+/// — `None` for a patch the merged document is refused for.
 struct CorsRow {
     case: &'static str,
     cors: Value,
     accepted: bool,
+    patched: Option<fn() -> Value>,
+}
+
+/// The configuration the api every patch row is driven on is CREATED with: one named origin,
+/// credentials allowed. A patch that does not name a member of it keeps that member
+/// (`crate::state::patched_cors_configuration`), which is what several rows below turn on.
+fn credentialed_base() -> Value {
+    json!({
+        "allowOrigins": ["https://ok.example.com"],
+        "allowCredentials": true
+    })
 }
 
 fn cors_rows() -> Vec<CorsRow> {
@@ -360,6 +393,7 @@ fn cors_rows() -> Vec<CorsRow> {
             case: "the wildcard origin with credentials allowed",
             cors: json!({ "allowOrigins": ["*"], "allowCredentials": true }),
             accepted: false,
+            patched: None,
         },
         CorsRow {
             case: "the wildcard origin among named ones, with credentials allowed",
@@ -368,6 +402,7 @@ fn cors_rows() -> Vec<CorsRow> {
                 "allowCredentials": true
             }),
             accepted: false,
+            patched: None,
         },
         CorsRow {
             case: "the wildcard method with credentials allowed",
@@ -377,6 +412,13 @@ fn cors_rows() -> Vec<CorsRow> {
                 "allowCredentials": true
             }),
             accepted: true,
+            patched: Some(|| {
+                json!({
+                    "allowOrigins": ["https://ok.example.com"],
+                    "allowMethods": ["*"],
+                    "allowCredentials": true
+                })
+            }),
         },
         CorsRow {
             case: "the wildcard header with credentials allowed",
@@ -386,16 +428,29 @@ fn cors_rows() -> Vec<CorsRow> {
                 "allowCredentials": true
             }),
             accepted: true,
+            patched: Some(|| {
+                json!({
+                    "allowOrigins": ["https://ok.example.com"],
+                    "allowHeaders": ["*"],
+                    "allowCredentials": true
+                })
+            }),
         },
         CorsRow {
             case: "the wildcard origin with credentials not allowed",
             cors: json!({ "allowOrigins": ["*"], "allowCredentials": false }),
             accepted: true,
+            patched: Some(|| json!({ "allowOrigins": ["*"], "allowCredentials": false })),
         },
         CorsRow {
+            // As a CREATE this document allows no credentialed request, so the wildcard
+            // origin stands. As a PATCH of an api that already allows them it is the
+            // recorded "widen the allowed origins" case: the member it does not name keeps
+            // its stored value, so the MERGED document is the pair the service refuses.
             case: "the wildcard origin with credentials left unsaid",
             cors: json!({ "allowOrigins": ["*"] }),
             accepted: true,
+            patched: None,
         },
         CorsRow {
             case: "named origins with credentials allowed",
@@ -407,16 +462,38 @@ fn cors_rows() -> Vec<CorsRow> {
                 "maxAge": 600
             }),
             accepted: true,
+            patched: Some(|| {
+                json!({
+                    "allowOrigins": ["https://ok.example.com", "https://other.example.com"],
+                    "allowMethods": ["GET", "POST"],
+                    "allowHeaders": ["content-type"],
+                    "allowCredentials": true,
+                    "maxAge": 600
+                })
+            }),
         },
         CorsRow {
             case: "an origin that merely contains the wildcard character",
             cors: json!({ "allowOrigins": ["https://*.example.com"], "allowCredentials": true }),
             accepted: true,
+            patched: Some(|| {
+                json!({ "allowOrigins": ["https://*.example.com"], "allowCredentials": true })
+            }),
         },
         CorsRow {
+            // A patch naming no origin at all keeps the one the api was created with, which
+            // is what makes the merge observable: the answer carries a member the request
+            // never sent.
             case: "no origins at all, credentials allowed",
             cors: json!({ "allowCredentials": true, "maxAge": 0 }),
             accepted: true,
+            patched: Some(|| {
+                json!({
+                    "allowOrigins": ["https://ok.example.com"],
+                    "allowCredentials": true,
+                    "maxAge": 0
+                })
+            }),
         },
     ]
 }
@@ -473,18 +550,17 @@ async fn a_cors_configuration_allowing_credentials_cannot_allow_the_wildcard_ori
 
         // (2) UpdateApi: the same configuration reached as a patch of an api that
         // already allows credentials for one named origin — the recorded "widen the
-        // allowed origins" case.
+        // allowed origins" case. The patch reaches into the document, so what the api is
+        // left carrying is the row's members MERGED onto the ones the create stored.
         let mut request = http_api(&format!("cors-patch-{index}"));
-        request["corsConfiguration"] = json!({
-            "allowOrigins": ["https://ok.example.com"],
-            "allowCredentials": true
-        });
+        request["corsConfiguration"] = credentialed_base();
         let api_id = create_api(&emulator, row.case, &request).await;
         let (_, before) = get_api(&emulator, &api_id).await;
 
         let (status, updated) =
             update_api(&emulator, &api_id, &json!({ "corsConfiguration": row.cors })).await;
-        if row.accepted {
+        if let Some(patched) = row.patched {
+            let patched = patched();
             assert_eq!(
                 status, 201,
                 "case {:?}: expected 201 from UpdateApi, got {status} {updated}",
@@ -492,9 +568,16 @@ async fn a_cors_configuration_allowing_credentials_cannot_allow_the_wildcard_ori
             );
             assert_eq!(
                 updated.get("corsConfiguration"),
-                Some(&row.cors),
-                "case {:?}: the patched configuration must be the one the api carries, got \
-                 {updated}",
+                Some(&patched),
+                "case {:?}: the patched configuration must be {patched}, got {updated}",
+                row.case
+            );
+            // And what the patch reported is what a later read reports.
+            let (_, after) = get_api(&emulator, &api_id).await;
+            assert_eq!(
+                after.get("corsConfiguration"),
+                Some(&patched),
+                "case {:?}: GetApi must report the patched configuration, got {after}",
                 row.case
             );
         } else {

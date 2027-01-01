@@ -111,22 +111,28 @@
 //! api SERVES, so a browser is told nothing about what it does not have, and a route typo
 //! reaches a user agent as a CORS failure rather than as a readable `404`.
 //!
-//! A PREFLIGHT of a configured api — the `OPTIONS` request carrying
-//! `Access-Control-Request-Method` — is answered by the GATEWAY only where no route of the
-//! served deployment matches it: once the stage it addressed is serving (steps 1-3) and step
-//! 4 has matched nothing, the configuration's decoration on [`PREFLIGHT_STATUS`] is the
-//! whole answer, so no authorizer runs and no integration is invoked for it. That is what
-//! makes a preflight answerable for an api whose routes match no `OPTIONS` request. A
-//! preflight a route DOES match — an `OPTIONS` route, an `ANY` route, or the `$default` route
-//! that catches what nothing else matches — is served THROUGH that route like any other
-//! request, so its authorization and its integration decide the answer and the configuration
-//! governs only the `Access-Control-*` headers on it. An `OPTIONS` request naming no method
-//! is not a preflight and is served like any other request.
+//! An `OPTIONS` request of a configured api that no route of the served deployment matches is
+//! ANSWERED BY THE GATEWAY, with [`PREFLIGHT_STATUS`] and no body: once the stage it addressed
+//! is serving (steps 1-3) and step 4 has matched nothing, that status is the whole answer, so
+//! no authorizer runs and no integration is invoked for it. Whether it is GRANTED is a
+//! separate question: only a complete PREFLIGHT — the `OPTIONS` request carrying both `Origin`
+//! and a non-empty `Access-Control-Request-Method` — can carry the configuration's decoration,
+//! and an `OPTIONS` request missing either one is answered that same status with no
+//! `Access-Control-*` header at all. The request is answered, just not granted, so a client
+//! probing a CORS-enabled stage with a plain `OPTIONS` is not told the route is absent. An
+//! `OPTIONS` request a route DOES match — an `OPTIONS` route, an `ANY` route, or the
+//! `$default` route that catches what nothing else matches — is served THROUGH that route like
+//! any other request, so its authorization and its integration decide the answer and the
+//! configuration governs only the `Access-Control-*` headers on it.
 //!
-//! An origin and a method are both matched EXACTLY against the collection that admits them
-//! (or through its wildcard entry): `AllowOrigins` is "a collection of allowed origins", and
-//! neither the model nor the recorded behaviour of a configured api admits a spelling the
-//! collection does not hold.
+//! A preflight is granted only where the configuration admits EVERYTHING it asks about: the
+//! `Origin` it came from, the method `Access-Control-Request-Method` names, and every field
+//! name `Access-Control-Request-Headers` lists. A method is matched EXACTLY against
+//! `AllowMethods` (an HTTP method is case-sensitive) and a header name without regard to case
+//! (a field name is not), each also through the collection's wildcard entry. An `AllowOrigins`
+//! entry is matched as a PATTERN: the wildcard character inside it stands for a run of one or
+//! more characters of the request's origin (`https://*` admits every `https` origin and no
+//! `http` one), so the collection admits origins it does not spell out one by one.
 //!
 //! # How step 7 is performed, and what each fault answers
 //!
@@ -382,6 +388,10 @@ const PREFLIGHT_METHOD: &str = "OPTIONS";
 /// The request header a preflight names the method it is asking about in; a preflight is an
 /// [`PREFLIGHT_METHOD`] request that carries it.
 const REQUEST_METHOD_HEADER: &str = "access-control-request-method";
+
+/// The request header a preflight names the request headers it is asking permission to send
+/// in, as one comma-separated list; a preflight that carries none asks about no header.
+const REQUEST_HEADERS_HEADER: &str = "access-control-request-headers";
 
 /// The response header that names the origin the answer may be read by —
 /// `Cors$AllowOrigins`, "a collection of allowed origins".
@@ -1449,7 +1459,7 @@ fn resolved<Eng: Send + Sync + 'static>(
         &addressed,
         req,
         request_id,
-        decoration.preflight,
+        &decoration,
         serving,
     );
     Ok((decoration, answer))
@@ -1467,7 +1477,10 @@ enum Answer {
     /// stage of it, a stage with no deployment released to it, a method and path nothing of the
     /// served deployment matches, and a target no decoding pass can read. It carries none of
     /// the api's `Access-Control-*` decoration, whatever its `CorsConfiguration` holds, because
-    /// a configuration says which origins may read what a route of the api SERVES.
+    /// a configuration says which origins may read what a route of the api SERVES. The
+    /// `OPTIONS` request a CORS-enabled api answers without granting it anything
+    /// ([`CorsDecoration::options_request`]) is this arm too: answered, and decorated with
+    /// nothing.
     Unmatched(Box<RtResponse>),
     /// Everything the route's backend needs, read out of the store.
     Dispatch(Box<dispatch::Dispatch>),
@@ -1476,11 +1489,12 @@ enum Answer {
 /// The answer for a request whose api this data plane HAS resolved: the stage, the
 /// deployment released to it, the route and its authorization, then the integration.
 ///
-/// `gateway_answers_preflight` is what a request NO ROUTE MATCHES is answered with when it
-/// is a CORS preflight against an api that carries a `CorsConfiguration`
-/// ([`CorsDecoration::preflight`]): the configuration's own headers ([`decorated`]) on
-/// [`PREFLIGHT_STATUS`] are the whole answer, in place of the `404` such a request is
-/// otherwise answered with. A preflight a route DOES match takes that route like any other
+/// `cors` is what the api's own configuration decided about this request
+/// ([`cors_decoration`]), which the request NO ROUTE MATCHES is answered from: an `OPTIONS`
+/// request of an api that carries a configuration is answered [`PREFLIGHT_STATUS`] rather than
+/// the `404` such a request is otherwise answered with, and a complete PREFLIGHT
+/// ([`CorsDecoration::preflight`]) additionally carries the configuration's own headers
+/// ([`decorated`]). An `OPTIONS` request a route DOES match takes that route like any other
 /// request, authorization and integration included.
 ///
 /// `engine` is the shared engine, which the route's authorization is decided with: a JWT
@@ -1493,7 +1507,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
     addressed: &Addressed<'_>,
     req: &RtRequest,
     request_id: &str,
-    gateway_answers_preflight: bool,
+    cors: &CorsDecoration,
     serving: Option<&OperationContext<'_>>,
 ) -> Answer {
     let api = resolved.api;
@@ -1546,13 +1560,13 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
         return Answer::Unmatched(Box::new(not_found()));
     };
     // The route the request is served by, which is also what decides whether the api's own
-    // configuration answers a PREFLIGHT: route matching comes first, and the gateway
-    // answers the preflight itself only for a request no route of the served deployment
-    // matches — which is what makes a preflight answerable for an api whose routes match no
-    // `OPTIONS` request.
+    // configuration answers an `OPTIONS` request: route matching comes first, and the gateway
+    // answers such a request itself only where no route of the served deployment matches it —
+    // which is what makes a preflight answerable for an api whose routes match no `OPTIONS`
+    // request.
     let matched = matching_route(&deployment.configuration.routes, addressed.method, &route);
     let Some(route_record) = matched else {
-        if gateway_answers_preflight {
+        if cors.preflight {
             tracing::debug!(
                 api_id = %api.api_id,
                 stage = %stage.stage_name,
@@ -1560,6 +1574,19 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
                  of it matches the request"
             );
             return Answer::Now(Box::new(preflight_answer()));
+        }
+        if cors.options_request {
+            // An `OPTIONS` request that is not a complete preflight — it names no method, or
+            // carries no origin — is still ANSWERED by a CORS-enabled stage, and granted
+            // nothing: the same status, carrying none of the configuration's headers, so the
+            // answer is never read as a route that is not there.
+            tracing::debug!(
+                api_id = %api.api_id,
+                stage = %stage.stage_name,
+                "answering an OPTIONS request of this CORS-enabled api with no grant, because \
+                 it is not a complete preflight"
+            );
+            return Answer::Unmatched(Box::new(preflight_answer()));
         }
         tracing::debug!(
             api_id = %api.api_id,
@@ -1688,8 +1715,13 @@ fn payload_bytes(req: &RtRequest) -> Option<usize> {
 ///   [`PREFLIGHT_METHOD`] request that carries [`REQUEST_METHOD_HEADER`], the method the
 ///   user agent is asking about. A preflight asking about a method the collection does not
 ///   admit is likewise answered with no CORS header; one it admits carries the collection
-///   itself in [`ALLOW_METHODS_HEADER`], beside `AllowHeaders` and `MaxAge`, which are a
-///   preflight's answer alone;
+///   itself in [`ALLOW_METHODS_HEADER`] ([`sorted_methods`]), beside `AllowHeaders` and
+///   `MaxAge`, which are a preflight's answer alone;
+/// * `AllowHeaders` ("a collection of allowed headers") answers the OTHER question a
+///   preflight asks, the one [`REQUEST_HEADERS_HEADER`] carries: a preflight asking about a
+///   field name the stated collection does not admit is answered with no CORS header at all
+///   ([`admits_every_asked_header`]), since an answer naming the allow-list while the browser
+///   asked about a header outside it would grant access the configuration withholds;
 /// * `ExposeHeaders` ("a collection of exposed headers") is the ACTUAL response's, since it
 ///   names what a script may read off that response;
 /// * `AllowCredentials` ("whether credentials are included in the CORS request") carries
@@ -1698,37 +1730,36 @@ fn payload_bytes(req: &RtRequest) -> Option<usize> {
 ///   pair that would answer a credentialed request with a wildcard
 ///   (`crate::state::validate_cors_configuration`).
 ///
-/// An origin is compared EXACTLY, as a method is: `AllowOrigins` is "a collection of allowed
-/// origins" and nothing in the model or the recorded behaviour of a configured api admits an
-/// origin the collection does not hold, so a spelling that differs in any byte — including
-/// case — is an origin the configuration did not allow. A collection holding
-/// [`crate::state::CORS_WILDCARD`] admits every value, and the origin header then carries the
-/// wildcard rather than the request's own origin — the collection named no origin to echo.
+/// A method is compared EXACTLY (an HTTP method is case-sensitive) and a field name without
+/// regard to case (a field name is not), while an `AllowOrigins` entry is matched as a
+/// PATTERN in which the wildcard character stands for a run of one or more characters
+/// ([`admitted_origin`]). A collection holding [`crate::state::CORS_WILDCARD`] alone admits
+/// every value, and the origin header then carries the wildcard rather than the request's own
+/// origin — the collection named no origin to echo.
 fn cors_decoration(api: &Api, req: &RtRequest) -> CorsDecoration {
     let Some(cors) = api.cors_configuration.as_ref() else {
         return CorsDecoration::default();
     };
+    let stated = |name| {
+        req.headers()
+            .get(name)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let is_options = req.method() == PREFLIGHT_METHOD;
     // A preflight is an OPTIONS request that names the method it is asking about; an
-    // OPTIONS request that names none is an ordinary request to the route. The method is
-    // compared exactly, because an HTTP method is case-sensitive (RFC 9110 §9.1).
-    let asked_about = (req.method() == PREFLIGHT_METHOD)
-        .then(|| req.headers().get(REQUEST_METHOD_HEADER))
-        .flatten()
-        .map(str::trim)
-        .filter(|method| !method.is_empty());
+    // OPTIONS request that names none is not one. The method is compared exactly, because an
+    // HTTP method is case-sensitive (RFC 9110 §9.1).
+    let asked_about = is_options.then(|| stated(REQUEST_METHOD_HEADER)).flatten();
     // The api carries a configuration, so the gateway owns these headers on whatever is
-    // answered — and answers the preflight itself where no route matches it.
+    // answered — and answers every OPTIONS request of it where no route matches one.
     let mut decoration = CorsDecoration {
         governed: true,
+        options_request: is_options,
         preflight: asked_about.is_some(),
         headers: Vec::new(),
     };
-    let origin = req
-        .headers()
-        .get(ORIGIN_HEADER)
-        .map(str::trim)
-        .filter(|origin| !origin.is_empty());
-    let Some(origin) = origin else {
+    let Some(origin) = stated(ORIGIN_HEADER) else {
         return decoration;
     };
     let Some(allowed_origin) = admitted_origin(cors.allow_origins.as_deref(), origin) else {
@@ -1738,10 +1769,16 @@ fn cors_decoration(api: &Api, req: &RtRequest) -> CorsDecoration {
         if !admits_method(cors.allow_methods.as_deref(), asked_about) {
             return decoration;
         }
+        if !admits_every_asked_header(
+            cors.allow_headers.as_deref(),
+            stated(REQUEST_HEADERS_HEADER),
+        ) {
+            return decoration;
+        }
         decoration
             .headers
             .push((ALLOW_ORIGIN_HEADER, allowed_origin.to_string()));
-        if let Some(methods) = joined(cors.allow_methods.as_deref()) {
+        if let Some(methods) = sorted_methods(cors.allow_methods.as_deref()) {
             decoration.headers.push((ALLOW_METHODS_HEADER, methods));
         }
         if let Some(headers) = joined(cors.allow_headers.as_deref()) {
@@ -1775,35 +1812,143 @@ fn cors_decoration(api: &Api, req: &RtRequest) -> CorsDecoration {
 /// `Cors` is a member of the API (`Api$CorsConfiguration`, "a CORS configuration. Supported
 /// only for HTTP APIs"), so for such an api the gateway states every
 /// [`CORS_RESPONSE_HEADERS`] entry on the answer and removes whatever the backend returned
-/// for them, and it answers a PREFLIGHT itself where no route of the api matches it. An api
-/// carrying no configuration governs nothing: the answer is passed on exactly as the
+/// for them, and it answers an `OPTIONS` request itself where no route of the api matches it.
+/// An api carrying no configuration governs nothing: the answer is passed on exactly as the
 /// integration produced it, CORS headers of its own included.
 #[derive(Debug, Default)]
 struct CorsDecoration {
     /// Whether the api carries a `CorsConfiguration`, which is what makes these headers the
     /// gateway's to state.
     governed: bool,
-    /// Whether this request is a preflight the gateway answers itself where no route of
-    /// the api matches it — an [`PREFLIGHT_METHOD`] request carrying
-    /// [`REQUEST_METHOD_HEADER`] against an api that carries a configuration.
+    /// Whether this is an [`PREFLIGHT_METHOD`] request against an api that carries a
+    /// configuration, which such an api ANSWERS itself — with [`PREFLIGHT_STATUS`] — where no
+    /// route of it matches the request, whether or not it is a complete preflight.
+    options_request: bool,
+    /// Whether this request is a complete PREFLIGHT, the one the gateway answers FROM the
+    /// configuration where no route matches it: an [`PREFLIGHT_METHOD`] request carrying a
+    /// non-empty [`REQUEST_METHOD_HEADER`] against an api that carries a configuration.
     preflight: bool,
     /// The headers the configuration states for THIS request, which is nothing at all for a
-    /// request it admits no origin (or no asked-about method) for.
+    /// request it admits no origin for, and for a preflight asking about a method or a
+    /// request header it does not admit.
     headers: Vec<(&'static str, String)>,
 }
 
 /// The origin [`ALLOW_ORIGIN_HEADER`] answers `origin` with, or `None` for an origin
-/// `allowed` does not admit: the request's own origin when the collection names it, and the
-/// wildcard when the wildcard is what admitted it.
+/// `allowed` does not admit: the request's own origin when an entry of the collection names
+/// or matches it, and the wildcard when the wildcard entry is what admitted it.
+///
+/// An entry is a PATTERN rather than a literal: the wildcard character inside it stands for a
+/// run of one or more characters of the origin ([`matches_origin_pattern`]), which is how one
+/// entry covers a whole scheme or a whole domain (`https://*`, `https://*.example.com`) — the
+/// control plane accepts such an entry (`crate::state::validate_cors_origins`), so the data
+/// plane has to match requests against it. Everything outside the wildcards is compared byte
+/// for byte, case included, because an origin is a URL and not a field name.
+///
+/// The wildcard ENTRY is answered AS the wildcard, which is what it grants: that entry named
+/// no origin to echo. Any other entry — spelled out or carrying a wildcard inside it — admits
+/// the request's OWN origin, which is the one value it matched.
 fn admitted_origin<'r>(allowed: Option<&[String]>, origin: &'r str) -> Option<&'r str> {
     let allowed = allowed?;
     if allowed.iter().any(|entry| entry == origin) {
         return Some(origin);
     }
-    allowed
+    if allowed
         .iter()
         .any(|entry| entry == crate::state::CORS_WILDCARD)
-        .then_some(crate::state::CORS_WILDCARD)
+    {
+        return Some(crate::state::CORS_WILDCARD);
+    }
+    allowed
+        .iter()
+        .any(|entry| matches_origin_pattern(entry, origin))
+        .then_some(origin)
+}
+
+/// Whether the `AllowOrigins` entry `pattern` matches `origin`, reading every
+/// [`crate::state::CORS_WILDCARD`] in it as a run of ONE OR MORE characters and every other
+/// character as itself.
+///
+/// One or more, not zero or more: the bare scheme the wildcard was appended to (`https://`
+/// under `https://*`) names no endpoint a request can come from, and is not admitted by an
+/// entry that stands for the origins BELOW it. An entry carrying no wildcard matches nothing
+/// here — an exact entry is admitted by the comparison in [`admitted_origin`] — so this reads
+/// only the entries that are patterns.
+fn matches_origin_pattern(pattern: &str, origin: &str) -> bool {
+    let mut parts = pattern.split(crate::state::CORS_WILDCARD).peekable();
+    let Some(first) = parts.next().filter(|_| parts.peek().is_some()) else {
+        // No wildcard at all: not a pattern.
+        return false;
+    };
+    let Some(mut rest) = origin.strip_prefix(first) else {
+        return false;
+    };
+    while let Some(part) = parts.next() {
+        // The wildcard ahead of this part has to consume at least one character.
+        let mut beyond = rest.chars();
+        if beyond.next().is_none() {
+            return false;
+        }
+        let after_one = beyond.as_str();
+        if parts.peek().is_none() {
+            // The last part is what the origin has to END with, beyond that one character.
+            return after_one.ends_with(part);
+        }
+        let Some(at) = after_one.find(part) else {
+            return false;
+        };
+        // `find` answers a character boundary and `part` ends on one, so the remainder is a
+        // slice of the origin; it is read through `get` all the same, so no request can reach
+        // a panic here.
+        let Some(beyond_part) = after_one.get(at.saturating_add(part.len())..) else {
+            return false;
+        };
+        rest = beyond_part;
+    }
+    true
+}
+
+/// Whether `allowed` — `Cors$AllowHeaders`, "a collection of allowed headers" — admits EVERY
+/// field name a preflight asked permission to send, which is what it has to for the preflight
+/// to be granted anything at all.
+///
+/// `asked` is the list [`REQUEST_HEADERS_HEADER`] carried, so each name is one entry of it; a
+/// preflight that asked about no header at all asks for nothing here and is admitted. A name
+/// is matched without regard to case, because an HTTP field name is case-insensitive (RFC 9110
+/// §5.1), and through the collection's wildcard entry. A configuration that states NO
+/// collection — the member absent, or holding no name at all — states no allow-list for the
+/// browser to be held to, so it constrains no preflight: such a configuration's preflight
+/// answer names no allowed header either.
+fn admits_every_asked_header(allowed: Option<&[String]>, asked: Option<&str>) -> bool {
+    let Some(allowed) = allowed.filter(|allowed| !allowed.is_empty()) else {
+        return true;
+    };
+    asked
+        .into_iter()
+        .flat_map(|asked| asked.split(CORS_LIST_SEPARATOR))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .all(|name| {
+            allowed.iter().any(|entry| {
+                entry == crate::state::CORS_WILDCARD || entry.eq_ignore_ascii_case(name)
+            })
+        })
+}
+
+/// `AllowMethods` as [`ALLOW_METHODS_HEADER`] carries it: the collection SORTED and joined,
+/// whatever order the configuration states it in, or `None` for a collection with nothing in
+/// it.
+///
+/// The header is the gateway's own canonical statement of which methods the origin may use, so
+/// two configurations that allow the same methods answer a preflight identically — which is
+/// what lets a client compare the value it was handed against a canonical one. The STORED
+/// order is untouched by this: the control plane reports `AllowMethods` exactly as it was
+/// configured.
+fn sorted_methods(values: Option<&[String]>) -> Option<String> {
+    let values = values.filter(|values| !values.is_empty())?;
+    let mut sorted: Vec<&str> = values.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    Some(sorted.join(CORS_LIST_SEPARATOR))
 }
 
 /// Whether `allowed` admits the method a preflight asks about — by naming it, or through
@@ -2846,10 +2991,12 @@ fn api_region(api: &Api) -> String {
     api.region.clone()
 }
 
-/// The answer the GATEWAY gives a CORS preflight of an api that carries a
+/// The answer the GATEWAY gives an `OPTIONS` request of an api that carries a
 /// `CorsConfiguration` and whose served deployment holds no route matching that request:
-/// [`PREFLIGHT_STATUS`] with no body, carrying only the decoration [`decorated`] puts on it.
-/// No route of the api answered it, so there is nothing else to report.
+/// [`PREFLIGHT_STATUS`] with no body, carrying only the decoration [`decorated`] puts on it —
+/// the configuration's own headers for a complete preflight it grants, and nothing at all for
+/// an `OPTIONS` request it grants nothing. No route of the api answered it, so there is
+/// nothing else to report.
 ///
 /// It states no framing header either: "a server MUST NOT send a Content-Length header field
 /// in any response with a status code of … 204" (RFC 9110 §15.3.5), and the answer carries no
@@ -3112,5 +3259,285 @@ mod tests {
                 "case {case:?}: expected the request to be served as hop {expected}, got {read}"
             );
         }
+    }
+
+    /// One `AllowOrigins` collection, as the stored record holds it.
+    fn collection(entries: &[&str]) -> Vec<String> {
+        entries.iter().map(|entry| (*entry).to_string()).collect()
+    }
+
+    /// RULE: an `AllowOrigins` entry admits an origin by naming it, or as a PATTERN whose
+    /// wildcard character stands for a run of one or more characters of the origin; the
+    /// wildcard ENTRY admits every origin and is answered as itself, while any other admitting
+    /// entry is answered with the request's own origin.
+    ///
+    /// The rows span what the rule generalises over: where the wildcard sits in the entry
+    /// (nowhere, at the end, inside the host, more than once), how much of the origin it has
+    /// to stand for (one character, a whole host, nothing at all), which entry of a collection
+    /// admits the origin, and the spellings an entry does NOT admit (another scheme, the bare
+    /// prefix the wildcard was appended to, a differing case, a collection that is absent or
+    /// empty).
+    #[test]
+    fn an_allow_origins_entry_admits_the_origins_its_wildcards_stand_for() {
+        // (case, the collection, the request's Origin, the value the header must carry)
+        let rows: &[(&str, &[&str], &str, Option<&str>)] = &[
+            (
+                "an entry spelled out",
+                &["https://app.example.test"],
+                "https://app.example.test",
+                Some("https://app.example.test"),
+            ),
+            (
+                "an origin no entry spells",
+                &["https://app.example.test"],
+                "https://other.example.test",
+                None,
+            ),
+            (
+                "a spelling differing from the entry only in case",
+                &["https://app.example.test"],
+                "https://APP.example.test",
+                None,
+            ),
+            (
+                "the wildcard entry, answered as itself",
+                &["*"],
+                "https://app.example.test",
+                Some("*"),
+            ),
+            (
+                "a scheme-wide pattern over one host",
+                &["https://*"],
+                "https://app.example.test",
+                Some("https://app.example.test"),
+            ),
+            (
+                "that pattern over a host of one character",
+                &["https://*"],
+                "https://a",
+                Some("https://a"),
+            ),
+            (
+                "that pattern over the scheme it was appended to, which names no host",
+                &["https://*"],
+                "https://",
+                None,
+            ),
+            (
+                "that pattern against the scheme it does not cover",
+                &["https://*"],
+                "http://app.example.test",
+                None,
+            ),
+            (
+                "the other scheme's pattern beside it",
+                &["https://*", "http://*"],
+                "http://app.example.test",
+                Some("http://app.example.test"),
+            ),
+            (
+                "a pattern inside the host",
+                &["https://*.example.test"],
+                "https://app.example.test",
+                Some("https://app.example.test"),
+            ),
+            (
+                "that pattern over a deeper subdomain",
+                &["https://*.example.test"],
+                "https://eu.app.example.test",
+                Some("https://eu.app.example.test"),
+            ),
+            (
+                "that pattern over the bare domain under it",
+                &["https://*.example.test"],
+                "https://example.test",
+                None,
+            ),
+            (
+                "that pattern over another domain",
+                &["https://*.example.test"],
+                "https://app.other.test",
+                None,
+            ),
+            (
+                "a pattern carrying two wildcards",
+                &["https://*.example.*"],
+                "https://app.example.test",
+                Some("https://app.example.test"),
+            ),
+            (
+                "an origin a later entry of the collection admits",
+                &["https://first.example.test", "https://*.other.test"],
+                "https://app.other.test",
+                Some("https://app.other.test"),
+            ),
+            (
+                "the wildcard entry beside a pattern, which answers the wildcard",
+                &["*", "https://*"],
+                "https://app.example.test",
+                Some("*"),
+            ),
+            ("a collection holding nothing", &[], "https://app.example.test", None),
+        ];
+        for (case, entries, origin, expected) in rows {
+            let allowed = collection(entries);
+            let admitted = admitted_origin(Some(&allowed), origin);
+            assert_eq!(
+                admitted, *expected,
+                "case {case:?}: expected {expected:?} for {origin:?} under {entries:?}, got \
+                 {admitted:?}"
+            );
+        }
+        assert_eq!(
+            admitted_origin(None, "https://app.example.test"),
+            None,
+            "case \"no AllowOrigins member at all\": a configuration naming no origin admits none"
+        );
+    }
+
+    /// One row of [`a_preflight_is_admitted_only_when_every_header_it_asks_about_is_allowed`]:
+    /// the `AllowHeaders` collection, what the preflight asked about, and whether the
+    /// configuration admits all of it.
+    struct AskedHeaders {
+        case: &'static str,
+        allowed: Option<&'static [&'static str]>,
+        asked: Option<&'static str>,
+        admitted: bool,
+    }
+
+    /// RULE: a preflight is granted only where `AllowHeaders` admits EVERY field name
+    /// `Access-Control-Request-Headers` lists, compared without regard to case; a
+    /// configuration stating no such collection holds the browser to no allow-list.
+    ///
+    /// The rows span what the rule generalises over: how many names the preflight asks about
+    /// and whether each is listed, the case each is written in, the wildcard entry, the
+    /// separators and empty entries a list can carry, and a collection that is absent or
+    /// holds nothing.
+    #[test]
+    fn a_preflight_is_admitted_only_when_every_header_it_asks_about_is_allowed() {
+        let rows: &[AskedHeaders] = &[
+            AskedHeaders {
+                case: "a listed name",
+                allowed: Some(&["x-ledger-key"]),
+                asked: Some("x-ledger-key"),
+                admitted: true,
+            },
+            AskedHeaders {
+                case: "a name outside the list",
+                allowed: Some(&["x-ledger-key"]),
+                asked: Some("x-audit-trace"),
+                admitted: false,
+            },
+            AskedHeaders {
+                case: "a name outside the list beside a listed one",
+                allowed: Some(&["x-ledger-key"]),
+                asked: Some("x-ledger-key,x-audit-trace"),
+                admitted: false,
+            },
+            AskedHeaders {
+                case: "both names once the list covers them",
+                allowed: Some(&["x-ledger-key", "x-audit-trace"]),
+                asked: Some("x-ledger-key,x-audit-trace"),
+                admitted: true,
+            },
+            AskedHeaders {
+                case: "a listed name asked about in another case",
+                allowed: Some(&["x-ledger-key"]),
+                asked: Some("X-Ledger-Key"),
+                admitted: true,
+            },
+            AskedHeaders {
+                case: "a name listed in another case",
+                allowed: Some(&["Content-Type"]),
+                asked: Some("content-type"),
+                admitted: true,
+            },
+            AskedHeaders {
+                case: "the wildcard entry",
+                allowed: Some(&["*"]),
+                asked: Some("x-audit-trace"),
+                admitted: true,
+            },
+            AskedHeaders {
+                case: "a list written with spaces around its names",
+                allowed: Some(&["x-ledger-key", "x-audit-trace"]),
+                asked: Some(" x-ledger-key , x-audit-trace "),
+                admitted: true,
+            },
+            AskedHeaders {
+                case: "a list whose separators name nothing between them",
+                allowed: Some(&["x-ledger-key"]),
+                asked: Some("x-ledger-key,,"),
+                admitted: true,
+            },
+            AskedHeaders {
+                case: "a preflight asking about no header",
+                allowed: Some(&["x-ledger-key"]),
+                asked: None,
+                admitted: true,
+            },
+            AskedHeaders {
+                case: "a collection holding nothing, which states no allow-list",
+                allowed: Some(&[]),
+                asked: Some("x-audit-trace"),
+                admitted: true,
+            },
+            AskedHeaders {
+                case: "no AllowHeaders member at all",
+                allowed: None,
+                asked: Some("x-audit-trace"),
+                admitted: true,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let allowed = row.allowed.map(collection);
+            let admitted = admits_every_asked_header(allowed.as_deref(), row.asked);
+            assert_eq!(
+                admitted, row.admitted,
+                "case {case:?}: expected admitted={} for {:?} under {:?}, got {admitted}",
+                row.admitted, row.asked, row.allowed
+            );
+        }
+    }
+
+    /// RULE: `access-control-allow-methods` carries the configured collection SORTED and
+    /// comma-joined, whatever order it was configured in.
+    ///
+    /// The rows span what the rule generalises over: the order the collection is given in, how
+    /// many entries it holds, the wildcard entry, and a collection with nothing in it.
+    #[test]
+    fn the_allowed_methods_header_is_the_configured_collection_sorted() {
+        let rows: &[(&str, &[&str], Option<&str>)] = &[
+            (
+                "a collection given out of order",
+                &["PUT", "POST", "GET", "DELETE"],
+                Some("DELETE,GET,POST,PUT"),
+            ),
+            (
+                "the same methods given in order",
+                &["DELETE", "GET", "POST", "PUT"],
+                Some("DELETE,GET,POST,PUT"),
+            ),
+            ("one method", &["PUT"], Some("PUT")),
+            ("two methods", &["POST", "GET"], Some("GET,POST")),
+            ("the wildcard entry", &["*"], Some("*")),
+            ("the wildcard beside a method", &["GET", "*"], Some("*,GET")),
+            ("a collection holding nothing", &[], None),
+        ];
+        for (case, entries, expected) in rows {
+            let values = collection(entries);
+            let header = sorted_methods(Some(&values));
+            assert_eq!(
+                header.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?} for {entries:?}, got {header:?}"
+            );
+        }
+        assert_eq!(
+            sorted_methods(None),
+            None,
+            "case \"no AllowMethods member at all\": there is no collection to state"
+        );
     }
 }

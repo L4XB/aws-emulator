@@ -149,6 +149,27 @@ async fn create_api(
     (as_str(&created, "apiId"), created)
 }
 
+/// Create one HTTP api carrying NO CORS configuration, asserted to have been created, and
+/// return `(ApiId, the created record)` — the api a patch states the whole document on.
+async fn create_api_without_cors(
+    emulator: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+) -> (String, Value) {
+    let (status, created) = call(
+        emulator,
+        "POST",
+        "/v2/apis",
+        Some(json!({ "name": name, "protocolType": "HTTP" })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected 201 from CreateApi, got {status} {created}"
+    );
+    (as_str(&created, "apiId"), created)
+}
+
 #[tokio::test]
 async fn a_created_api_carries_exactly_the_members_its_configuration_was_written_with() {
     let emulator = emulator();
@@ -213,14 +234,15 @@ async fn a_patched_configuration_carries_exactly_the_members_the_patch_named() {
     let emulator = emulator();
 
     for (index, row) in rows().into_iter().enumerate() {
-        // The api starts out allowing credentials for one named origin, so a patch that
-        // leaves the flag unsaid is a patch that DROPS it: the configuration a patch
-        // names replaces the one the api carried, member set and all.
-        let (api_id, _) = create_api(
+        // The api starts out carrying NO configuration at all, so the patch is the whole
+        // document it ends up with: there is no stored member for the patch to keep, which
+        // is what makes the key set asserted below the patch's own. (A patch of an api that
+        // already carries one keeps the members it does not name — that is
+        // `api_update`'s CORS table and `crate::state::patched_cors_configuration`.)
+        let (api_id, _) = create_api_without_cors(
             &emulator,
             row.case,
             &format!("cors-flag-patch-{index}"),
-            &json!({ "allowOrigins": ["https://ok.example.com"], "allowCredentials": true }),
         )
         .await;
 

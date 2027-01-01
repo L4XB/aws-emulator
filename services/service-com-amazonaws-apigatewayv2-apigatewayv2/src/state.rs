@@ -2227,8 +2227,8 @@ pub use route_response_parameters::{
 /// grammar of an allowed origin and of an allowed method — lives in [`cors`], re-exported
 /// in full so a handler reaches each name as `crate::state::…`.
 pub use cors::{
-    canonical_cors_configuration, validate_cors_configuration, validate_cors_protocol,
-    CORS_WILDCARD,
+    canonical_cors_configuration, patched_cors_configuration, validate_cors_configuration,
+    validate_cors_protocol, CORS_WILDCARD,
 };
 
 /// Which `EndpointType` a custom domain name of this api type is served through, and the

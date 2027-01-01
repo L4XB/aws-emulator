@@ -352,7 +352,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated.api_key_selection_expression = expression;
         }
         if let Some(cors) = input.cors_configuration {
-            updated.cors_configuration = Some(cors);
+            // The patch rule reaches INTO the document: a `Cors` member the request names
+            // replaces the stored one and a member it omits keeps the stored value
+            // (`crate::state::patched_cors_configuration`), so widening the allowed origins
+            // alone leaves the methods, headers and max age the api was serving in place.
+            updated.cors_configuration = Some(crate::state::patched_cors_configuration(
+                updated.cors_configuration.take(),
+                cors,
+            ));
         }
         if let Some(disabled) = input.disable_execute_api_endpoint {
             updated.disable_execute_api_endpoint = disabled;

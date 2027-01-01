@@ -191,6 +191,36 @@ pub fn unsupported_method_message(method: &str) -> String {
     format!("Method {method} is not supported")
 }
 
+/// The configuration an api CARRIES once a patch reaches the one it already holds: `patch`
+/// member for member, with every member the patch left unsaid taken from `stored`.
+///
+/// `UpdateApi` is a PATCH (`PATCH /v2/apis/{ApiId}`), and what the patch rule says of an api's
+/// members holds of the members of the document it patches: a member the request carries
+/// replaces the stored one, and a member it omits leaves the stored value exactly as it was.
+/// So widening `AllowOrigins` alone keeps the methods, the headers and the `MaxAge` the api
+/// was serving, instead of dropping a policy the caller never asked to change — a client that
+/// sends one member is narrowing its request, not clearing the rest of the document.
+///
+/// Not one member of `Cors` carries a `@default` or is `@required` (`crate::ops::types::Cors`),
+/// so "unsaid" is exactly an absent member here, and a patch naming a member with an EMPTY
+/// collection states that collection: an empty list is a value, not the absence of one.
+/// An api carrying no configuration at all has nothing to keep, so such a patch is the whole
+/// document.
+#[must_use]
+pub fn patched_cors_configuration(stored: Option<wire::Cors>, patch: wire::Cors) -> wire::Cors {
+    let Some(stored) = stored else {
+        return patch;
+    };
+    wire::Cors {
+        allow_credentials: patch.allow_credentials.or(stored.allow_credentials),
+        allow_headers: patch.allow_headers.or(stored.allow_headers),
+        allow_methods: patch.allow_methods.or(stored.allow_methods),
+        allow_origins: patch.allow_origins.or(stored.allow_origins),
+        expose_headers: patch.expose_headers.or(stored.expose_headers),
+        max_age: patch.max_age.or(stored.max_age),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,6 +317,116 @@ mod tests {
             without.allow_methods.is_none(),
             "case \"no AllowMethods member\": expected the member to stay absent, got {:?}",
             without.allow_methods
+        );
+    }
+
+    /// RULE: a patch of a stored configuration replaces the members it names and keeps the
+    /// members it does not, so a caller that widens one collection keeps the rest of the
+    /// policy.
+    ///
+    /// The rows span what the rule generalises over: which member the patch names, how many it
+    /// names, a member it names with a value that is the other's opposite (the credentials
+    /// flag), a collection it names as empty (which is a value, not an absence), a patch that
+    /// names nothing, and an api that stored no configuration for the patch to keep anything
+    /// of.
+    #[test]
+    fn a_patched_configuration_keeps_every_member_the_patch_does_not_name() {
+        let stored = || wire::Cors {
+            allow_origins: Some(vec!["https://ok.example.com".to_string()]),
+            allow_methods: Some(vec!["PUT".to_string()]),
+            allow_headers: Some(vec!["content-type".to_string()]),
+            expose_headers: Some(vec!["x-trace".to_string()]),
+            allow_credentials: Some(true),
+            max_age: Some(-1),
+        };
+
+        let widened = patched_cors_configuration(
+            Some(stored()),
+            wire::Cors {
+                allow_origins: Some(vec!["https://ok.example.com".to_string(), "*".to_string()]),
+                ..wire::Cors::default()
+            },
+        );
+        assert_eq!(
+            (
+                widened.allow_origins.as_deref(),
+                widened.allow_methods.as_deref(),
+                widened.max_age,
+                widened.allow_credentials,
+            ),
+            (
+                Some(["https://ok.example.com".to_string(), "*".to_string()].as_slice()),
+                Some(["PUT".to_string()].as_slice()),
+                Some(-1),
+                Some(true),
+            ),
+            "case \"a patch naming only the origins\": expected the other members kept, got \
+             {widened:?}"
+        );
+
+        let flagged = patched_cors_configuration(
+            Some(stored()),
+            wire::Cors {
+                allow_credentials: Some(false),
+                ..wire::Cors::default()
+            },
+        );
+        assert_eq!(
+            (flagged.allow_credentials, flagged.allow_origins.as_deref()),
+            (
+                Some(false),
+                Some(["https://ok.example.com".to_string()].as_slice())
+            ),
+            "case \"a patch naming only the credentials flag\": expected it replaced and the \
+             origins kept, got {flagged:?}"
+        );
+
+        let emptied = patched_cors_configuration(
+            Some(stored()),
+            wire::Cors {
+                allow_methods: Some(Vec::new()),
+                ..wire::Cors::default()
+            },
+        );
+        assert_eq!(
+            (emptied.allow_methods.as_deref(), emptied.max_age),
+            (Some([].as_slice()), Some(-1)),
+            "case \"a patch naming a collection as empty\": an empty collection is a value, got \
+             {emptied:?}"
+        );
+
+        let unchanged = patched_cors_configuration(Some(stored()), wire::Cors::default());
+        assert_eq!(
+            (
+                unchanged.allow_origins.as_deref(),
+                unchanged.allow_methods.as_deref(),
+                unchanged.allow_headers.as_deref(),
+                unchanged.expose_headers.as_deref(),
+                unchanged.allow_credentials,
+                unchanged.max_age,
+            ),
+            (
+                Some(["https://ok.example.com".to_string()].as_slice()),
+                Some(["PUT".to_string()].as_slice()),
+                Some(["content-type".to_string()].as_slice()),
+                Some(["x-trace".to_string()].as_slice()),
+                Some(true),
+                Some(-1),
+            ),
+            "case \"a patch naming nothing\": expected the stored document, got {unchanged:?}"
+        );
+
+        let first = patched_cors_configuration(
+            None,
+            wire::Cors {
+                allow_origins: Some(vec!["*".to_string()]),
+                ..wire::Cors::default()
+            },
+        );
+        assert_eq!(
+            (first.allow_origins.as_deref(), first.allow_methods.as_deref()),
+            (Some(["*".to_string()].as_slice()), None),
+            "case \"an api carrying no configuration\": expected the patch itself, got {first:?}"
         );
     }
 

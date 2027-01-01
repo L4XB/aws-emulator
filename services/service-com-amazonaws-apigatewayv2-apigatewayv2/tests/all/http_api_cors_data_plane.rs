@@ -93,7 +93,7 @@ const MODELLED_MAX_MAX_AGE: i64 = 86_400;
 /// The backend the matched route fronts. The decoration is the api's, so it must not depend
 /// on which of these answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Backend {
+pub(crate) enum Backend {
     /// "HTTP_PROXY: for integrating the route or method request with an HTTP endpoint"
     /// (`IntegrationType`) — the caller is redirected to the stored `IntegrationUri`.
     HttpProxy,
@@ -130,22 +130,26 @@ impl Backend {
 
 /// The answer to one unsigned data-plane request: its status and every `Access-Control-*`
 /// header it carries.
-struct Answer {
-    status: u16,
-    cors: BTreeMap<String, String>,
+///
+/// `pub(crate)` with [`invoke`], [`deploy_with_route_key`] and [`Backend`] beside it, so
+/// `http_api_cors_preflight_grant` drives the same data plane through the same reader rather
+/// than a second copy of it.
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) cors: BTreeMap<String, String>,
     /// Where an `HTTP_PROXY` redirect sends the caller, so the row can assert the decoration
     /// did not displace the answer itself.
     location: Option<String>,
 }
 
 impl Answer {
-    fn summary(&self) -> String {
+    pub(crate) fn summary(&self) -> String {
         format!("{} with CORS headers {:?}", self.status, self.cors)
     }
 }
 
 /// Send one unsigned request to an api's invoke URL — what a browser does.
-async fn invoke(
+pub(crate) async fn invoke(
     emulator: &MultiServiceRouter,
     host: &str,
     method: &str,
@@ -197,7 +201,7 @@ async fn deploy(
 
 /// [`deploy`], with the ROUTE KEY the api's one route carries — the axis that decides
 /// whether a preflight is matched by a route at all.
-async fn deploy_with_route_key(
+pub(crate) async fn deploy_with_route_key(
     emulator: &MultiServiceRouter,
     case: &str,
     cors: Option<Value>,
@@ -409,7 +413,10 @@ fn rows() -> &'static [Row] {
             ],
             expected: &[
                 ("access-control-allow-origin", "https://first.example.test"),
-                ("access-control-allow-methods", "GET,POST,DELETE"),
+                // The header states the collection SORTED, whatever order it was configured
+                // in; `the_granted_methods_are_sorted_while_get_api_reports_the_configured_order`
+                // in `http_api_cors_preflight_grant` is that rule's own table.
+                ("access-control-allow-methods", "DELETE,GET,POST"),
             ],
         },
         Row {

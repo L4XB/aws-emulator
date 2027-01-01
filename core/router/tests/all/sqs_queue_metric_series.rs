@@ -292,6 +292,24 @@ async fn peak(router: &MultiServiceRouter, metric: &str, queue: &str) -> Option<
     fold(router, metric, queue, "Maximum", f64::max).await
 }
 
+/// What `metric` reported for `queue` in its LAST reading: the datapoint carrying the greatest
+/// `Timestamp`, or `None` for a series holding no datapoint at all.
+///
+/// One reading is taken per queue per publishing slot and a period is exactly that slot, so the
+/// last datapoint holds exactly the reading taken after the calls a case made — the state that
+/// case is about. It is read instead of the peak wherever a case's calls may STRADDLE a slot
+/// boundary: the reading owed at such a boundary reports a true intermediate state (three
+/// messages visible, before one of them is delivered), so it would raise the peak above the
+/// state under test on a host slow enough for the boundary to fall between two of those calls.
+async fn latest(router: &MultiServiceRouter, metric: &str, queue: &str) -> Option<f64> {
+    let points = datapoints(router, metric, queue).await;
+    let at = |point: &Value| point.get("Timestamp").and_then(Value::as_f64).unwrap_or(0.0);
+    points
+        .iter()
+        .max_by(|left, right| at(left).total_cmp(&at(right)))
+        .and_then(|point| point.get("Maximum").and_then(Value::as_f64))
+}
+
 /// The smallest value it ever reported: what tells a count that FELL back from one that never
 /// moved.
 async fn trough(router: &MultiServiceRouter, metric: &str, queue: &str) -> Option<f64> {
@@ -336,6 +354,15 @@ async fn depth_peaks(router: &MultiServiceRouter, queue: &str) -> [Option<f64>; 
     let mut reported = [None; 3];
     for (index, metric) in SERIES.iter().enumerate() {
         reported[index] = peak(router, metric, queue).await;
+    }
+    reported
+}
+
+/// The LAST reading of each depth gauge for `queue`, in [`SERIES`] order: see [`latest`].
+async fn depth_readings(router: &MultiServiceRouter, queue: &str) -> [Option<f64>; 3] {
+    let mut reported = [None; 3];
+    for (index, metric) in SERIES.iter().enumerate() {
+        reported[index] = latest(router, metric, queue).await;
     }
     reported
 }
@@ -415,7 +442,8 @@ pub(crate) async fn receive(
 }
 
 /// One row of the depth table: the queue it drives, what it drives on it, and the
-/// `(visible, not visible, delayed)` PEAK every gauge must then report.
+/// `(visible, not visible, delayed)` every gauge must then READ — the reading taken after the
+/// row's own calls ([`latest`]).
 struct DepthRow {
     case: &'static str,
     queue: &'static str,
@@ -439,8 +467,8 @@ enum Then {
     Delete,
 }
 
-/// The depth table. Every row drives its queue to ONE end state and is read once, so the peak
-/// each gauge reports is the depth that state stands at.
+/// The depth table. Every row drives its queue to ONE end state and is read once, so the
+/// reading taken after its calls reports the depth that state stands at.
 fn depth_rows() -> Vec<DepthRow> {
     vec![
         DepthRow {
@@ -522,6 +550,12 @@ fn depth_rows() -> Vec<DepthRow> {
 /// gauges dimensioned on its `QueueName`, by where that message stands when the queue is read —
 /// so a delivery, a return, a delete and a delay each move the count into the one gauge that
 /// state belongs to, and a queue holding nothing reports zero in all three.
+///
+/// The gauges are read at the reading taken AFTER a row's calls ([`latest`]) rather than at
+/// their peak over the window: a row's calls may straddle a publishing slot, and the reading
+/// owed at that boundary reports a true intermediate state of the row's own making (its three
+/// sends before its delivery), which belongs to no rule this case states. Where a count that
+/// ROSE is the point, [`peak`] is what the case beside this one reads.
 #[tokio::test]
 async fn every_message_a_queue_holds_is_counted_in_exactly_one_depth_gauge() {
     let (router, engine) = emulator();
@@ -574,10 +608,11 @@ async fn every_message_a_queue_holds_is_counted_in_exactly_one_depth_gauge() {
         take_reading(&router, &engine, case).await;
         let (visible, not_visible, delayed) = row.expected;
         let expected = [Some(visible), Some(not_visible), Some(delayed)];
-        let reported = depth_peaks(&router, row.queue).await;
+        let reported = depth_readings(&router, row.queue).await;
         assert_eq!(
             reported, expected,
-            "case {case:?}: expected {SERIES:?} to peak at {expected:?}, got {reported:?}"
+            "case {case:?}: expected {SERIES:?} to read {expected:?} at the reading taken after \
+             this case's calls, got {reported:?}"
         );
         for metric in SERIES {
             let points = datapoints(&router, metric, row.queue).await;

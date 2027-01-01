@@ -60,7 +60,7 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 pub(crate) const REGION: &str = "us-west-2";
 
 /// The stage the api is deployed to.
-const STAGE: &str = "prod";
+pub(crate) const STAGE: &str = "prod";
 
 /// The permanent password this suite's fixture user signs in with — a value written for this
 /// test and used nowhere else. It satisfies a pool's default password policy.
@@ -70,8 +70,8 @@ const GOOD_PASSWORD: &str = "Str0ng-Passw0rd!";
 pub(crate) const TOKEN_HEADER: &str = "Authorization";
 
 /// The `401` a request this authorizer does not admit earns, and the sentence it carries.
-const UNAUTHORIZED: u16 = 401;
-const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
+pub(crate) const UNAUTHORIZED: u16 = 401;
+pub(crate) const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
 
 /// The sentence a request whose token has expired earns, at that same `401`.
 const EXPIRED_MESSAGE: &str = "The incoming token has expired";
@@ -96,7 +96,7 @@ const UNCLAIMED_SCOPE: &str = "things/read";
 
 /// The body the `MOCK` integration behind each gated resource answers: the claims of the token
 /// the authorizer accepted, which is how a row observes that the gate let the request THROUGH.
-const CLAIMS_TEMPLATE: &str =
+pub(crate) const CLAIMS_TEMPLATE: &str =
     "{\"sub\":\"$context.authorizer.claims.sub\",\"use\":\"$context.authorizer.claims.token_use\"}";
 
 /// One dispatched request, and what came back.

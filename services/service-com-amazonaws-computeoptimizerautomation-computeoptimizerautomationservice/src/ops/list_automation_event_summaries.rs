@@ -280,11 +280,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Organizations store — which owns the root, the OUs and the node each
         // member account sits under — before this service's store is locked, so
         // no call holds two stores at once.
-        // Observing the organization also applies the enabling half of the
-        // stored organization enrollment configurations to it as it stands now,
-        // which is how such a configuration reaches a member account the
-        // organization placed under its target, or that opted in to Compute
-        // Optimizer, after the put (`crate::state::ObservedOrganization`).
+        // Observing the organization also applies both halves of the stored
+        // organization enrollment configurations to it as it stands now, which
+        // is how such a configuration reaches a member account the organization
+        // placed under its target, or that opted in to Compute Optimizer, after
+        // the put (`crate::state::ObservedOrganization`) — so this call can be
+        // the one at which an affected account's enrollment status first reaches
+        // enabled and the mode an earlier association set on a covered account
+        // is dropped.
         let hierarchy = crate::state::ObservedOrganization::observe(&*self.engine).hierarchy;
 
         let mut guard = state.lock();

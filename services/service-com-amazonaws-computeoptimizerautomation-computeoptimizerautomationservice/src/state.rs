@@ -92,10 +92,11 @@ pub use preview_fingerprint::*;
 // nothing to re-export.
 mod replayed_event;
 
-// The organization an operation observes, and the enabling half of the stored
+// The organization an operation observes, and both halves of the stored
 // organization enrollment configurations that observation applies to it: one
 // concern, so one file — and one home, so no two operations disagree about what
-// a stored configuration has enabled. Re-exported, so a handler reaches it under
+// a stored configuration has enabled, or about the per-account rule modes it has
+// taken precedence over. Re-exported, so a handler reaches it under
 // `crate::state::…` exactly like everything else here.
 mod observed_organization;
 pub use observed_organization::*;

@@ -214,12 +214,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // accounts in your organization that are enrolled in Compute Optimizer",
         // a fact the service that owns it records rather than this one. Both are
         // read BEFORE this service's store is locked, so no call holds two
-        // stores at once, and observing them also applies the enabling half of
-        // the stored organization enrollment configurations to the organization
+        // stores at once, and observing them also applies both halves of the
+        // stored organization enrollment configurations to the organization
         // as it stands now — which is how such a configuration reaches a member
         // account the organization placed under its target, or that opted in to
         // Compute Optimizer, after the put, and so why this listing reports that
-        // account with the enabled status
+        // account with the enabled status and, for an account a configuration
+        // covers, no organization rule mode of its own
         // (`crate::state::ObservedOrganization`).
         let crate::state::ObservedOrganization { hierarchy, opt_ins } =
             crate::state::ObservedOrganization::observe(&*self.engine);

@@ -10,12 +10,13 @@
 //! reader of an organization rule mode resolves it through those stored
 //! configurations ([`crate::state::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::effective_rule_mode_for_account`]),
 //! so a configuration takes effect for every account its target covers,
-//! including accounts the organization places under it later — and so does its
-//! enabling half, which every operation that observes the organization applies
+//! including accounts the organization places under it later — and so do both
+//! halves of it, which every operation that observes the organization applies
 //! to the organization as it then stands
 //! ([`crate::state::ObservedOrganization`]), so an account that joins the target
 //! or opts in to Compute Optimizer after this call is enabled by the stored
-//! configuration too.
+//! configuration too, and the mode an earlier association set on an account it
+//! covers is dropped there just as it is here.
 //!
 //! Two requests the model's constraints cannot refuse are refused here: one that
 //! names no configuration at all ("You must specify at least one configuration
@@ -222,8 +223,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // enable are those. Both are read before this service's store is locked,
         // so no call holds two stores at once. Nothing is DECIDED from them until
         // the enrollment gate below has answered: observing them only takes the
-        // snapshots and applies the enabling half of the configurations already
-        // stored (`crate::state::ObservedOrganization`).
+        // snapshots and applies both halves of the configurations already stored
+        // (`crate::state::ObservedOrganization`).
         let crate::state::ObservedOrganization { hierarchy, opt_ins } =
             crate::state::ObservedOrganization::observe(&*self.engine);
 

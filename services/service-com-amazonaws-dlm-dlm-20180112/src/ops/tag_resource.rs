@@ -143,28 +143,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A caller may not set a tag key under the reserved `aws:` prefix. The
-        // refusal precedes the lookup and the write, so nothing is tagged, and it
-        // is stated in the class AWS answers for input it cannot accept at all
-        // rather than in a modeled error about the policy addressed.
-        if crate::state::reserved_tag_key(input.tags.keys().map(String::as_str)).is_some() {
-            return Err(crate::state::reserved_tag_key_refused());
-        }
-
-        // The rest of what that key shape admits — `TagKey` is `@length(min: 1,
-        // max: 128)` and its `@pattern`'s character class admits the ASCII
-        // letters, the digits and `+ , - . / : ; < = _` and nothing else — is a
-        // modelled member constraint, so a key outside it is refused as every
-        // other refused parameter of this service is, in the operation's own
+        // Which tag keys a request may SET is one composition, stated once in
+        // `crate::state`: the reserved `aws:` prefix clause first, answered in
+        // the class this service states malformed input in, then the rest of what
+        // the `TagKey` shape admits — its `@length` and the character class of
+        // its `@pattern` — answered in this operation's own
         // `InvalidRequestException`. Judged here because the constraint walk
-        // ahead of the handler walks no map KEY and cannot compile that
-        // pattern's negative lookahead; refused before the lookup and the write,
-        // so nothing is tagged.
-        if let Some(refusal) =
-            crate::state::tag_keys_set_violation(input.tags.keys().map(String::as_str))
-        {
-            return Err(TagResourceErrorModeled::InvalidRequestException(refusal).into());
-        }
+        // ahead of the handler walks no map KEY and cannot compile that pattern's
+        // negative lookahead; asked before the lookup and the write, so nothing
+        // is tagged.
+        crate::state::tag_keys_set_admitted(
+            input.tags.keys().map(String::as_str),
+            TagResourceErrorModeled::InvalidRequestException,
+        )?;
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();

@@ -614,36 +614,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A caller may not SET a tag key under the reserved `aws:` prefix, here
-        // or through `TagResource`, and the refusal is the same class, status and
-        // prose on both paths (`crate::state::reserved_tag_key_refused`).
-        if crate::state::reserved_tag_key(
+        // The tags this policy would be minted holding are judged by the one
+        // composition every operation whose input carries `TagKey`-constrained
+        // keys is judged by, stated once in `crate::state`: the reserved `aws:`
+        // prefix clause first, in the class this service states malformed input
+        // in, then the rest of what that shape admits — its `@length` and the
+        // character class of its `@pattern` — in this operation's own
+        // `InvalidRequestException`. Asked before the first write, so no policy
+        // is minted holding a key no request may carry.
+        crate::state::tag_keys_set_admitted(
             input
                 .tags
                 .iter()
                 .flat_map(|tags| tags.keys().map(String::as_str)),
-        )
-        .is_some()
-        {
-            return Err(crate::state::reserved_tag_key_refused());
-        }
-
-        // And a key outside the rest of what that shape admits — its `@length`
-        // and the character class of its `@pattern` — is refused here exactly as
-        // `TagResource` refuses one, in this operation's own
-        // `InvalidRequestException`: the same shape carries the keys, so the same
-        // rule decides them, and the refusal precedes the first write, so no
-        // policy is minted holding a key no request may carry.
-        if let Some(refusal) = crate::state::tag_keys_set_violation(
-            input
-                .tags
-                .iter()
-                .flat_map(|tags| tags.keys().map(String::as_str)),
-        ) {
-            return Err(
-                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
-            );
-        }
+            CreateLifecyclePolicyErrorModeled::InvalidRequestException,
+        )?;
 
         // And the LAST thing asked before the first write, because it is the one
         // question about this request another service owns the answer to: the SSM

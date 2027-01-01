@@ -139,29 +139,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Every entry of `TagKeys` is a `TagKey`, the same shape `TagMap`'s key
-        // targets, so a key under the reserved `aws:` prefix is input this
-        // request may not carry either — whatever the policy holds. The refusal
-        // precedes the lookup and the removal, so nothing is untagged and the
-        // policy's last-modified instant does not advance, and it is the class,
-        // status and prose both tag-setting paths answer
-        // (`crate::state::reserved_tag_key_refused`).
-        if crate::state::reserved_tag_key(input.tag_keys.iter().map(String::as_str)).is_some() {
-            return Err(crate::state::reserved_tag_key_refused());
-        }
-
-        // And a key outside the rest of that shape — its `@length` and the
-        // character class of its `@pattern` — is the same refusal here as on the
-        // paths that SET a tag, because it is the same shape: the operation's own
-        // `InvalidRequestException`, naming the element of `TagKeys` that carried
-        // it. The constraint walk ahead of the handler judges the length of a
-        // list member, but not a pattern it cannot compile, which is why this
-        // clause is judged here; it precedes the lookup and the removal, so
-        // nothing is untagged.
-        if let Some(refusal) =
-            crate::state::tag_keys_removed_violation(input.tag_keys.iter().map(String::as_str))
-        {
-            return Err(UntagResourceErrorModeled::InvalidRequestException(refusal).into());
-        }
+        // targets, so the keys a request names to REMOVE are judged by the same
+        // composition the tag-setting paths are judged by, stated once in
+        // `crate::state`: the reserved `aws:` prefix clause first, in the class
+        // this service states malformed input in, then the rest of that shape in
+        // this operation's own `InvalidRequestException`, naming the element of
+        // `TagKeys` that carried the key. The constraint walk ahead of the
+        // handler judges the length of a list member, but not a pattern it cannot
+        // compile, which is why the composition is asked here; it precedes the
+        // lookup and the removal, so nothing is untagged and the policy's
+        // last-modified instant does not advance.
+        crate::state::tag_keys_removed_admitted(
+            input.tag_keys.iter().map(String::as_str),
+            UntagResourceErrorModeled::InvalidRequestException,
+        )?;
 
         // The ARN resolves among the policies of the region this request was
         // signed for, so an ARN naming another region names no policy here.

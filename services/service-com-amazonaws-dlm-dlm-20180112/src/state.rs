@@ -3057,6 +3057,88 @@ where
     )
 }
 
+/// Whether the `TagKey` shape admits every key a request SETS — the keys of a
+/// `TagMap` — answered as the operation that carries them answers it.
+///
+/// The entry point for every operation whose input SETS tags: the two that do
+/// ask the same clauses in the same order and answer each in the same channel,
+/// so the composition lives here once ([`tag_keys_admission`]) instead of in each
+/// handler.
+pub fn tag_keys_set_admitted<'keys, Modeled, I>(
+    keys: I,
+    invalid_request: impl FnOnce(InvalidRequestException) -> Modeled,
+) -> Result<(), crate::scaffolded::Scaffolded<Modeled>>
+where
+    I: IntoIterator<Item = &'keys str>,
+{
+    tag_keys_admission(
+        keys.into_iter().collect(),
+        tag_keys_set_violation,
+        invalid_request,
+    )
+}
+
+/// The same composition for the keys a request REMOVES — the members of a
+/// `TagKeyList` — differing only in how a refused key is NAMED
+/// ([`tag_keys_removed_violation`]), because a list element is picked out by its
+/// position and a map entry by its key.
+pub fn tag_keys_removed_admitted<'keys, Modeled, I>(
+    keys: I,
+    invalid_request: impl FnOnce(InvalidRequestException) -> Modeled,
+) -> Result<(), crate::scaffolded::Scaffolded<Modeled>>
+where
+    I: IntoIterator<Item = &'keys str>,
+{
+    tag_keys_admission(
+        keys.into_iter().collect(),
+        tag_keys_removed_violation,
+        invalid_request,
+    )
+}
+
+/// How this service judges the tag keys ONE request carries: the reserved-prefix
+/// clause first, then the rest of what the `TagKey` shape admits.
+///
+/// Both clauses belong to one shape, but the service answers them in different
+/// classes, and WHICH class answers WHICH clause — and in what order they are
+/// asked — is what a caller observes. So the composition is stated here once for
+/// every operation whose input carries `TagKey`-constrained keys, the way
+/// resolving an ARN is stated once ([`ComAmazonawsDlmDlm20180112State::policy_by_arn`]):
+///
+/// 1. a key under the reserved `aws:` prefix ([`reserved_tag_key`]) is input no
+///    request may carry whatever the store holds, so it is refused in the class
+///    this service answers for that ([`reserved_tag_key_refused`]), which is not
+///    one of any operation's modeled errors and is therefore handed back as it
+///    stands; and
+/// 2. a key outside the rest of the shape — its `@length` and the character
+///    class of its `@pattern` — is a parameter outside a modelled constraint, so
+///    it is refused the way every other such parameter of this service is, in
+///    the calling operation's own `InvalidRequestException`, which only that
+///    operation's error enum can name: `invalid_request` lifts it.
+///
+/// `shape_violation` is the second clause for the collection the keys arrived in
+/// ([`tag_keys_set_violation`] for a map's keys, [`tag_keys_removed_violation`]
+/// for a list's members): the element-naming difference stays where it already
+/// is, and the order and the channels stay here.
+///
+/// The keys are collected once, so a caller states the key expression a single
+/// time and both clauses read the same keys.
+fn tag_keys_admission<'keys, Modeled>(
+    keys: Vec<&'keys str>,
+    shape_violation: fn(std::vec::IntoIter<&'keys str>) -> Option<InvalidRequestException>,
+    invalid_request: impl FnOnce(InvalidRequestException) -> Modeled,
+) -> Result<(), crate::scaffolded::Scaffolded<Modeled>> {
+    if reserved_tag_key(keys.iter().copied()).is_some() {
+        return Err(reserved_tag_key_refused());
+    }
+    match shape_violation(keys.into_iter()) {
+        Some(refusal) => Err(crate::scaffolded::Scaffolded::Modeled(invalid_request(
+            refusal,
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The `InvalidRequestException` for the refused tag keys `refused` names, each
 /// as the parameter that carries it and the key itself; `None` when it names
 /// none.

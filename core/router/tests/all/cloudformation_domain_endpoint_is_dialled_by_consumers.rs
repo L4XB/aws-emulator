@@ -41,14 +41,14 @@
 //! ([`crate::cloudformation_provisions_opensearch_domains`],
 //! [`crate::cloudformation_domain_access_policy_revision`]) rather than a second copy.
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cloudformation_domain_access_policy_revision::settled_change_set;
+use crate::cloudformation_domain_access_policy_revision::{
+    at_published_address, build_router, dialable_address, revise, Deploy, ACCOUNT_KEY,
+};
 use crate::cloudformation_provisions_opensearch_domains::{
-    authorization, build_router, cloudformation, describe_domain, resource_reasons, settle_stack,
-    xml_text,
+    cloudformation, describe_domain, resource_reasons, settle_stack, xml_text,
 };
 use crate::query_wire::outputs_of;
 
@@ -76,13 +76,10 @@ const DUALSTACK: &str = "dualstack";
 const DEPLOYED_SNAPSHOT_HOUR: u64 = 3;
 const REVISED_SNAPSHOT_HOUR: u64 = 17;
 
-/// How a row's revision is deployed: the two ways a client applies a changed template.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Deploy {
-    UpdateStack,
-    ExecuteChangeSet,
-}
-
+/// How a row's revision is deployed is the shared [`Deploy`], and the revision is applied
+/// through the shared [`revise`]: the rule about an in-place revision is one every suite of
+/// this estate asserts, so neither is written again here.
+///
 /// One row: the domain it deploys, the cluster behind its endpoint, which address families it
 /// is provisioned on, and how its revision reaches it.
 struct Row {
@@ -181,26 +178,14 @@ fn template(row: &Row, snapshot_hour: u64) -> String {
 
 /// One request to the address the stack handed out, dialled exactly as a consumer dials it:
 /// the consumer has a URL, so the authority of that URL is the host the request carries and
-/// whatever follows it is the request path.
+/// whatever follows it is the request path ([`at_published_address`], this estate's one dial).
 async fn dialled(router: &MultiServiceRouter, url: &str) -> (u16, Value) {
-    let authority = url
-        .split_once("://")
-        .map_or(url, |(_scheme, rest)| rest)
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    let request = http::Request::builder()
-        .method("GET")
-        .uri(url)
-        .header("host", authority)
-        .header("authorization", authorization("es"))
-        .body(Bytes::new())
-        .expect("a well-formed request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let parsed: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
-    (status, parsed)
+    let address = url.split_once("://").map_or(url, |(_scheme, rest)| rest);
+    let (authority, path) = match address.find('/') {
+        Some(end) => (&address[..end], &address[end..]),
+        None => (address, ""),
+    };
+    at_published_address(router, authority, ACCOUNT_KEY, "GET", path, None).await
 }
 
 /// One member of a reported record as the text it reads as, or `None` where the record
@@ -267,6 +252,10 @@ async fn the_outputs_hand_out_the_published_address(
         "case {case:?}: expected {COMPOSED_URL_OUTPUT} to compose the published address, got \
          {outputs:?}"
     );
+    // And it is an address a client of this emulator OPENS A CONNECTION to, which is what a
+    // consumer handed the attribute does with it ([`dialable_address`], this estate's one
+    // reading of that rule).
+    dialable_address(&published, &case);
 
     // And because it is that address, a consumer that dials what the stack handed out reaches
     // the domain the stack created: the cluster banner a `GET /` answers names it.
@@ -295,70 +284,6 @@ async fn the_outputs_hand_out_the_published_address(
     }
 
     published
-}
-
-/// Apply `row`'s revision the way the row deploys it, and leave the stack settling.
-async fn revise(router: &MultiServiceRouter, row: &Row, revision: &str) {
-    let case = row.case;
-    match row.deploy {
-        Deploy::UpdateStack => {
-            let (status, body) = cloudformation(
-                router,
-                "UpdateStack",
-                &[("StackName", row.stack), ("TemplateBody", revision)],
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected 200 from UpdateStack, got {status} with {body}"
-            );
-        }
-        Deploy::ExecuteChangeSet => {
-            let change_set = format!("{}-revision", row.stack);
-            let (status, body) = cloudformation(
-                router,
-                "CreateChangeSet",
-                &[
-                    ("StackName", row.stack),
-                    ("ChangeSetName", &change_set),
-                    ("TemplateBody", revision),
-                    ("ChangeSetType", "UPDATE"),
-                ],
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected 200 from CreateChangeSet, got {status} with {body}"
-            );
-            // The preview is of a change the owning service makes ON the domain: a replaced
-            // domain would publish a new address legitimately, so the row's premise is that
-            // this revision is applied in place.
-            let planned = settled_change_set(router, case, row.stack, &change_set).await;
-            assert_eq!(
-                (
-                    xml_text(&planned, "LogicalResourceId"),
-                    xml_text(&planned, "Action"),
-                    xml_text(&planned, "Replacement"),
-                ),
-                (
-                    DOMAIN_LOGICAL_ID.to_string(),
-                    "Modify".to_string(),
-                    "False".to_string(),
-                ),
-                "case {case:?}: expected one in-place modification of the domain, got {planned}"
-            );
-            let (status, body) = cloudformation(
-                router,
-                "ExecuteChangeSet",
-                &[("StackName", row.stack), ("ChangeSetName", &change_set)],
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected 200 from ExecuteChangeSet, got {status} with {body}"
-            );
-        }
-    }
 }
 
 #[tokio::test]
@@ -397,7 +322,16 @@ async fn a_stacks_endpoint_output_hands_consumers_the_address_the_service_publis
         )
         .await;
 
-        revise(&router, row, &template(row, REVISED_SNAPSHOT_HOUR)).await;
+        revise(
+            &router,
+            case,
+            row.stack,
+            DOMAIN_LOGICAL_ID,
+            &template(row, REVISED_SNAPSHOT_HOUR),
+            row.deploy,
+            &[],
+        )
+        .await;
         let updated = settle_stack(&router, case, row.stack).await;
         assert_eq!(
             xml_text(&updated, "StackStatus"),

@@ -374,6 +374,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And the one thing a rule's BLOCKED-TYPE container has to carry: "a bucket-level
+        // setting … used to prevent the upload of new objects encrypted with the specified
+        // server-side encryption type" (`ServerSideEncryptionRule$BlockedEncryptionTypes`) — the
+        // container IS the set of types the bucket blocks, so one naming no type at all states
+        // no setting the bucket could be in. The caller states "nothing is blocked" by leaving
+        // the container out, or by the published value that blocks nothing
+        // ([`NO_BLOCKED_ENCRYPTION_TYPE`]); an EMPTY container is a value that is not valid for
+        // the parameter carrying it, which is `InvalidArgument` (HTTP 400) under the sentence S3
+        // states that constraint in, with the `<ArgumentName>` naming the container the caller
+        // has to fill or drop.
+        //
+        // Read off the request's OWN rules rather than off the mapped ones above: the mapping
+        // keeps the types a container holds, and a container holding none maps to the same
+        // absence as no container at all, so only the input still says the caller spelled it.
+        if input
+            .server_side_encryption_configuration
+            .rules
+            .iter()
+            .any(|rule| {
+                rule.blocked_encryption_types.as_ref().is_some_and(|blocked| {
+                    blocked
+                        .encryption_type
+                        .as_ref()
+                        .is_none_or(|types| types.is_empty())
+                })
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                BLOCKED_ENCRYPTION_TYPES_ARGUMENT,
+                None,
+                BLOCKED_ENCRYPTION_TYPES_EMPTY_MESSAGE,
+            ));
+        }
+
         for rule in &rules {
             // `SSEAlgorithm` is a `ServerSideEncryption` enum member, so the boundary
             // refuses a value outside the published set before this handler runs; this
@@ -423,9 +457,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .iter()
                         .any(|blocked_type| blocked_type == NO_BLOCKED_ENCRYPTION_TYPE)
                 {
-                    // The refusal names the CONTAINER the list arrived in and writes no value
-                    // for it: what is wrong is the SET the container holds rather than any one
-                    // entry of it, so there is no scalar to echo
+                    // The refusal names the CONTAINER the set arrived in and writes no value for
+                    // it: what is wrong is the SET the container holds rather than any one entry
+                    // of it, so there is no scalar to echo — the same member the refusal of an
+                    // EMPTY container names, both being about that one setting
                     // ([`crate::scaffolded::Scaffolded::invalid_argument`] on a container).
                     return Err(crate::scaffolded::Scaffolded::invalid_argument(
                         BLOCKED_ENCRYPTION_TYPES_ARGUMENT,
@@ -506,14 +541,22 @@ const NO_BLOCKED_ENCRYPTION_TYPE: &str = "NONE";
 const NONE_BESIDE_A_BLOCKED_TYPE_MESSAGE: &str =
     "if NONE is specified as a blocked encryption type, it must be the only entry in the list";
 
-/// The `<ArgumentName>` that refusal names the refused set by: the element each entry of the
-/// list arrived in, as the API publishes it (`BlockedEncryptionTypes$EncryptionType`, whose
-/// `xmlName` is the element restXml writes each entry under).
-/// The `<ArgumentName>` that refusal names the refused set by: the element the list arrived in,
-/// as the API publishes it (`ServerSideEncryptionRule$BlockedEncryptionTypes`) — the container
-/// the value was written in, which is how every other refusal of this service names a member of
-/// a request document (`crate::state::WebsiteConfigurationRejection::argument`).
+/// The `<ArgumentName>` the refusal of an EMPTY `BlockedEncryptionTypes` names: the CONTAINER
+/// the setting arrived in (`ServerSideEncryptionRule$BlockedEncryptionTypes`), which is the
+/// member the sentence below states the constraint of — the container the caller either fills
+/// or leaves out.
 const BLOCKED_ENCRYPTION_TYPES_ARGUMENT: &str = "BlockedEncryptionTypes";
+
+/// The `<Message>` S3 answers a `BlockedEncryptionTypes` container that holds no encryption
+/// type at all.
+///
+/// FIXED text — it names nothing of the request, the container it speaks of being the only one
+/// the member publishes. It states the rule the container carries: the setting names the types
+/// the bucket blocks, so a container holding none names no setting, and a bucket that blocks
+/// nothing is stated by leaving the container out (or by the value that blocks nothing,
+/// [`NO_BLOCKED_ENCRYPTION_TYPE`]) rather than by an empty one.
+const BLOCKED_ENCRYPTION_TYPES_EMPTY_MESSAGE: &str =
+    "if BlockedEncryptionTypes is specified, it must contain at least one encryption type";
 
 /// The status `ExpectedBucketOwner` names for a mismatch: "the request fails with the HTTP
 /// status code 403 Forbidden (access denied)".

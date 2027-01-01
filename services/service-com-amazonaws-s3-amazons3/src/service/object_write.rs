@@ -430,29 +430,32 @@ pub fn kms_only_member_refusal<E>(
     ))
 }
 
-/// The refusal a request asking to BYPASS governance-mode retention on a bucket that has no
-/// Object Lock earns, or `None` for a request that asks for no bypass or addresses a bucket
+/// The refusal a request that STATES `x-amz-bypass-governance-retention` on a bucket that has no
+/// Object Lock earns, or `None` for a request that states the field nowhere or addresses a bucket
 /// that does have Object Lock.
 ///
-/// A bypass asks the service to lift "governance-mode retention settings" (Amazon S3 User
-/// Guide, *S3 Object Lock*) — a retention only a bucket with Object Lock enabled can hold —
-/// so on a bucket without it the field names behaviour that bucket has none of. S3 refuses
-/// such a request rather than carrying it out with the field ignored: `InvalidArgument` (400)
-/// with that condition's own fixed sentence
+/// The field asks the service to lift "governance-mode retention settings" (Amazon S3 User
+/// Guide, *S3 Object Lock*) — a retention only a bucket with Object Lock enabled can hold — so on
+/// a bucket without it the field names behaviour that bucket has none of. S3 refuses such a
+/// request rather than carrying it out with the field ignored: `InvalidArgument` (400) with that
+/// condition's own fixed sentence
 /// ([`state::BYPASS_GOVERNANCE_RETENTION_WITHOUT_LOCK_MESSAGE`]) and the `<ArgumentName>`
 /// naming the field the caller has to drop (recorded response), taken before anything is
 /// removed so a refused call leaves every version it named exactly as it was.
 ///
-/// Only a request that ASKS for the bypass is refused: the field "indicates whether S3 Object
-/// Lock should bypass Governance-mode restrictions" (`DeleteObjectRequest$
-/// BypassGovernanceRetention`), so a `false` asks for no bypass at all.
+/// The refusal is about the field being STATED, not about the state it names: the sentence says
+/// the field "is only applicable to Object Lock enabled buckets", so what a bucket without Object
+/// Lock has no use for is the field itself — and a request stating `false` has the same answer as
+/// one stating `true`, while one that states it NOWHERE asks for nothing and is served. (A
+/// request whose field is present under a spelling S3 cannot read is refused for that value
+/// first, wherever the call binds its boolean headers.)
 ///
 /// ONE place, so every call that binds the field refuses it alike.
 pub fn governance_bypass_refusal<E>(
     bucket: &state::Bucket,
     requested: Option<bool>,
 ) -> Option<crate::scaffolded::Scaffolded<E>> {
-    (requested == Some(true) && !bucket.object_lock_enabled()).then(|| {
+    (requested.is_some() && !bucket.object_lock_enabled()).then(|| {
         crate::scaffolded::Scaffolded::invalid_argument(
             state::BYPASS_GOVERNANCE_RETENTION_HEADER,
             None,

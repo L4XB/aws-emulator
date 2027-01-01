@@ -11,10 +11,10 @@
 //!   NEITHER state states nothing the field can be read as — refused for the ARGUMENT, HTTP
 //!   400 `InvalidArgument` naming the header, the refusal every boolean header of this service
 //!   answers such a value with ([`super::request_header_value_readings`] pins the rule itself);
-//! * a bypass asks for governance-mode retention — which only a bucket with Object Lock
-//!   enabled can hold — to be lifted, so ASKING for one of a bucket without Object Lock is
-//!   refused with that condition's own sentence and the header named, while a value asking
-//!   for no bypass at all leaves the delete to be served.
+//! * the field asks about governance-mode retention — which only a bucket with Object Lock
+//!   enabled can hold — so STATING it at all of a bucket without Object Lock is refused with
+//!   that condition's own sentence and the header named, whichever state the value names; a
+//!   delete that states the field nowhere is served.
 //!
 //! The rows differ along the state the value names, the case it names it in, the values that
 //! name neither state — including the header sent with no value at all — and whether the
@@ -35,10 +35,9 @@ const PAYLOAD: &[u8] = b"a-version-a-delete-addresses";
 /// How the flag's value is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Read {
-    /// It asks for the bypass, which a bucket with no Object Lock has nothing to lift.
-    AsksForTheBypass,
-    /// It asks for none, so the delete is carried out.
-    AsksForNone,
+    /// It names one of the two states, so the request STATES the field — which a bucket with no
+    /// Object Lock has no governance retention for, whichever state it names.
+    StatesTheField,
     /// It states neither, so the header carries no value the field can be read as.
     StatesNeither,
 }
@@ -54,23 +53,23 @@ async fn the_governance_bypass_flag_of_a_delete_is_read_as_a_boolean_and_needs_o
         (
             "the model's own spelling of the asked-for state",
             "true",
-            Read::AsksForTheBypass,
+            Read::StatesTheField,
         ),
         (
             "that state in upper case",
             "TRUE",
-            Read::AsksForTheBypass,
+            Read::StatesTheField,
         ),
         (
             "that state in mixed case",
             "True",
-            Read::AsksForTheBypass,
+            Read::StatesTheField,
         ),
-        ("the state that asks for none", "false", Read::AsksForNone),
+        ("the state that asks for none", "false", Read::StatesTheField),
         (
             "that state in upper case",
             "FALSE",
-            Read::AsksForNone,
+            Read::StatesTheField,
         ),
         ("a value that states neither", "yes", Read::StatesNeither),
         (
@@ -98,19 +97,13 @@ async fn the_governance_bypass_flag_of_a_delete_is_read_as_a_boolean_and_needs_o
             "",
         )
         .await;
-        let expected = match read {
-            Read::AsksForNone => 204,
-            _ => 400,
-        };
+        // Either reading is refused, and only the SENTENCE tells them apart.
         assert_eq!(
-            answered.status, expected,
-            "case {case:?}: expected HTTP {expected}, got {} with body {:?}",
+            answered.status, 400,
+            "case {case:?}: expected HTTP 400, got {} with body {:?}",
             answered.status,
             text(&answered)
         );
-        if read == Read::AsksForNone {
-            continue;
-        }
         assert_eq!(
             answered.error_code(),
             INVALID_ARGUMENT_CODE,
@@ -130,9 +123,9 @@ async fn the_governance_bypass_flag_of_a_delete_is_read_as_a_boolean_and_needs_o
             == BYPASS_GOVERNANCE_RETENTION_WITHOUT_LOCK_MESSAGE;
         assert_eq!(
             about_the_bucket,
-            read == Read::AsksForTheBypass,
+            read == Read::StatesTheField,
             "case {case:?}: expected the refusal to be about {}, got the sentence {:?}",
-            if read == Read::AsksForTheBypass {
+            if read == Read::StatesTheField {
                 "the bucket having no Object Lock"
             } else {
                 "the value the header carries"
@@ -140,6 +133,24 @@ async fn the_governance_bypass_flag_of_a_delete_is_read_as_a_boolean_and_needs_o
             answered.error_message()
         );
     }
+
+    // A delete that states the field NOWHERE asks nothing of the bucket's Object Lock, so it is
+    // served on the same lock-less bucket: what the refusals above are about is the field having
+    // been stated, not the delete.
+    let unstated = put_object(&router, plain, "unstated.bin", PAYLOAD, &[]).await;
+    assert_eq!(
+        unstated.status, 200,
+        "the object the delete addresses must be written first, got {} with body {:?}",
+        unstated.status,
+        text(&unstated)
+    );
+    let served = send(&router, "DELETE", &format!("/{plain}/unstated.bin"), &[], "").await;
+    assert_eq!(
+        served.status, 204,
+        "a delete stating no bypass at all must be served, got {} with body {:?}",
+        served.status,
+        text(&served)
+    );
 
     // The same flag asked of a bucket that HAS Object Lock is not refused at all: what the
     // refusal above is about is the bucket, not the header.

@@ -244,6 +244,9 @@ fn document_fault_of(
         let parent = open.last().map(|open| open.element);
         match event {
             ::quick_xml::events::Event::Start(start) => {
+                if closed(rooted, &open) {
+                    return Some(DocumentFault::Undeclared);
+                }
                 let Some(element) = schema.declared(parent, start.name().as_ref(), root_name)
                 else {
                     return Some(DocumentFault::Undeclared);
@@ -261,6 +264,9 @@ fn document_fault_of(
             // A self-closing element (`<Condition/>`) is an element with no children at all:
             // the name is judged the same way, and the children it owes are owed still.
             ::quick_xml::events::Event::Empty(start) => {
+                if closed(rooted, &open) {
+                    return Some(DocumentFault::Undeclared);
+                }
                 let Some(element) = schema.declared(parent, start.name().as_ref(), root_name)
                 else {
                     return Some(DocumentFault::Undeclared);
@@ -300,6 +306,15 @@ fn document_fault_of(
             | ::quick_xml::events::Event::CData(_)
             | ::quick_xml::events::Event::GeneralRef(_)) => {
                 let spelled = character_data(event);
+                // CHARACTER DATA outside the root element: an XML document is one element with
+                // nothing but markup around it (XML 1.0 §2.1 — a document's content is a single
+                // root element, preceded and followed by a prolog and misc alone), so text
+                // before the root or after it closes is not a document at all. The whitespace
+                // that surrounds markup is not content: a body written over several lines, or
+                // with a trailing newline, carries it and states nothing by it.
+                if open.is_empty() && !spelled.trim().is_empty() {
+                    return Some(DocumentFault::Undeclared);
+                }
                 // The CONTENT is accumulated only where a repeat is judged by it: everywhere
                 // else this walk records names alone, exactly as it did before that reading
                 // existed, so no document pays for a rule its own schema does not ask for.
@@ -324,6 +339,17 @@ fn document_fault_of(
             _ => {}
         }
     }
+}
+
+/// Whether the walk has left the ROOT element behind: the document's one element has been read
+/// and closed, so anything that follows stands OUTSIDE it.
+///
+/// An XML document is a single root element with a prolog and misc around it (XML 1.0 §2.1), so a
+/// second element at that level is a second root and the document is not one — which S3 answers
+/// with the code whose sentence states both halves ("not well-formed or did not validate against
+/// our published schema").
+fn closed(rooted: bool, open: &[Open]) -> bool {
+    rooted && open.is_empty()
 }
 
 /// The CHARACTER DATA `event` carries, for the three XML forms an element's value is spelled

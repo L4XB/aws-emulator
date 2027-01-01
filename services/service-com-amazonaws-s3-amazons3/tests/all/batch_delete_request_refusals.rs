@@ -272,11 +272,12 @@ async fn a_governance_bypass_is_refused_on_a_bucket_without_object_lock() {
     object_lock_bucket(&router, locked).await;
 
     // (case, the bucket, the value the field carries, whether the delete is carried out) — the
-    // rows span both kinds of bucket and both states the field may name: the bypass is refused
-    // only where it ASKS for one and the bucket holds no retention to lift.
+    // rows span both kinds of bucket and both states the field may name: the field is refused
+    // wherever it is STATED of a bucket that holds no governance retention, whichever state it
+    // names, and served wherever the bucket has Object Lock.
     let rows: [(&str, &str, &str, bool); 4] = [
         ("a bypass asked for on a lock-less bucket", plain, "true", false),
-        ("a bypass NOT asked for on a lock-less bucket", plain, "false", true),
+        ("a bypass NOT asked for on a lock-less bucket", plain, "false", false),
         ("a bypass asked for on an Object Lock bucket", locked, "true", true),
         ("a bypass NOT asked for on an Object Lock bucket", locked, "false", true),
     ];

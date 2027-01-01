@@ -294,14 +294,16 @@ async fn a_boolean_header_is_read_as_the_state_it_names_in_any_case() {
 
     // The governance BYPASS a delete acts under: "indicates whether S3 Object Lock should
     // bypass Governance-mode restrictions" (`DeleteObjectRequest$BypassGovernanceRetention`).
-    // The bucket under test has NO Object Lock, so a delete that ASKS for the bypass is refused
-    // for what the field asks — the Object Lock precondition it violated, naming the header —
-    // and one that asks for none is served: either way the spelling of the state is read rather
-    // than reported as a value nothing could parse.
+    // The bucket under test has NO Object Lock, so a delete that STATES the field is refused for
+    // what the field asks of such a bucket — the Object Lock precondition it violated, naming the
+    // header — whichever state it names: the spelling of the state is READ rather than reported
+    // as a value nothing could parse, which is what this suite is about, and the refusal that
+    // follows is the same one for both states ([`super::object_delete_governance_bypass_field`]
+    // pins the rule itself).
     const BYPASS_HEADER: &str = "x-amz-bypass-governance-retention";
     const WITHOUT_LOCK_MESSAGE: &str =
         "x-amz-bypass-governance-retention is only applicable to Object Lock enabled buckets.";
-    for (spelling, asks) in A_STATED_BOOLEAN {
+    for (spelling, _) in A_STATED_BOOLEAN {
         put_object(&router, bucket_name, key, BODY, &[]).await;
         let answer = send(
             &router,
@@ -311,24 +313,14 @@ async fn a_boolean_header_is_read_as_the_state_it_names_in_any_case() {
             "",
         )
         .await;
-        match asks {
-            true => assert_refusal(
-                &format!("DELETE/{BYPASS_HEADER} as {spelling:?}"),
-                &answer,
-                400,
-                INVALID_ARGUMENT,
-                WITHOUT_LOCK_MESSAGE,
-                &[("ArgumentName", Some(BYPASS_HEADER))],
-            ),
-            false => assert_eq!(
-                answer.status,
-                204,
-                "case {spelling:?}: a delete asking for no bypass is served, got {} with body \
-                 {:?}",
-                answer.status,
-                text(&answer)
-            ),
-        }
+        assert_refusal(
+            &format!("DELETE/{BYPASS_HEADER} as {spelling:?}"),
+            &answer,
+            400,
+            INVALID_ARGUMENT,
+            WITHOUT_LOCK_MESSAGE,
+            &[("ArgumentName", Some(BYPASS_HEADER))],
+        );
     }
 
     // And a text naming no state at all is refused for the header, with the fixed sentence that

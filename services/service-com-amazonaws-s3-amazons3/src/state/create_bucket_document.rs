@@ -51,6 +51,10 @@ pub const CREATE_BUCKET_DOCUMENT_SCHEMA: &[(&str, &[&str])] = &[
 /// `Tag$Key` and `Tag$Value` are the `required` members of a tag in the closure above: a tag
 /// naming neither of them states no key-value pair at all.
 ///
+/// The `Tags` container owes NOTHING: recorded behaviour SERVES a create whose configuration
+/// carries a `Tags` element holding no `Tag`, which asks for the empty tag set every untagged
+/// bucket comes into being with.
+///
 /// The `Bucket` container's `Type` is NOT here, though a directory create has to state it: a
 /// configuration whose `Bucket` names no type is refused by NAMING that member
 /// (`crate::ops::create_bucket`, recorded behaviour, the same answer a configuration missing
@@ -94,6 +98,67 @@ const CREATE_BUCKET_DOCUMENT: DocumentSchema = DocumentSchema {
 pub fn create_bucket_document_is_malformed(document: &[u8]) -> bool {
     document_fault(&CREATE_BUCKET_DOCUMENT, document).is_some()
         || create_bucket_configuration_states_two_locations(document)
+        || create_bucket_configuration_states_character_data(document)
+}
+
+/// Whether `document` states CHARACTER DATA inside an element the published schema declares
+/// child ELEMENTS for.
+///
+/// A container of the published schema carries the elements that schema declares inside it and
+/// nothing else ([`CREATE_BUCKET_DOCUMENT_SCHEMA`] names them container by container), so text
+/// standing in one — `<CreateBucketConfiguration>us-east-1</CreateBucketConfiguration>`, which
+/// states a Region where the schema declares the element that carries one — is content the schema
+/// does not declare there, exactly as an undeclared ELEMENT is. The codec reads such text by
+/// ignoring it, so the configuration it parses to is missing what the text was meant to carry and
+/// the parsed input no longer says the caller wrote it; what S3 answers is that the document did
+/// not validate ([`MALFORMED_XML_CODE`]), not something about the placement it parsed to.
+///
+/// The WHITESPACE that surrounds markup is not content: a document written over several lines
+/// carries it between every pair of tags, and it states nothing at all. Read through the one
+/// reading of an element's character data this service has
+/// ([`super::document_schema::character_data`]), so the three forms XML writes a value in are
+/// read here exactly as they are where a value is judged.
+///
+/// The walk is BOUNDED at [`MAX_CREATE_BUCKET_DOCUMENT_ELEMENTS`] elements, as every other walk
+/// of a caller's document in this service is.
+fn create_bucket_configuration_states_character_data(document: &[u8]) -> bool {
+    let declares_elements = |name: &str| {
+        CREATE_BUCKET_DOCUMENT_SCHEMA
+            .iter()
+            .any(|(element, children)| *element == name && !children.is_empty())
+    };
+    let mut reader = ::quick_xml::Reader::from_reader(document);
+    let mut open: Vec<String> = Vec::new();
+    let mut read = 0usize;
+    loop {
+        let event = match reader.read_event() {
+            Ok(::quick_xml::events::Event::Eof) | Err(_) => return false,
+            Ok(event) => event,
+        };
+        match event {
+            ::quick_xml::events::Event::Start(ref start) => {
+                open.push(String::from_utf8_lossy(start.local_name().as_ref()).into_owned());
+            }
+            ::quick_xml::events::Event::End(_) => {
+                open.pop();
+            }
+            ::quick_xml::events::Event::Text(_)
+            | ::quick_xml::events::Event::CData(_)
+            | ::quick_xml::events::Event::GeneralRef(_) => {
+                let stated = super::document_schema::character_data(&event);
+                if !stated.trim().is_empty()
+                    && open.last().is_some_and(|holder| declares_elements(holder))
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        read += 1;
+        if read > MAX_CREATE_BUCKET_DOCUMENT_ELEMENTS {
+            return false;
+        }
+    }
 }
 
 /// Whether the create's configuration `document` NAMES a TAG — a `Tag` element of the `Tags`

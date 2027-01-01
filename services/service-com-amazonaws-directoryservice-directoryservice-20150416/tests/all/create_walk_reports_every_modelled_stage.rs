@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! EVERY TRANSIENT STAGE THE MODELLED CREATE WALK DECLARES, AND THE INSTANT THE WALK SETTLES.
+//! EVERY STAGE THE CREATE WALK IS REPORTED IN, AND THE INSTANT THE WALK SETTLES.
 //!
 //! A directory create answers a `DirectoryId` and no status at all, so the only readiness
 //! signal a client has is the `Stage` the reporting read projects off the lifecycle record.
-//! The modelled `DirectoryStage` enum declares that walk — `Requested`, then `Creating`, then
-//! `Created`, settling on `Active` — so this suite grades the walk as a SEQUENCE:
+//! The walk that record is reported in is the chain a build goes through — `Requested` while
+//! the request is accepted, `Creating` while the directory is built, settling on `Active` once
+//! it is in service — so this suite grades the walk as a SEQUENCE:
 //!
-//! RULE: the chain a create owes is reported in EVERY transient stage of that walk, in the
-//! modelled order, each reported as reached at the instant its leg fell due; and the chain
-//! settles on `Active` at the one instant the CHAIN owes, so how many stages the walk is
-//! reported in never moves the instant a polling client reads the settled stage.
+//! RULE: the chain a create owes is reported in every stage of that walk, in that order, each
+//! reported as reached at the instant its leg fell due; and the chain settles on `Active` at
+//! the one instant the CHAIN owes, so how many stages the walk is reported in never moves the
+//! instant a polling client reads the settled stage.
 //!
 //! Why the second half is a rule and not an implementation detail: a client that polls a
 //! create waits for the chain, so a stage added to the walk must divide the span the chain
@@ -26,9 +27,10 @@
 //!
 //! Neighbours, so no rule is pinned twice: `stage_settles_at_a_clients_poll_cadence` owns what
 //! ONE late look is told, `directory_build_stages` owns the spans and the refusals each stage
-//! gates, and `polled_lifecycles` owns what a waiter polling in real time observes. What is
-//! this suite's own is that the walk omits no modelled transient stage and that its legs add up
-//! to the chain.
+//! gates, `create_leaves_the_build_on_the_settled_stage` owns what the documented wait reads,
+//! and `polled_lifecycles` owns what a waiter polling in real time observes. What is
+//! this suite's own is that the walk omits no stage of the chain and that its legs add up to
+//! the chain.
 
 use std::time::{Duration, SystemTime};
 
@@ -38,18 +40,19 @@ use service_com_amazonaws_directoryservice_directoryservice_20150416::state;
 use crate::directory_lifecycle::{describe_one, string};
 use crate::harness::{
     call, chain_runs_out, clock_reaches, creates, ok, reported_instant, service_with_its_store,
-    servers_up,
 };
 
-/// The stages a create's chain is reported in, in the order the modelled enum declares them:
-/// its three transient create values and the value it settles on
+/// The stages a create's chain is reported in, in the order it goes through them: the request
+/// being accepted, the directory being built, and the value it settles on once it is in
+/// service. All three are values of the modelled `DirectoryStage` enum
 /// (`smithy_query(query="shape",shape="DirectoryStage")` answers
 /// `["Requested", "Creating", "Created", "Active", "Inoperable", "Impaired", "Restoring",
-/// "RestoreFailed", "Deleting", "Deleted", "Failed", "Updating"]`).
-const CREATE_WALK: [&str; 4] = [
+/// "RestoreFailed", "Deleting", "Deleted", "Failed", "Updating"]`; which of those values a
+/// create is REPORTED in is what this suite grades, and a directory being built is reported
+/// as being built until it is in service).
+const CREATE_WALK: [&str; 3] = [
     state::STAGE_REQUESTED,
     state::STAGE_CREATING,
-    state::STAGE_CREATED,
     state::STAGE_ACTIVE,
 ];
 
@@ -67,24 +70,23 @@ const WIRE_RESOLUTION: Duration = Duration::from_millis(1);
 /// How long after the create each stage of [`CREATE_WALK`] falls due, read off the legs the
 /// service itself publishes through the harness so a case states the rule and not a clock
 /// reading.
-fn due_at() -> [Duration; 4] {
+fn due_at() -> [Duration; 3] {
     [
         Duration::ZERO,
         state::DIRECTORY_REQUESTED_SPAN,
-        servers_up(),
         chain_runs_out(),
     ]
 }
 
-/// RULE: a create's chain is reported in every transient stage the modelled walk declares, in
-/// that order, each as reached at the instant its leg fell due.
+/// RULE: a create's chain is reported in every stage the walk goes through, in that order,
+/// each as reached at the instant its leg fell due.
 ///
 /// The rows differ along what the rule generalises over: which create answered the directory
 /// early (every directory type whose create answers before its servers exist), and which leg of
 /// the chain the look is taken at — one per stage of the walk, each taken at that stage's own
 /// due instant.
 #[tokio::test]
-async fn a_create_is_reported_in_every_transient_stage_of_the_modelled_walk() {
+async fn a_create_is_reported_in_every_stage_of_the_walk() {
     for (index, (kind, operation, body)) in creates("walk.sim2real.test").into_iter().enumerate() {
         let case = &format!("{kind}, the walk a create owes");
         let (router, engine) = service_with_its_store();
@@ -242,7 +244,7 @@ async fn a_directory_is_refused_a_gated_write_from_every_transient_stage_of_the_
 async fn the_chain_settles_at_the_instant_the_chain_owes_whatever_stages_it_reports() {
     // The legs the walk divides the chain into add up to the chain itself: a stage added to the
     // walk takes its leg out of the span the chain already owed.
-    let legs = due_at()[3];
+    let legs = due_at()[2];
     assert_eq!(
         legs,
         state::DIRECTORY_CREATE_CHAIN_SPAN,

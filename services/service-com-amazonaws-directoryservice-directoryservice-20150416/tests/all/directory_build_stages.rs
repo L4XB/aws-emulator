@@ -20,8 +20,7 @@
 //!   skipping it, over the same set of creates;
 //! * the stage gate over a table of the operations a directory that is still being built
 //!   refuses, each with the error class and the sentence its own family states, asserted
-//!   from the two stages this suite waits out (the third, `Created`, is graded against a
-//!   supplied clock in `create_walk_reports_every_modelled_stage`);
+//!   from both stages this suite waits out;
 //! * the administrator password policy over a table of passwords spanning the word the
 //!   policy forbids in upper, lower and mixed case, inside a longer word, and absent,
 //!   against both creates that make an administrator account.
@@ -36,7 +35,7 @@ use crate::ad_connector::minimal_connect;
 use crate::certificates::certificate_pem;
 use crate::directory_lifecycle::{
     describe_one, descriptions, minimal_create, ok, service, string, PASSWORD, PAST_ONE_SPAN,
-    STAGE_ACTIVE, STAGE_CREATED, STAGE_CREATING, STAGE_REQUESTED,
+    STAGE_ACTIVE, STAGE_CREATING, STAGE_REQUESTED,
 };
 use crate::microsoft_ad::minimal_microsoft_ad;
 
@@ -499,12 +498,7 @@ async fn the_chain_a_create_owes_runs_out_inside_one_transition_span() {
 
     // The chain in the order its stages come, so a poll's observations can be checked for
     // moving forwards through it and for naming nothing outside it.
-    let chain = [
-        STAGE_REQUESTED,
-        STAGE_CREATING,
-        STAGE_CREATED,
-        STAGE_ACTIVE,
-    ];
+    let chain = [STAGE_REQUESTED, STAGE_CREATING, STAGE_ACTIVE];
 
     for (case, operation, body) in rows {
         let answer = ok(&router, operation, body, case).await;

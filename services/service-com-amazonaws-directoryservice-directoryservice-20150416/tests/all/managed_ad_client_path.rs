@@ -53,20 +53,13 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::directory_dns_addresses::{network, AccountSubnet};
-use crate::directory_lifecycle::{
-    ok, string, STAGE_ACTIVE, STAGE_CREATED, STAGE_CREATING, STAGE_REQUESTED,
-};
+use crate::directory_lifecycle::{ok, string, STAGE_ACTIVE, STAGE_CREATING, STAGE_REQUESTED};
 use crate::microsoft_ad::minimal_microsoft_ad;
 
 /// The stages the walk a create owes goes through, in the order it goes through them — all
 /// values of the modelled `DirectoryStage` enum
 /// (`smithy_query(query="shape",shape="DirectoryStage")`).
-const CREATE_WALK: [&str; 4] = [
-    STAGE_REQUESTED,
-    STAGE_CREATING,
-    STAGE_CREATED,
-    STAGE_ACTIVE,
-];
+const CREATE_WALK: [&str; 3] = [STAGE_REQUESTED, STAGE_CREATING, STAGE_ACTIVE];
 
 /// How long a polled read may take to report the settled stage before a case fails: far
 /// longer than every span this service publishes for the walk, so a loaded or a faster host

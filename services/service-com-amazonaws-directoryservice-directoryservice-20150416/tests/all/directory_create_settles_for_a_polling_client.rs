@@ -58,20 +58,13 @@ const DS_DATA: &str = "ds-data";
 const DS_TARGET_PREFIX: &str = "DirectoryService_20150416";
 
 /// The stages a create's walk goes through, in the order it goes through them: the request
-/// is accepted, the directory's servers are built, they are up and the directory is brought
-/// into service, and only then is it in service. All four are values of the modelled
-/// `DirectoryStage` enum
+/// is accepted, the directory's servers are built, and only then is it in service. All three
+/// are values of the modelled `DirectoryStage` enum
 /// (`smithy_query(query="shape", shape="DirectoryStage")`).
 const STAGE_REQUESTED: &str = "Requested";
 const STAGE_CREATING: &str = "Creating";
-const STAGE_CREATED: &str = "Created";
 const STAGE_ACTIVE: &str = "Active";
-const CREATE_WALK: [&str; 4] = [
-    STAGE_REQUESTED,
-    STAGE_CREATING,
-    STAGE_CREATED,
-    STAGE_ACTIVE,
-];
+const CREATE_WALK: [&str; 3] = [STAGE_REQUESTED, STAGE_CREATING, STAGE_ACTIVE];
 
 /// The `DataAccessStatus` a directory whose data API is in service reports
 /// (`smithy_query(query="shape", shape="DataAccessStatus")`).

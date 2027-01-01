@@ -9,8 +9,8 @@
 //!
 //! The directory is persisted in the modelled `Requested` stage, and the stage this create
 //! owes is the CHAIN a build goes through: `Creating` once
-//! [`crate::state::DIRECTORY_REQUESTED_SPAN`] has elapsed, `Created` once the directory's
-//! servers are up, and `Active` only once it is in service, one
+//! [`crate::state::DIRECTORY_REQUESTED_SPAN`] has elapsed, while the directory's
+//! servers come up, and `Active` only once it is in service, one
 //! [`crate::state::DIRECTORY_CREATE_CHAIN_SPAN`] after the create — so a
 //! caller that polls the create sees the stage the build happens in rather than a directory
 //! that is instantly in service. The administrator `Password` is checked against the

@@ -256,16 +256,6 @@ pub(crate) fn chain_runs_out() -> Duration {
     state::DIRECTORY_REQUESTED_SPAN.saturating_add(state::DIRECTORY_BUILD_SPAN)
 }
 
-/// How long after the create the servers a directory is made of are up, which is when the last
-/// leg of the chain — the directory being brought into service — falls due: the leg the request
-/// is accepted in, then the leg the servers come up in.
-///
-/// Shared with [`chain_runs_out`] so every suite that lands a look inside one leg of the walk
-/// reads the boundaries off the same published spans.
-pub(crate) fn servers_up() -> Duration {
-    state::DIRECTORY_REQUESTED_SPAN.saturating_add(state::DIRECTORY_CREATING_SPAN)
-}
-
 /// A timestamp member of a description, in the seconds the wire carries it in.
 ///
 /// THE one reading of a reported instant in this crate's suites, so a case that compares one

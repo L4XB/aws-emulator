@@ -39,8 +39,8 @@ use service_com_amazonaws_directoryservice_directoryservice_20150416::state;
 
 use crate::directory_lifecycle::{describe_one, string};
 use crate::harness::{
-    chain_runs_out, clock_reaches, creates, ok, reported_instant, service_with_its_store,
-    servers_up, AN_HOUR, A_DAY, WAITER_INTERVAL,
+    chain_runs_out, clock_reaches, creates, ok, reported_instant, service_with_its_store, AN_HOUR,
+    A_DAY, WAITER_INTERVAL,
 };
 
 /// How far apart two instants the wire reports in seconds may be and still count as the same
@@ -99,16 +99,10 @@ fn probes() -> Vec<Probe> {
             reached: state::DIRECTORY_REQUESTED_SPAN,
         },
         Probe {
-            case: "a look the instant the servers are up",
-            at: servers_up(),
-            stage: state::STAGE_CREATED,
-            reached: servers_up(),
-        },
-        Probe {
-            case: "a look inside the leg the directory is brought into service in",
-            at: servers_up().saturating_add(state::DIRECTORY_CREATED_SPAN / 2),
-            stage: state::STAGE_CREATED,
-            reached: servers_up(),
+            case: "a look a moment before the directory is in service",
+            at: chain_runs_out().saturating_sub(Duration::from_millis(2)),
+            stage: state::STAGE_CREATING,
+            reached: state::DIRECTORY_REQUESTED_SPAN,
         },
         Probe {
             case: "a look the instant the chain runs out",

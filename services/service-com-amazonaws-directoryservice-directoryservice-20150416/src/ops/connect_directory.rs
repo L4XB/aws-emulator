@@ -27,7 +27,7 @@
 //!
 //! The connector is persisted in the modelled `Requested` stage, and the stage this create
 //! owes is the same CHAIN every directory build goes through: `Creating` once
-//! [`crate::state::DIRECTORY_REQUESTED_SPAN`] has elapsed, `Created` once its servers are up
+//! [`crate::state::DIRECTORY_REQUESTED_SPAN`] has elapsed, while its servers come up,
 //! and `Active` one [`crate::state::DIRECTORY_CREATE_CHAIN_SPAN`] after the create, so a
 //! caller that polls the create sees the stages the build happens in.
 //!

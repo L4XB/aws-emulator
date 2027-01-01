@@ -4,8 +4,7 @@
 //!
 //! A directory create is ANSWERED BEFORE the directory exists: the request is accepted
 //! ([`super::STAGE_REQUESTED`]), the servers it is made of then come up
-//! ([`super::STAGE_CREATING`]), they are up and the directory is being brought into service
-//! ([`super::STAGE_CREATED`]) and only then is it in service ([`super::STAGE_ACTIVE`]). The
+//! ([`super::STAGE_CREATING`]) and only then is it in service ([`super::STAGE_ACTIVE`]). The
 //! resources those servers HOLD in the services that own them
 //! belong to that build and not to the call that started it: the domain controller security
 //! group they sit behind ([`super::ec2_security_groups`]) and the network interface each one

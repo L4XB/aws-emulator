@@ -38,14 +38,9 @@ pub(crate) const PASSWORD: &str = "Passw0rd!2345";
 /// owes: the first value of the modelled `DirectoryStage` enum.
 pub(crate) const STAGE_REQUESTED: &str = "Requested";
 
-/// The stage a created directory is in while its servers come up, between the two
-/// transitions its create owes: the `Creating` value of the same modelled enum.
+/// The stage a created directory is in while its servers come up, the last stage it is
+/// reported in before it is in service: the `Creating` value of the same modelled enum.
 pub(crate) const STAGE_CREATING: &str = "Creating";
-
-/// The stage a created directory is in once the servers it is made of are up and it is
-/// being brought into service: the `Created` value of the same modelled enum, the last
-/// transient value of the create walk.
-pub(crate) const STAGE_CREATED: &str = "Created";
 
 /// The stage a created directory reaches once that chain has run out.
 pub(crate) const STAGE_ACTIVE: &str = "Active";

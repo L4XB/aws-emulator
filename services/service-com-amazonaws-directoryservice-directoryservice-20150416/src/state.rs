@@ -259,9 +259,9 @@ use crate::ops::types::{
 /// A directory's create owes a CHAIN rather than one transition, and so does its teardown
 /// ([`directory_deletion`]). The chain AS A WHOLE is the clock-owed transition — the directory
 /// is in service one span after the servers it is made of are
-/// ([`DIRECTORY_CREATE_CHAIN_SPAN`]) — and the transient stages the model declares for it
-/// divide that span between them ([`DIRECTORY_REQUESTED_SPAN`], [`DIRECTORY_CREATING_SPAN`],
-/// [`DIRECTORY_CREATED_SPAN`]; [`DIRECTORY_DELETING_SPAN`] and [`DIRECTORY_DELETED_SPAN`] for
+/// ([`DIRECTORY_CREATE_CHAIN_SPAN`]) — and the transient stages it is REPORTED in
+/// divide that span between them ([`DIRECTORY_REQUESTED_SPAN`], [`DIRECTORY_CREATING_SPAN`];
+/// [`DIRECTORY_DELETING_SPAN`] and [`DIRECTORY_DELETED_SPAN`] for
 /// the teardown). A leg is therefore a SHARE of the chain's span rather than a span each: what
 /// a leg has to be long enough for is a client that looks again BETWEEN CALLS, so that no
 /// stage of the walk and none of the refusals it states is unreachable, and adding a stage to
@@ -281,12 +281,14 @@ pub const DIRECTORY_CREATE_CHAIN_SPAN: Duration = TRANSITION_SPAN.saturating_mul
 /// How many transient stages the chain a create owes is reported in, and so how many equal
 /// legs [`DIRECTORY_CREATE_CHAIN_SPAN`] is divided into.
 ///
-/// The transient values of the modelled `DirectoryStage` walk
-/// (`smithy_query(query="shape",shape="DirectoryStage")` answers
-/// `["Requested", "Creating", "Created", "Active", …]`): [`STAGE_REQUESTED`],
-/// [`STAGE_CREATING`] and [`STAGE_CREATED`], with [`STAGE_ACTIVE`] the value the walk settles
-/// on.
-pub const DIRECTORY_CREATE_CHAIN_LEGS: u32 = 3;
+/// The stages a create is REPORTED in before it is in service: [`STAGE_REQUESTED`] while the
+/// request is accepted and [`STAGE_CREATING`] while the directory is built, with
+/// [`STAGE_ACTIVE`] the value the chain settles on — so the FIRST stage a client reading a
+/// create is told once the directory has left those two in-progress values is the settled one
+/// (`smithy_query(query="shape",shape="DirectoryStage")` declares the enum these are values
+/// of; which of its values a create RESTS on is not the enum's order but what the service
+/// reports, and a directory being built is reported as being built until it is in service).
+pub const DIRECTORY_CREATE_CHAIN_LEGS: u32 = 2;
 
 /// `whole` divided into `parts` equal legs — the length of ONE of them.
 ///
@@ -321,53 +323,32 @@ pub const DIRECTORY_REQUESTED_SPAN: Duration =
 ///
 /// A create does NOT hand back a directory that is in service: the request is accepted
 /// ([`STAGE_REQUESTED`]) and the directory then sits in THIS stage while the servers it is
-/// made of come up, is [`STAGE_CREATED`] once they are up, and reaches [`STAGE_ACTIVE`] only
-/// once it is in service.
+/// made of come up, reaching [`STAGE_ACTIVE`] only once it is in service — so this is the
+/// LAST value a directory being built is reported in, and a client polling a create out reads
+/// the settled stage on its first look after this one.
 /// So the stage a create owes is a CHAIN rather than one step, and every stage-gated
 /// operation of a fresh directory is refused from this stage, which is the one a caller
 /// polling a create actually observes (`advance_clock` materialises every step that is due).
 pub const STAGE_CREATING: &str = "Creating";
 
 /// How long a created directory is reported [`STAGE_CREATING`] before it reaches
-/// [`STAGE_CREATED`].
-///
-/// The SECOND leg of the chain: the window the directory's servers come up in — Directory
-/// Service documents the build of a Managed Microsoft AD directory as taking 20 to 45
-/// minutes — compressed, like every clock-owed transition of this service, to one of the
-/// [`DIRECTORY_CREATE_CHAIN_LEGS`] equal legs of [`DIRECTORY_CREATE_CHAIN_SPAN`].
-pub const DIRECTORY_CREATING_SPAN: Duration =
-    split_span(DIRECTORY_CREATE_CHAIN_SPAN, DIRECTORY_CREATE_CHAIN_LEGS);
-
-/// The stage a directory is in once the servers it is made of are up and it is being brought
-/// into service: the `Created` value of the modelled `DirectoryStage` enum
-/// (`smithy_query(query="shape",shape="DirectoryStage")` answers
-/// `["Requested", "Creating", "Created", "Active", …]`).
-///
-/// The LAST transient value of the create walk, between the servers existing and the
-/// directory serving: a Managed Microsoft AD leaves `Requested`, dwells in `Creating` and
-/// `Created`, and settles on `Active`. It is the stage after [`STAGE_CREATING`] and before
-/// [`STAGE_ACTIVE`], so a directory in it is still not in service and every stage-gated
-/// operation is refused from it exactly as it is from the two stages before it.
-pub const STAGE_CREATED: &str = "Created";
-
-/// How long a created directory is reported [`STAGE_CREATED`] before it reaches
 /// [`STAGE_ACTIVE`].
 ///
-/// The LAST leg of the chain: whatever of [`DIRECTORY_CREATE_CHAIN_SPAN`] the legs before it
-/// leave, so the legs add up to the chain exactly and the instant the chain settles is the
-/// chain's own ([`directory_active_at`]) however the division rounds.
-pub const DIRECTORY_CREATED_SPAN: Duration = DIRECTORY_CREATE_CHAIN_SPAN
-    .saturating_sub(DIRECTORY_REQUESTED_SPAN)
-    .saturating_sub(DIRECTORY_CREATING_SPAN);
+/// The LAST leg of the chain: the window the directory's servers come up in and it is brought
+/// into service — Directory Service documents the build of a Managed Microsoft AD directory as
+/// taking 20 to 45 minutes — compressed, like every clock-owed transition of this service, to
+/// whatever of [`DIRECTORY_CREATE_CHAIN_SPAN`] the leg before it leaves, so the legs add up to
+/// the chain exactly and the instant the chain settles is the chain's own
+/// ([`directory_active_at`]) however the division rounds.
+pub const DIRECTORY_CREATING_SPAN: Duration =
+    DIRECTORY_CREATE_CHAIN_SPAN.saturating_sub(DIRECTORY_REQUESTED_SPAN);
 
-/// How long a created directory is reported one of the BUILD stages — [`STAGE_CREATING`] then
-/// [`STAGE_CREATED`] — for: everything the chain a create owes has left once the request has
-/// been accepted.
+/// How long a created directory is reported the BUILD stage [`STAGE_CREATING`] for:
+/// everything the chain a create owes has left once the request has been accepted.
 ///
-/// What it is for: a caller that waits out "the build" waits out both of those stages, so the
-/// window is stated once here rather than as a sum at each reader.
-pub const DIRECTORY_BUILD_SPAN: Duration =
-    DIRECTORY_CREATING_SPAN.saturating_add(DIRECTORY_CREATED_SPAN);
+/// What it is for: a caller that waits out "the build" waits out that stage, so the window is
+/// stated once here rather than at each reader.
+pub const DIRECTORY_BUILD_SPAN: Duration = DIRECTORY_CREATING_SPAN;
 
 /// The instant a directory whose create ran at `now` reaches [`STAGE_ACTIVE`]: the end of
 /// the chain that create owes, one [`DIRECTORY_CREATE_CHAIN_SPAN`] after the create whatever
@@ -3301,7 +3282,7 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     pub fn advance_clock(&mut self, now: SystemTime) {
         for directory in self.directories.values_mut() {
             // The stage a create owes is a CHAIN — `Requested`, then `Creating` while the
-            // servers come up, then `Created` once they are up, then `Active` — so every
+            // servers come up, then `Active` once the directory is in service — so every
             // step the clock has already made due is materialised here, however long ago
             // the create ran, and each stage is reported as reached at the instant its step
             // fell DUE rather than at the instant of this call. The chain itself, and the

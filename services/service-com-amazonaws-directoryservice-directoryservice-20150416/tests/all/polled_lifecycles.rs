@@ -613,17 +613,11 @@ async fn a_polled_create_leaves_the_accepted_stage_for_the_build_stage_before_se
     }
 }
 
-/// The `Created` value of the modelled `DirectoryStage` enum: the stage between a finished
-/// build and service. Named here rather than taken from the service, which rests nothing on
-/// it — what the walk below asserts is the ORDER of the chain, not that any one stage of it
-/// is observed.
-const STAGE_CREATED: &str = "Created";
-
-/// The modelled `DirectoryStage` values a build is reported in, in the order the modelled
-/// enum declares them (`smithy_query(query="shape", shape="DirectoryStage")` answers
-/// `["Requested", "Creating", "Created", "Active", ...]`): the three stages a directory still
-/// being built may be reported in, then the stage one in service carries.
-const CREATE_CHAIN: [&str; 4] = [STAGE_REQUESTED, STAGE_CREATING, STAGE_CREATED, STAGE_ACTIVE];
+/// The `DirectoryStage` values a build is reported in, in the order a create goes through
+/// them (`smithy_query(query="shape", shape="DirectoryStage")` declares the enum they are
+/// values of): the two stages a directory still being built is reported in, then the stage one
+/// in service carries.
+const CREATE_CHAIN: [&str; 3] = [STAGE_REQUESTED, STAGE_CREATING, STAGE_ACTIVE];
 
 /// One row of the lifecycle table: the Managed Microsoft AD a row creates, and where.
 struct ChainRow {
@@ -1387,7 +1381,7 @@ async fn a_create_polled_at_a_clients_cadence_reads_the_build_stage_and_its_refu
         let seen: Vec<&str> = walked[at].iter().map(String::as_str).collect();
         assert_eq!(
             seen,
-            vec![STAGE_REQUESTED, STAGE_CREATING, STAGE_CREATED, STAGE_ACTIVE],
+            vec![STAGE_REQUESTED, STAGE_CREATING, STAGE_ACTIVE],
             "case {case:?}: expected a waiter looking every {CLIENT_CADENCE:?} to read every \
              stage of the chain in order, it read {seen:?}"
         );

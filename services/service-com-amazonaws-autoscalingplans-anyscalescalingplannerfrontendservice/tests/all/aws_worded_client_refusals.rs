@@ -174,9 +174,14 @@ fn name_carriers(name: &str) -> Vec<(&'static str, String, Value, String)> {
 /// They differ along what the rule generalises over — WHICH character the pattern's
 /// printable set excludes ('|', ':' and '/', the three the member's own documentation
 /// names), WHERE it sits in the name, HOW MANY of them there are, whether the offending
-/// character is a control character rather than one of the three, and the LENGTH of the
-/// name (including one at the modelled 128-character bound, so the row is refused for its
-/// pattern and not for its length).
+/// character is a control character or one above the ASCII range the pattern's `Print`
+/// class ends at rather than one of the three, and the LENGTH of the name (including one at
+/// the modelled 128-character bound, so the row is refused for its pattern and not for its
+/// length).
+///
+/// `Print` is a POSIX class, and a POSIX class names US-ASCII alone — its printable
+/// characters, the space through the tilde — so a character above that range is outside the
+/// set exactly as a control character is.
 fn names_outside_the_pattern() -> Vec<(&'static str, String)> {
     vec![
         ("a vertical bar inside the name", "bad|name".to_string()),
@@ -192,8 +197,16 @@ fn names_outside_the_pattern() -> Vec<(&'static str, String)> {
         ("a tab", "tab\there".to_string()),
         ("a control character", "bell\u{7}ring".to_string()),
         (
-            "an excluded character beside non-ASCII text",
+            "an excluded character beside text above the ASCII range",
             "üñî|plan".to_string(),
+        ),
+        ("a letter with an accent", "caf\u{e9}-plan".to_string()),
+        ("a name of accented letters alone", "éé".to_string()),
+        ("a currency sign above the ASCII range", "plan-€".to_string()),
+        ("an emoji", "plan-\u{1f680}".to_string()),
+        (
+            "a character above the ASCII range at the length bound",
+            format!("{}é", "a".repeat(NAME_MAX - 1)),
         ),
         (
             "an excluded character at the length bound",
@@ -206,7 +219,8 @@ fn names_outside_the_pattern() -> Vec<(&'static str, String)> {
 ///
 /// They span the printable set the pattern keeps — the shortest and the longest name the
 /// member's `@length` allows, spaces, punctuation (the backslash this crate escapes its
-/// own identity keys with included), digits and non-ASCII text.
+/// own identity keys with included), digits, and the characters at each end of that set:
+/// the space the `Print` class opens at and the tilde it closes at.
 fn names_inside_the_pattern() -> Vec<(&'static str, String)> {
     vec![
         ("a plain name", "plan".to_string()),
@@ -215,7 +229,8 @@ fn names_inside_the_pattern() -> Vec<(&'static str, String)> {
         ("spaces and punctuation", "my plan #2 (staging)".to_string()),
         ("a backslash", r"plan\with\backslash".to_string()),
         ("dots, dashes and tildes", "plan.with-dots_and~tilde".to_string()),
-        ("non-ASCII text", "üñî-plan".to_string()),
+        ("the ends of the printable set", " plan ~".to_string()),
+        ("every other ASCII punctuation mark", r##"!"#$%&'()*+,-.;<=>?@[\]^_`{}~"##.to_string()),
     ]
 }
 

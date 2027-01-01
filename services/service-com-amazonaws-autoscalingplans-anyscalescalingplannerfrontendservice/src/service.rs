@@ -53,6 +53,9 @@ pub mod enum_value_sets;
 /// Every modelled operation of this service, served so that a constraint clause states the
 /// value the request carried rather than the framework's elision or count summary of it.
 pub mod submitted_values;
+/// The modelled `@pattern` this front door applies itself, stated beside the clauses the
+/// boundary walk did write.
+pub mod unapplied_name_pattern;
 
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,

@@ -10,7 +10,7 @@
 //! carries, and leaves the stored plan exactly as it was.**
 //!
 //! The rows differ along what the rule generalises over: the FORM of the name a plan is
-//! stored under (short, long, punctuated, non-ASCII), the application source the second
+//! stored under (short, long, spaced, punctuated), the application source the second
 //! create offers (a stack, a set of tags, the very source the stored plan claims), the
 //! instruction set it carries, and the status the stored plan is in when the second create
 //! arrives (still being created, or applied).
@@ -67,7 +67,7 @@ fn stored_names() -> Vec<(&'static str, String)> {
         ("one character", "a".to_string()),
         ("the longest name allowed", "a".repeat(NAME_MAX)),
         ("spaces and punctuation", "my plan #2 (staging)".to_string()),
-        ("non-ASCII text", "üñî-plan".to_string()),
+        ("punctuation the printable set keeps", r"plan_v2.1~beta\final".to_string()),
     ]
 }
 

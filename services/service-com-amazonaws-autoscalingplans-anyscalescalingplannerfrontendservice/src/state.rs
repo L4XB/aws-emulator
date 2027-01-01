@@ -2127,13 +2127,21 @@ pub fn scaling_plan_names_path() -> String {
     ::aws_smithy_schema_server::constraints::path::member("ScalingPlanNames")
 }
 
+/// The character set the `Print` class of the pattern admits: the ASCII printable
+/// characters, from the space through the tilde.
+///
+/// `Print` is a POSIX class, and a POSIX class names US-ASCII alone — the printable
+/// characters of that one alphabet — so it admits neither a control character nor any
+/// character outside ASCII. A name carrying a letter with an accent, a currency sign or
+/// any other character above the ASCII range is therefore outside the set, exactly as a
+/// line break or a tab is.
+const SCALING_PLAN_NAME_PRINTABLE: ::std::ops::RangeInclusive<char> = ' '..='~';
+
 /// Whether `value` is inside the character set `ScalingPlanName`'s `@pattern` admits.
 ///
 /// The pattern's set is the printable characters with three delimiters subtracted, and
-/// it requires at least one of them. "Printable" is the class the pattern names: a
-/// character that is not a control character — so a name carrying a line break, a tab or
-/// any other control character is outside it, as is the empty name (which the member's
-/// modelled `@length` minimum of 1 refuses before a handler runs).
+/// it requires at least one of them — so the empty name is outside it as well (which the
+/// member's modelled `@length` minimum of 1 refuses before a handler runs).
 ///
 /// `pub` because the expression is one the boundary walk cannot apply — a character-class
 /// INTERSECTION is not syntax its engine compiles, and a pattern it cannot compile is treated
@@ -2141,11 +2149,10 @@ pub fn scaling_plan_names_path() -> String {
 /// a LIST of it included.
 pub fn satisfies_scaling_plan_name_pattern(value: &str) -> bool {
     !value.is_empty()
-        && value
-            .chars()
-            .all(|character| {
-                !character.is_control() && !SCALING_PLAN_NAME_EXCLUDED.contains(&character)
-            })
+        && value.chars().all(|character| {
+            SCALING_PLAN_NAME_PRINTABLE.contains(&character)
+                && !SCALING_PLAN_NAME_EXCLUDED.contains(&character)
+        })
 }
 
 /// Refuse a scaling-plan name outside `ScalingPlanName`'s modelled `@pattern`, naming
@@ -2159,22 +2166,40 @@ pub fn satisfies_scaling_plan_name_pattern(value: &str) -> bool {
 /// refuses before a handler runs, and `Err` carries the whole
 /// `N validation error(s) detected: …` envelope those refusals are serialized in.
 pub fn check_scaling_plan_name(member_path: &str, value: &str) -> Result<(), String> {
-    use ::aws_smithy_schema_server::constraints::{envelope, Violation, ViolationKind};
+    use ::aws_smithy_schema_server::constraints::envelope;
 
-    if satisfies_scaling_plan_name_pattern(value) {
+    let Some(violation) = scaling_plan_name_pattern_violation(member_path, value) else {
         return Ok(());
-    }
-    let violation = Violation {
-        path: member_path.to_string(),
-        kind: ViolationKind::Pattern(SCALING_PLAN_NAME_PATTERN.to_string()),
-        // The offending value, echoed from the request: a name past the member's
-        // modelled maximum never reaches here, since the framework refuses its
-        // `@length` first.
-        value: Some(value.to_string()),
-        sensitive: false,
     };
     // One member outside one pattern is one violation, so the envelope always renders.
     Err(envelope(&[violation]).unwrap_or_default())
+}
+
+/// The violation a `ScalingPlanName` outside the shape's modelled `@pattern` earns at
+/// `member_path`, and `None` for a value the pattern admits.
+///
+/// THE one derivation of that violation, because the same requirement is reported from two
+/// places: a handler refuses a request nothing else was wrong with
+/// ([`check_scaling_plan_name`]), and the front door states it beside the clauses the
+/// boundary walk wrote for a request that ALSO broke a constraint that walk does apply
+/// (`crate::service::unapplied_name_pattern`) — one request breaking both earns one clause
+/// each, in one counted refusal.
+pub fn scaling_plan_name_pattern_violation(
+    member_path: &str,
+    value: &str,
+) -> Option<::aws_smithy_schema_server::constraints::Violation> {
+    use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
+
+    if satisfies_scaling_plan_name_pattern(value) {
+        return None;
+    }
+    Some(Violation {
+        path: member_path.to_string(),
+        kind: ViolationKind::Pattern(SCALING_PLAN_NAME_PATTERN.to_string()),
+        // The offending value, echoed from the request.
+        value: Some(value.to_string()),
+        sensitive: false,
+    })
 }
 
 /// Refuse a `ScalingPlanNames` list whose ENTRIES are not all inside `ScalingPlanName`'s

@@ -65,6 +65,10 @@ pub(super) fn as_stated(
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
+    // The one expression this model declares is one the boundary walk cannot apply, so the
+    // clause a value outside it earns is added here, beside the clauses that walk did write
+    // and ahead of the bounds it wrote them for (`super::unapplied_name_pattern`).
+    let violations = super::unapplied_name_pattern::also_stating_the_unapplied_pattern(violations);
     // The one thing restated on a clause that is NOT grouped, applied before the grouping so
     // the two cannot disagree: the order an enumerated type's values are listed in.
     let listed: Vec<Violation> = violations

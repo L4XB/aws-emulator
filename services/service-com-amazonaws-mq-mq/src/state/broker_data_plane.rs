@@ -4,14 +4,26 @@
 //! broker behind that socket, and the address the control plane publishes for it.
 //!
 //! RULE: an endpoint a service advertises for a wire protocol is an address the service
-//! ANSWERS that protocol on. A name under Amazon MQ's own DNS zone resolves to nothing on
-//! the machine this emulator runs on, so a broker that reported one published an address
-//! no client could reach — the one thing a published endpoint must never be. So every
-//! broker whose engine speaks a wire this emulator serves is given a socket of the
-//! EMULATOR's own, opened through the core (`engine.listeners().tcp`, which owns the
-//! socket, the bind interface, the port range, the TLS and the connection caps), and the
-//! address that socket answers on is what the broker's one `BrokerInstance` publishes for
-//! that protocol.
+//! ANSWERS that protocol on, and that a client of it can OPEN A CONNECTION to. A name under
+//! Amazon MQ's own DNS zone resolves to nothing on the machine this emulator runs on, so a
+//! broker that reported one published an address no client could reach — the one thing a
+//! published endpoint must never be. So every broker whose engine speaks a wire this emulator
+//! serves is given a socket of the EMULATOR's own, opened through the core
+//! (`engine.listeners().tcp`, which owns the socket, the bind interface, the port range, the
+//! TLS and the connection caps), and the address that socket answers on is what the broker's
+//! one `BrokerInstance` publishes for its protocols.
+//!
+//! That address is answered at BOTH ends of the plane: the socket the core accepts a client of
+//! the host on, and the connection a client running INSIDE this emulator opens to the very
+//! address the control plane published — a program on a machine this emulator stood up, which
+//! holds no host socket at all and reaches a plane through the register of the planes this
+//! emulator has opened ([`::service_common::dialable_data_planes`]). A broker whose address
+//! was absent from that register published an endpoint such a client was REFUSED at, however
+//! faithfully the socket itself answered.
+//!
+//! The HOST the address names is a host the certificate the socket presents carries
+//! ([`super::broker_tls_identity`]), because a published TLS endpoint is verified as well as
+//! dialled.
 //!
 //! Which wire an engine is served is [`ServedWire`]: a RabbitMQ broker's clients speak
 //! AMQP 0-9-1 ([`super::rabbitmq_plane::amqp_session`]) and an ActiveMQ broker's clients
@@ -25,9 +37,10 @@
 //! id, and dropping it (the delete) closes the port and severs every connection on it.
 //!
 //! An ActiveMQ broker's OTHER published protocols (OpenWire, AMQP 1.0, MQTT and the
-//! WebSocket transport) are not answered here, so such a broker keeps publishing the ports
-//! Amazon MQ publishes for them under the host this emulator answers on rather than an
-//! address that would answer the wrong protocol.
+//! WebSocket transport) are published at that same socket — one socket carrying the broker's
+//! protocols, as an ActiveMQ `auto` transport connector serves several of them on one port —
+//! so every endpoint a RUNNING broker publishes is an address a client reaches it at and
+//! completes its TLS handshake on, whichever of those wires is answered behind it.
 //!
 //! The broker's WEB CONSOLE is a socket of its own, opened here beside the wire and served
 //! by [`super::broker_console`]: `consoleURL` is an address an operator opens, so it is the
@@ -37,6 +50,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::rabbitmq_plane::message_broker::MessageBroker;
 use super::*;
+
+/// The service that opened a broker's planes, as the register of the data planes this emulator
+/// has opened names the one answering at an address ([`::service_common::dialable_data_planes`]):
+/// this service's own SigV4 signing name.
+pub(super) const SERVED_BY: &str = "mq";
 
 /// The address a broker's own socket answers on, as the control plane publishes it.
 ///
@@ -57,7 +75,13 @@ pub struct ServedAddress {
 /// cannot drift on what a client is told to dial.
 pub fn served_address_of(listener: &::emulator_server::ResourceListener) -> ServedAddress {
     let authority = ::service_common::data_plane_addressing::listener_authority(listener);
-    let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
+    // The host the CERTIFICATE this socket presents names for the interface it is bound on
+    // ([`super::broker_tls_identity`]): a published endpoint is dialled AND verified as given,
+    // so the host it names has to be one that certificate carries, and the socket's own address
+    // is what is left where it carries none.
+    let host = super::broker_tls_identity::tls_identified_host(
+        ::service_common::data_plane_addressing::host_only(&authority),
+    );
     let port = ::service_common::data_plane_addressing::addressed_port(Some(&authority))
         .and_then(|port| u16::try_from(port).ok())
         .unwrap_or_else(|| listener.port());
@@ -104,6 +128,11 @@ pub struct BrokerDataPlane {
     broker: SharedMessageBroker,
     /// The socket itself. Never read: it is held because dropping it closes the port.
     _listener: ::emulator_server::ResourceListener,
+    /// The record that resolves this broker's published address for a CLIENT OF THIS EMULATOR —
+    /// a program running on a machine this emulator stood up, which opens no host socket
+    /// ([`::service_common::dialable_data_planes`]). Never read: it is held because dropping it
+    /// withdraws the address, exactly as dropping the listener closes the port.
+    _dialable: Option<::service_common::dialable_data_planes::OpenedPlanes>,
 }
 
 impl std::fmt::Debug for BrokerDataPlane {
@@ -190,7 +219,7 @@ pub async fn serve_broker<Eng: Send + Sync + 'static>(
     let message_broker = SharedMessageBroker::default();
 
     // The console first: it is served for every broker, whichever wire its engine speaks.
-    match super::broker_console::open_broker_console(&listeners, state, broker_id).await {
+    match super::broker_console::open_broker_console(engine, &listeners, state, broker_id).await {
         Some(console) => {
             let mut store = state.lock();
             // A broker DELETED while the port was being bound is a broker whose console
@@ -230,14 +259,31 @@ pub async fn serve_broker<Eng: Send + Sync + 'static>(
     //
     // Which server answers is the broker's ENGINE's wire; the socket, its TLS and its caps
     // are the core's either way.
-    let opened = match wire {
+    let upgrader = listeners.tls_upgrader().ok();
+    let (opened, plane) = match wire {
         ServedWire::Amqp091 => {
-            let handler = super::rabbitmq_plane::amqp_session::AmqpWire::new(socket);
-            ::tokio::spawn(async move { listeners.tcp(handler).await.ok() }).await
+            let handler = Arc::new(super::rabbitmq_plane::amqp_session::AmqpWire::new(socket));
+            let plane = ::service_common::dialable_data_planes::served_in_process(
+                Arc::clone(&handler),
+                upgrader,
+            );
+            let listening = ::service_common::dialable_data_planes::SharedHandler(handler);
+            (
+                ::tokio::spawn(async move { listeners.tcp(listening).await.ok() }).await,
+                plane,
+            )
         }
         ServedWire::Stomp => {
-            let handler = super::activemq_plane::stomp_session::StompWire::new(socket);
-            ::tokio::spawn(async move { listeners.tcp(handler).await.ok() }).await
+            let handler = Arc::new(super::activemq_plane::stomp_session::StompWire::new(socket));
+            let plane = ::service_common::dialable_data_planes::served_in_process(
+                Arc::clone(&handler),
+                upgrader,
+            );
+            let listening = ::service_common::dialable_data_planes::SharedHandler(handler);
+            (
+                ::tokio::spawn(async move { listeners.tcp(listening).await.ok() }).await,
+                plane,
+            )
         }
     };
     let Some(listener) = opened.ok().flatten() else {
@@ -249,6 +295,24 @@ pub async fn serve_broker<Eng: Send + Sync + 'static>(
         return;
     };
     let endpoint = served_address_of(&listener);
+    // The address a CLIENT OF THIS EMULATOR reaches this broker at: a program running on a
+    // machine this emulator stood up opens no host socket, so the connection it makes to the
+    // address the control plane published is a pipe whose other end this broker's own wire
+    // serves ([`::service_common::dialable_data_planes`]). Recorded under the published address
+    // and under the socket's own, so a client dialling either spelling reaches the broker.
+    let dialable = ::service_common::dialable_data_planes::DialablePlanes::of(shared).map(|planes| {
+        planes.opening(
+            [
+                ::service_common::data_plane_addressing::host_port_authority(
+                    &endpoint.host,
+                    endpoint.port,
+                ),
+                ::service_common::data_plane_addressing::listener_authority(&listener),
+            ],
+            SERVED_BY,
+            &plane,
+        )
+    });
     let mut store = state.lock();
     // As for the console above: a broker deleted while the port was being bound takes no
     // handle, so no socket outlives the record it belongs to.
@@ -268,6 +332,7 @@ pub async fn serve_broker<Eng: Send + Sync + 'static>(
             endpoint,
             broker: message_broker,
             _listener: listener,
+            _dialable: dialable,
         },
     );
 }

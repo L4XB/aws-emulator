@@ -35,6 +35,11 @@ pub(crate) fn authorization(region: &str) -> String {
 pub(crate) struct Mq {
     router: MultiServiceRouter,
     region: String,
+    /// The one shared engine this emulator's services hold their state in, kept so a case
+    /// about what this emulator OPENED for a resource — the data planes a client of it may
+    /// dial (`service_common::dialable_data_planes`) — can read the same engine the service
+    /// records them in.
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Mq {
@@ -42,11 +47,19 @@ impl Mq {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(service_com_amazonaws_mq_mq::EmulatedService::new(engine));
+        router.register_service(service_com_amazonaws_mq_mq::EmulatedService::new(Arc::clone(
+            &engine,
+        )));
         Self {
             router,
             region: region.to_string(),
+            engine,
         }
+    }
+
+    /// The shared engine this emulator is built on.
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
     }
 
     pub(crate) async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {

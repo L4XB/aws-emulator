@@ -109,7 +109,7 @@ const RESULTS_OF_A_REACHED_QUEUE: [&str; 2] = ["OK", "No records processed"];
 const MARKER: &str = "declared-after-the-stack";
 
 /// The address the core binds its listeners on by default, which is the address a broker of
-/// this emulator publishes and the only one this suite dials.
+/// this emulator answers at and the only one this suite dials.
 const LOOPBACK: &str = "127.0.0.1";
 
 /// How long one dial of the broker's published console waits for an answer. Generous: it fails
@@ -717,10 +717,23 @@ async fn a_stack_deployed_mapping_records_its_connect_failure_until_the_queue_is
         .unwrap_or_default()
         .to_string();
     let (host, port) = authority_of(case, &console);
-    assert_eq!(
-        host, LOOPBACK,
-        "case {case:?}: the published console must be an address this emulator answers on, got \
-         {console:?}"
+    // The published host names the interface this emulator answers on — by an address of it, or
+    // by the name the certificate those sockets present carries for it, which is what a client
+    // that verifies the identity of the host it dialled needs. The spellings of that one
+    // interface are the reading
+    // `service_common::data_plane_addressing::names_the_loopback_interface` holds; this suite
+    // names them here because the router's tests link no such crate.
+    let names_this_machine = host == LOOPBACK
+        || host.eq_ignore_ascii_case("localhost")
+        || host == "[::1]"
+        || host == "::1"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    assert!(
+        names_this_machine,
+        "case {case:?}: the published console must name the interface this emulator answers on, \
+         got {console:?}"
     );
 
     // The credential the broker's user was configured from, which is what a management client

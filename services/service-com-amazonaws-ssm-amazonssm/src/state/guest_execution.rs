@@ -653,6 +653,14 @@ struct MachineAccess {
     listening: Option<
         ::std::sync::Arc<dyn ::service_common::guest_machine_listeners::MachineListeners>,
     >,
+    /// The DATA PLANES this emulator has opened, by the address each was published at
+    /// ([`::service_common::dialable_data_planes`]): what a connection a program of this guest
+    /// opens to the endpoint a control plane published for a resource reaches. A program inside
+    /// a VPC dials such an endpoint exactly as it is advertised, and the plane behind it is
+    /// served in THIS process rather than on a socket of the machine, so this register is what
+    /// carries the connection. `None` for an engine that vends no such records, whose addresses
+    /// answer nowhere.
+    dialable: Option<::service_common::dialable_data_planes::DialablePlanes>,
 }
 
 impl ::std::fmt::Debug for MachineAccess {
@@ -712,6 +720,11 @@ impl MachineAccess {
                 // is listening on the port
                 // ([`::service_common::guest_machine_listeners`]).
                 .listening_with(self.listening.clone())
+                // ... and reaching the DATA PLANES this emulator has opened at the addresses
+                // their control planes published, which is what a program of this guest dials
+                // when it connects to a resource's endpoint
+                // ([`::service_common::dialable_data_planes`]).
+                .dialing_opened_planes(self.dialable.clone())
                 // ... and the queue polls of this delivery drawing their wait from the one
                 // allowance the AWS CLI beside it draws from
                 // ([`::service_common::guest_queue_polls`]).
@@ -767,6 +780,10 @@ fn machine_access<Eng: Send + Sync + 'static>(
         // connection to one's own machine never leaves it, so what is listening there is the
         // whole of what decides it ([`ec2_store::guest_machine_listeners`]).
         listening: ec2_store::guest_machine_listeners(engine, instance_id),
+        // ... and the planes this emulator has OPENED for the account's resources, so an
+        // endpoint a control plane published is an address a program of this guest can open a
+        // connection to rather than one nothing answers at.
+        dialable: ::service_common::dialable_data_planes::DialablePlanes::of(engine),
     }
 }
 

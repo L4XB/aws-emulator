@@ -401,6 +401,37 @@ def PEM_cert_to_DER_cert(pem_cert_string):
     return base64.decodebytes(body.encode("ascii", "strict"))
 
 
+def _decode_certificate(der_cert_bytes):
+    """The FIELDS the certificate `der_cert_bytes` carries, as the standard library reports a
+    peer's certificate.
+
+    What a client that verifies NOTHING reads a certificate's own names with: such a session
+    reports no parsed certificate at all (`getpeercert()` answers the empty mapping then), so a
+    program holding the certificate's bytes reads the names it covers through here. The reading
+    is the runtime's own X.509 reader, the one a negotiated session's certificate is reported
+    by, so both report the same fields for the same certificate.
+
+    Bytes that are no certificate raise this module's own error, as a layer asked to decode one
+    does.
+    """
+    try:
+        read = _socket._stream_certificate_fields(der_cert_bytes)
+    except OSError as failed:
+        raise SSLError(str(failed)) from None
+    return _certificate_fields(read)
+
+
+def _decode_certificate_file(path):
+    """The same fields, for a certificate held in the PEM file `path`.
+
+    The file is the caller's own; nothing of the HOST is read, because a path of a program of
+    this runtime is served out of its own storage.
+    """
+    with open(path, "rb") as handle:
+        text = handle.read().decode("ascii", "replace")
+    return _decode_certificate(PEM_cert_to_DER_cert(text))
+
+
 def _certificate_fields(read):
     """The fields of the peer's certificate, as the standard library reports them.
 
@@ -1346,6 +1377,18 @@ def nid2obj(nid):
         if number == held[0]:
             return held
     raise ValueError("unknown NID %i" % (number,))
+
+
+def _test_decode_cert(path):
+    """The fields the PEM certificate in the file `path` carries, as the extension's own
+    `_test_decode_cert` answers them.
+
+    The reading is the layer's own (`ssl._decode_certificate_file`), which is the reader a
+    negotiated session's peer certificate is reported by — so a program that reads a
+    certificate's alternative names this way, which is what a client that verifies nothing has
+    to do, is answered the very fields a verifying client reads off `getpeercert()`.
+    """
+    return _layer._decode_certificate_file(path)
 
 
 def get_default_verify_paths():

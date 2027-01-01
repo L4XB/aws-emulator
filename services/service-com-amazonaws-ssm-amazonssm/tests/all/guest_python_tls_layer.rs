@@ -174,3 +174,95 @@ async fn an_inline_program_imports_the_tls_layer_and_its_extension_module() {
         );
     }
 }
+
+/// RULE: a program of the guest reads a CERTIFICATE's own fields off it — the alternative
+/// names among them — through the extension call the standard library publishes for that
+/// (`_ssl._test_decode_cert`), because a client that verifies nothing is reported no parsed
+/// certificate by its session and has the certificate's bytes alone to go on. That is exactly
+/// the position an in-VPC probe of a published endpoint's TLS identity is in: it reads the
+/// certificate presented there and matches the names it carries against the host it dialled, so
+/// a guest that cannot read those names can reach no verdict about any endpoint.
+///
+/// The certificate decoded is the one every address of this emulator presents, so what the
+/// program prints can be held against the names that certificate really carries.
+#[tokio::test]
+async fn a_program_reads_a_certificates_alternative_names_through_the_extension() {
+    let case = "the certificate a published address presents";
+    let emulator = Emulator::new();
+    let instance = node(&emulator, case, "guest-tls-certificate-role").await;
+    let pem = emulator_server::TlsCertificateAuthority::for_this_process().pem();
+
+    // The program carries the certificate itself, writes it where a program of this machine
+    // writes a file, and reads its fields back off that file — which is what the extension
+    // call takes.
+    let mut program = vec![
+        "import json, ssl, _ssl".to_string(),
+        "pem = '''".to_string(),
+    ];
+    program.extend(pem.lines().map(str::to_string));
+    program.push("'''".to_string());
+    program.extend(
+        [
+            "path = '/tmp/presented.pem'",
+            "open(path, 'w').write(pem.strip() + '\\n')",
+            "fields = _ssl._test_decode_cert(path)",
+            "names = [value for kind, value in fields.get('subjectAltName', ()) if kind == 'DNS']",
+            "print(json.dumps({",
+            "    'dns': sorted(names),",
+            "    'subject': bool(fields.get('subject')),",
+            "    'decoded': _ssl._test_decode_cert(path) == fields,",
+            "}))",
+        ]
+        .iter()
+        .map(|line| (*line).to_string()),
+    );
+    let script = program_script(
+        &program
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<&str>>(),
+    );
+    let lines: Vec<&str> = script.iter().map(String::as_str).collect();
+    let command_id = send(&emulator, case, &instance, &lines).await;
+    finish_due(&emulator, &command_id);
+    let answered = finished(&emulator, case, &command_id, &instance).await;
+    assert_eq!(
+        (
+            answered["Status"].as_str(),
+            answered["ResponseCode"].as_i64()
+        ),
+        (Some("Success"), Some(0)),
+        "case {case:?}: the program must import and run to its end, got {answered}"
+    );
+    let written = answered["StandardOutputContent"]
+        .as_str()
+        .unwrap_or_default();
+    let document: Value = serde_json::from_str(last_line(written)).unwrap_or_else(|failed| {
+        panic!(
+            "case {case:?}: expected one JSON line from the program, got {written:?} with {:?}: \
+             {failed}",
+            answered["StandardErrorContent"].as_str().unwrap_or_default()
+        )
+    });
+    // The loopback zone is the name this emulator's own certificate carries for the interface
+    // its listeners are bound on, which is the host its published addresses name.
+    let dns: Vec<&str> = document["dns"]
+        .as_array()
+        .map(|names| {
+            names
+                .iter()
+                .map(|name| name.as_str().unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        dns.contains(&service_common::data_plane_addressing::LOOPBACK_ZONE),
+        "case {case:?}: expected the names the presented certificate carries, got {document}"
+    );
+    assert_eq!(
+        (document["subject"].as_bool(), document["decoded"].as_bool()),
+        (Some(true), Some(true)),
+        "case {case:?}: expected the certificate's own fields, read the same way each time, got \
+         {document}"
+    );
+}

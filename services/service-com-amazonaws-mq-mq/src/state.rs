@@ -35,6 +35,8 @@ mod broker_configuration;
 mod broker_console;
 /// The socket a broker's clients connect to, and the address published for it.
 mod broker_data_plane;
+/// The host a broker publishes a TLS endpoint under: one the presented certificate names.
+mod broker_tls_identity;
 /// Whether a broker takes part in cross-Region data replication, and in which role.
 mod broker_data_replication;
 /// Where a client reaches a running broker: its console and its wire endpoints.
@@ -66,6 +68,7 @@ pub use broker_data_replication::*;
 pub use broker_endpoints::*;
 pub use broker_published_values::*;
 pub use broker_restart::*;
+pub use broker_tls_identity::*;
 pub use configuration_document::*;
 pub use configuration_sanitizer::*;
 pub use configuration_syntax::*;

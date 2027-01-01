@@ -131,27 +131,23 @@ fn published_endpoint(case: &str, described: &Value, scheme: &str) -> String {
     matching[0].clone()
 }
 
-/// Assert the published endpoint is an address of THIS machine and that this emulator
-/// answers the TLS the published scheme promises on it.
+/// Assert the published endpoint names the interface THIS machine answers on and that this
+/// emulator answers the TLS the published scheme promises on it.
 async fn the_endpoint_answers(case: &str, endpoint: &str) {
     let (host, port) = authority_of(case, endpoint);
-    // A client resolves the host before it dials: an address of this machine is what it
-    // can reach, and a composed name is what it cannot. So the published host has to BE an
-    // address, and a loopback one, which is the interface the core binds on by default.
-    let address: IpAddr = host.parse().unwrap_or_else(|_| {
-        panic!(
-            "case {case:?}: the published host must be an address this emulator answers on, got \
-             {endpoint:?}"
-        )
-    });
-    assert!(
-        address.is_loopback(),
-        "case {case:?}: the published host must be an address of this machine, got {endpoint:?}"
-    );
-    // The loopback interface the published address names, of the family it named it in.
+    // A client resolves the host before it dials and then VERIFIES the certificate against
+    // it, so the published host has to name the interface the core binds on — the loopback
+    // interface, by an address of it or by the name the certificate those sockets present
+    // carries for it — and a composed name of a zone nothing here serves is what it must
+    // never be.
+    crate::activemq_data_plane::assert_published_on_this_machine(case, &host);
+    let address: Option<IpAddr> = host.trim_matches(['[', ']']).parse().ok();
+    // The loopback interface the published host names, of the family it named it in; a host
+    // that is a NAME of that interface is dialled at its IPv4 address, which is where the
+    // core binds unless the operator names another.
     let tcp = match address {
-        IpAddr::V4(_) => TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await,
-        IpAddr::V6(_) => TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await,
+        Some(IpAddr::V6(_)) => TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await,
+        Some(IpAddr::V4(_)) | None => TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await,
     };
     let tcp = tcp.unwrap_or_else(|error| {
         panic!("case {case:?}: {endpoint:?} must accept a connection, got {error}")

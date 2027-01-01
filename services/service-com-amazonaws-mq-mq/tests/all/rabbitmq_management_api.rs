@@ -195,11 +195,7 @@ async fn running_broker(mq: &Mq, case: &str, name: &str, engine: &str) -> (Strin
         "case {case:?}: a RUNNING broker publishes an https console URL, got {console_url:?}"
     );
     let (host, port) = authority_of(case, &console_url);
-    assert_eq!(
-        host, LOOPBACK,
-        "case {case:?}: the published console must be an address this emulator answers on, got \
-         {console_url:?}"
-    );
+    crate::activemq_data_plane::assert_published_on_this_machine(case, &host);
     (broker_id, port)
 }
 

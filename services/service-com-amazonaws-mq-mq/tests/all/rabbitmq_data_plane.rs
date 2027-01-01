@@ -34,11 +34,8 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use crate::activemq_data_plane::assert_published_on_this_machine;
 use crate::broker_lifecycle::{create_body, string_at, Mq};
-
-/// The address the core binds its listeners on by default, which is the address a
-/// broker of this emulator publishes and the only one these cases dial.
-const LOOPBACK: &str = "127.0.0.1";
 
 /// The frame size this suite's client negotiates, which is the one the broker offers.
 const FRAME_MAX: usize = 131_072;
@@ -167,11 +164,7 @@ impl Session {
         username: &str,
         password: &str,
     ) -> Result<Self, u16> {
-        assert_eq!(
-            host, LOOPBACK,
-            "case {case:?}: the published endpoint must be this machine's loopback address, got \
-             {host:?}"
-        );
+        assert_published_on_this_machine(case, host);
         let tcp = TcpStream::connect(("127.0.0.1", port))
             .await
             .unwrap_or_else(|error| {
@@ -823,10 +816,7 @@ fn arguments(entries: &[(&str, AMQPValue)]) -> FieldTable {
 async fn the_published_amqps_endpoint_answers_amqp_to_the_brokers_users() {
     let mq = Mq::new("us-east-1");
     let (_, host, port) = running_rabbitmq_broker(&mq, "plane-auth").await;
-    assert_eq!(
-        host, LOOPBACK,
-        "the published endpoint must be an address on this machine, got {host:?}"
-    );
+    assert_published_on_this_machine("the published endpoint", &host);
 
     // The broker's own user opens a session, and it serves the whole handshake.
     let session = Session::open("the broker's user", &host, port, USERNAME, PASSWORD)

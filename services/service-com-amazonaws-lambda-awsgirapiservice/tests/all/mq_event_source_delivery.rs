@@ -77,10 +77,6 @@ const ABSENT_QUEUE: &str = "esm-absent";
 /// and the one the `rmqMessagesByQueue` key names the queue inside.
 const VIRTUAL_HOST: &str = "/";
 
-/// The address the core binds its listeners on by default, which is the address a broker of
-/// this emulator publishes and the only one this suite dials.
-const LOOPBACK: &str = "127.0.0.1";
-
 /// The `contentType` every publish below sets, which the handler asserts it was handed.
 const CONTENT_TYPE: &str = "application/json";
 
@@ -838,15 +834,18 @@ impl Publisher {
     /// channel.
     ///
     /// The address dialled is the one the control plane published for the broker, which the
-    /// core binds on the loopback interface by default: that is asserted before anything is
-    /// dialled, and the dial itself names the loopback literal, so this client can only ever
-    /// reach a port THIS process opened.
+    /// core binds on the loopback interface by default: that the published host NAMES that
+    /// interface — by an address of it, or by the name the certificate those sockets present
+    /// carries for it — is asserted before anything is dialled, and the dial itself names the
+    /// loopback literal, so this client can only ever reach a port THIS process opened.
     async fn open(case: &str, host: &str, port: u16) -> Self {
-        assert_eq!(
-            host, LOOPBACK,
-            "case {case:?}: the published endpoint must be this machine's loopback address, got \
-             {host:?}"
+        assert!(
+            service_common::data_plane_addressing::names_the_loopback_interface(host),
+            "case {case:?}: the published endpoint must name the interface this emulator answers \
+             on, got {host:?}"
         );
+        // The target is this machine's loopback address, named here as the literal the
+        // assertion above held the published host to an interface of.
         let tcp = TcpStream::connect(("127.0.0.1", port))
             .await
             .unwrap_or_else(|error| {

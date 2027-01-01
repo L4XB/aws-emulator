@@ -55,6 +55,11 @@ pub struct BrokerConsole {
     endpoint: ServedAddress,
     /// The socket itself. Never read: it is held because dropping it closes the port.
     _listener: ::emulator_server::ResourceListener,
+    /// The record that resolves this console's published address for a CLIENT OF THIS
+    /// EMULATOR — a program running on a machine this emulator stood up, which opens no host
+    /// socket ([`::service_common::dialable_data_planes`]). Never read: it is held because
+    /// dropping it withdraws the address, exactly as dropping the listener closes the port.
+    _dialable: Option<::service_common::dialable_data_planes::OpenedPlanes>,
 }
 
 impl std::fmt::Debug for BrokerConsole {
@@ -81,7 +86,8 @@ impl BrokerConsole {
 ///
 /// Called by [`super::serve_broker`] once the record is stored, with the listeners the core
 /// vends.
-pub(super) async fn open_broker_console(
+pub(super) async fn open_broker_console<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     listeners: &::std::sync::Arc<::emulator_server::Listeners>,
     state: &::engine::ServiceState<ComAmazonawsMqMqState>,
     broker_id: &str,
@@ -90,6 +96,7 @@ pub(super) async fn open_broker_console(
         state: state.clone(),
         broker_id: broker_id.to_string(),
     });
+    let upgrader = listeners.tls_upgrader().ok();
     let listeners = ::std::sync::Arc::clone(listeners);
     // Opened on a task of its OWN, for the same reason the broker's wire socket is: a
     // runtime that cannot bind a socket at all — one built with no IO driver, which is what
@@ -110,12 +117,158 @@ pub(super) async fn open_broker_console(
     })
     .await;
     let listener = opened.ok().flatten()?;
+    // The core's own reading of the address it bound ([`served_address_of`]), shared
+    // with the broker's wire socket so the two cannot drift on what a client dials.
+    let endpoint = served_address_of(&listener);
     Some(BrokerConsole {
-        // The core's own reading of the address it bound ([`served_address_of`]), shared
-        // with the broker's wire socket so the two cannot drift on what a client dials.
-        endpoint: served_address_of(&listener),
+        // A CLIENT OF THIS EMULATOR — the program of a machine this emulator stood up, which
+        // opens no host socket — reaches this console at the very address `consoleURL`
+        // publishes, through the register of the planes this emulator has opened: a connection
+        // it opens there is a pipe whose other end is served by the same answer the socket
+        // above serves ([`console_connections`]).
+        _dialable: dialable_console(engine, state, broker_id, upgrader, &endpoint),
+        endpoint,
         _listener: listener,
     })
+}
+
+/// Record the console's published address as one a client of this emulator may open a
+/// connection to, answering the record that holds it — dropped with the console, which
+/// withdraws the address.
+///
+/// `None` for an engine that vends no such register, in which case the console answers on its
+/// socket alone, which is the position every address was in before one existed.
+fn dialable_console<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    state: &::engine::ServiceState<ComAmazonawsMqMqState>,
+    broker_id: &str,
+    upgrader: Option<::emulator_server::TlsUpgrader>,
+    endpoint: &ServedAddress,
+) -> Option<::service_common::dialable_data_planes::OpenedPlanes> {
+    let planes = ::service_common::dialable_data_planes::DialablePlanes::of(engine)?;
+    let plane = ::service_common::dialable_data_planes::served_in_process(
+        ::std::sync::Arc::new(ConsoleConnections {
+            state: state.clone(),
+            broker_id: broker_id.to_string(),
+            upgrader,
+        }),
+        // The handler reads byte 0 itself, so a connection that opens with the TLS handshake
+        // an `https://` console URL promises is upgraded there rather than here.
+        None,
+    );
+    Some(planes.opening(
+        [::service_common::data_plane_addressing::host_port_authority(
+            &endpoint.host,
+            endpoint.port,
+        )],
+        SERVED_BY,
+        &plane,
+    ))
+}
+
+/// Serves ONE broker's web console to a CLIENT OF THIS EMULATOR: a program of a machine this
+/// emulator stood up opens a connection to the address `consoleURL` publishes, and what answers
+/// it is the same decision the core's own listener serves ([`console_response`]).
+///
+/// The connection is a pipe inside this process rather than a socket, so the TLS an `https://`
+/// console URL promises is negotiated here out of the core's own TLS server
+/// ([`::service_common::in_band_tls`], which reads byte 0 and upgrades a handshake), and the
+/// HTTP/1.1 written on it is framed by the maintained server this workspace frames its other
+/// in-process endpoints with.
+struct ConsoleConnections {
+    /// The control plane's store, so the page and the sign-in read the broker as it is NOW.
+    state: ::engine::ServiceState<ComAmazonawsMqMqState>,
+    /// Which broker this console belongs to.
+    broker_id: String,
+    /// The core's TLS server, lent to this plane so the handshake is terminated with the
+    /// certificate every address of this process presents — the certificate whose own names
+    /// the published host is read from ([`super::broker_tls_identity`]).
+    upgrader: Option<::emulator_server::TlsUpgrader>,
+}
+
+impl ::emulator_server::NativeHandler for ConsoleConnections {
+    fn serve(
+        &self,
+        conn: ::emulator_server::ListenerConn,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        let state = self.state.clone();
+        let broker_id = self.broker_id.clone();
+        let upgrader = self.upgrader.clone();
+        Box::pin(async move { serve_console_connection(state, broker_id, upgrader, conn).await })
+    }
+}
+
+/// Serve one connection opened to a broker's published console address until the client closes
+/// it: the TLS handshake first where the client opened with one, then every request written on
+/// it, each answered from the store.
+async fn serve_console_connection(
+    state: ::engine::ServiceState<ComAmazonawsMqMqState>,
+    broker_id: String,
+    upgrader: Option<::emulator_server::TlsUpgrader>,
+    conn: ::emulator_server::ListenerConn,
+) {
+    let Some(conn) = ::service_common::in_band_tls::negotiated(conn, upgrader).await else {
+        return;
+    };
+    let io = ::hyper_util::rt::TokioIo::new(conn);
+    let service = ::hyper::service::service_fn(move |request: ::http::Request<_>| {
+        let state = state.clone();
+        let broker_id = broker_id.clone();
+        async move {
+            // A panic anywhere behind this address is CONTAINED here and answered as the
+            // protocol-shaped internal failure, exactly as the core's own listener answers one:
+            // a single request cannot take the connection or the process down with it.
+            let facts = ::emulator_server::RequestFacts::from_request(&request);
+            Ok::<_, ::std::convert::Infallible>(
+                ::emulator_server::contain_panics(
+                    facts,
+                    console_answer(state, broker_id, request),
+                )
+                .await,
+            )
+        }
+    });
+    if let Err(error) = ::hyper::server::conn::http1::Builder::new()
+        .timer(::hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(::std::time::Duration::from_secs(
+            ::emulator_server::listener_caps::HTTP_REQUEST_DEADLINE_SECS,
+        ))
+        .serve_connection(io, service)
+        .await
+    {
+        // A connection the client dropped, or bytes that framed no request at all: it ends
+        // here and takes nothing else with it.
+        ::tracing::debug!(%error, "a connection to a broker console ended before its response");
+    }
+}
+
+/// Answer ONE request a client of this emulator wrote on a console connection, from the same
+/// reading the core's own listener answers with.
+///
+/// The body is read up to the core's per-connection ceiling, so a request larger than this
+/// address accepts is refused rather than buffered.
+async fn console_answer(
+    state: ::engine::ServiceState<ComAmazonawsMqMqState>,
+    broker_id: String,
+    request: ::http::Request<::hyper::body::Incoming>,
+) -> ::http::Response<::http_body_util::Full<::bytes::Bytes>> {
+    use ::http_body_util::BodyExt as _;
+
+    let (parts, body) = request.into_parts();
+    let ceiling =
+        usize::try_from(::emulator_server::listener_caps::MAX_BYTES_PER_CONN).unwrap_or(usize::MAX);
+    let read = ::http_body_util::Limited::new(body, ceiling).collect().await;
+    let Ok(collected) = read else {
+        let refused = page(
+            ::http::StatusCode::PAYLOAD_TOO_LARGE,
+            &refusal_page("The request is larger than this address accepts"),
+            false,
+        );
+        return refused.map(|body| ::http_body_util::Full::new(::bytes::Bytes::from(body)));
+    };
+    let asked = ::http::Request::from_parts(parts, collected.to_bytes().to_vec());
+    console_response(&state, &broker_id, &asked)
+        .map(|body| ::http_body_util::Full::new(::bytes::Bytes::from(body)))
 }
 
 /// Serves ONE broker's web console on the core's listener. The core runs the browser checks

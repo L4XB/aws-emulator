@@ -182,10 +182,12 @@ pub(crate) async fn running_broker(router: &MultiServiceRouter, case: &str) -> (
                 .unwrap_or_default()
                 .to_string();
             let (host, port) = authority_of(case, &console);
-            assert_eq!(
-                host, LOOPBACK,
-                "case {case:?}: the published console must be an address this emulator answers \
-                 on, got {console:?}"
+            // The published host names the interface this emulator answers on — by an address
+            // of it, or by the name the certificate those sockets present carries for it.
+            assert!(
+                service_common::data_plane_addressing::names_the_loopback_interface(&host),
+                "case {case:?}: the published console must name the interface this emulator \
+                 answers on, got {console:?}"
             );
             return (broker_arn, console, port);
         }

@@ -26,14 +26,19 @@
 //! host nothing on this machine resolves, and a broker publishing one would report a healthy
 //! RUNNING data plane at an address pointing away from the emulator. So:
 //!
-//! * a protocol this emulator opens a SOCKET for — the broker's own wire ([`serve_broker`])
-//!   and its web console ([`super::broker_console`]) — is published at that socket's own
-//!   dialable `host:port`, which the CORE assigns, so what a client dials is where the
-//!   broker really answers and no two brokers of one account publish that authority;
-//! * every other protocol is published on the host those sockets are bound on
-//!   ([`served_authority_host`]) and the port Amazon MQ publishes that protocol on — the
-//!   host this emulator was reached at ([`published_broker_host`], read once by the create
-//!   and kept on the record) where the broker has no socket of its own.
+//! * every wire endpoint of a broker this emulator opened a socket for names THAT SOCKET's
+//!   own dialable `host:port` ([`serve_broker`]), and its console URL the address of the
+//!   socket its console is served on ([`super::broker_console`]) — one socket carrying the
+//!   broker's protocols, as an ActiveMQ `auto` transport connector serves several of them on
+//!   one port — so what a client dials is where the broker really answers and no two brokers
+//!   of one account publish that authority;
+//! * the HOST both of them name is the one the certificate those sockets present carries
+//!   ([`super::broker_tls_identity`]): a published TLS endpoint is dialled AND verified as
+//!   given, so a client that checks the server's identity against the host it was told to dial
+//!   finds it among that certificate's own names;
+//! * a broker this emulator could open no socket at all for publishes the port Amazon MQ
+//!   publishes each protocol on, under the host this emulator was reached at
+//!   ([`published_broker_host`], read once by the create and kept on the record).
 //!
 //! The ADDRESS a broker reports for its own network interface (`BrokerInstance$ipAddress`)
 //! is read the same way: the address of the interface this emulator serves that broker on,
@@ -41,16 +46,12 @@
 
 use super::*;
 
-/// One wire protocol a broker serves: the URI scheme a client dials it with, the port
-/// Amazon MQ publishes that protocol on, and whether it is the protocol this emulator
-/// opens a socket of its own for.
+/// One wire protocol a broker serves: the URI scheme a client dials it with and the port
+/// Amazon MQ publishes that protocol on.
 #[derive(Debug, Clone, Copy)]
 struct WireProtocol {
     scheme: &'static str,
     port: u16,
-    /// Whether a broker this emulator opened a socket for serves THIS protocol on it, in
-    /// which case the endpoint published for it is that socket's address.
-    served: bool,
 }
 
 impl WireProtocol {
@@ -75,39 +76,36 @@ impl WireProtocol {
 /// the first endpoint is the broker's primary (OpenWire/JMS) one, which is what a client
 /// that reads one endpoint rather than parsing every URI dials.
 ///
-/// STOMP is the one of these this emulator opens the broker's own socket for
-/// ([`served_wire`]), so its endpoint is that socket's address; the rest name the broker's
-/// own host and the port Amazon MQ publishes that protocol on.
+/// Each of them is published at the ONE socket this emulator opened for the broker
+/// ([`serve_broker`]), which is the address its clients reach it at — one socket carrying
+/// the broker's protocols, as an ActiveMQ `auto` transport connector serves several of them
+/// on one port. The PORT below is the one Amazon MQ publishes the protocol on, which is what
+/// a broker this emulator could open no socket for is left publishing under its own host.
 const ACTIVEMQ_WIRE_PROTOCOLS: &[WireProtocol] = &[
     // OpenWire — the broker's primary wire, which JMS clients connect over.
     WireProtocol {
         scheme: "ssl",
         port: 61_617,
-        served: false,
     },
     // AMQP.
     WireProtocol {
         scheme: "amqp+ssl",
         port: 5_671,
-        served: false,
     },
-    // STOMP, which is the wire this emulator serves an ActiveMQ broker's own socket with.
+    // STOMP.
     WireProtocol {
         scheme: "stomp+ssl",
         port: 61_614,
-        served: true,
     },
     // MQTT.
     WireProtocol {
         scheme: "mqtt+ssl",
         port: 8_883,
-        served: false,
     },
     // WebSocket.
     WireProtocol {
         scheme: "wss",
         port: 61_619,
-        served: false,
     },
 ];
 
@@ -116,7 +114,6 @@ const ACTIVEMQ_WIRE_PROTOCOLS: &[WireProtocol] = &[
 const RABBITMQ_WIRE_PROTOCOLS: &[WireProtocol] = &[WireProtocol {
     scheme: "amqps",
     port: 5_671,
-    served: true,
 }];
 
 /// The port the ActiveMQ Web Console is published on.
@@ -314,13 +311,14 @@ impl Broker {
     /// The endpoint URI this broker publishes for `protocol`.
     ///
     /// A broker this emulator opened a SOCKET for publishes that socket's own address for
-    /// the protocol the socket serves, because an endpoint is an address the broker
-    /// answers on; every other endpoint names the host the broker's sockets are bound on
+    /// EVERY protocol it publishes, because an endpoint is an address a client OPENS A
+    /// CONNECTION to and that socket is the one address the broker answers at. A broker this
+    /// emulator could open no socket for is left with the host its records carry
     /// ([`served_authority_host`]) and the port Amazon MQ publishes that protocol on.
     fn endpoint_of(&self, protocol: WireProtocol) -> String {
         match &self.served_endpoint {
-            Some(served) if protocol.served => protocol.endpoint(&served.host, served.port),
-            _ => protocol.endpoint(self.authority_host(), protocol.port),
+            Some(served) => protocol.endpoint(&served.host, served.port),
+            None => protocol.endpoint(self.authority_host(), protocol.port),
         }
     }
 }

@@ -21363,6 +21363,9 @@ dependencies = [
  "hex",
  "html-escape",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "percent-encoding",
  "quick-xml",
  "rustls",
@@ -21372,6 +21375,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "x509-cert",
 ]
 
 [[package]]

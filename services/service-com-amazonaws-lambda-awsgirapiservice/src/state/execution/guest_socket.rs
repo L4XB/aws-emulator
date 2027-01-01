@@ -671,6 +671,7 @@ impl Sockets {
                 "shutdown" => self.shut(runtime, &asked, within),
                 "tls" => self.secured(runtime, &asked, within),
                 "untls" => self.unsecured(runtime, &asked, within),
+                "certificate" => decoded_certificate(&asked),
                 other => Err(Failure::not_made(format!(
                     "{other} is not a call a handler makes on a socket"
                 ))),
@@ -1709,6 +1710,28 @@ fn client_config() -> Result<::std::sync::Arc<::rustls::ClientConfig>, Failure> 
     .map_err(Failure::tls)
 }
 
+/// The FIELDS of a certificate a program handed this seam, read off the DER it carries: the
+/// same reading a negotiated session reports the peer's certificate in
+/// ([`super::guest_peer_certificate`]), for a program holding a certificate it did not get
+/// from a handshake — the standard library's own `_ssl._test_decode_cert`, which a client
+/// that disabled verification reads a certificate's alternative names with, because a session
+/// that verifies nothing reports no parsed certificate at all.
+///
+/// A reading, not a handshake: nothing is opened, dialled or stored, and bytes that are no
+/// certificate are answered as such rather than with fields nothing carries.
+fn decoded_certificate(asked: &Value) -> Result<Value, Failure> {
+    let encoded = asked
+        .get("certificate")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let der = ::base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| Failure::not_made("the certificate was not carried as base64".to_string()))?;
+    let fields = super::guest_peer_certificate::fields_of(&der)
+        .ok_or_else(|| Failure::tls("the bytes given are no certificate".to_string()))?;
+    Ok(json!({ "certificateFields": fields }))
+}
+
 /// What one negotiated session reports, read off the session itself: the protocol version,
 /// the cipher suite, the protocol ALPN selected, and the certificate the peer presented — both
 /// as the bytes the handshake received and in the FIELDS a program reads off it
@@ -2119,6 +2142,18 @@ def _stream_tls(sock, server_hostname):
 def _stream_untls(sock):
     """Close the TLS session and leave the connection in the clear."""
     return _stream_asked("untls", {"handle": _stream_handle(sock)})
+
+
+def _stream_certificate_fields(der):
+    """The FIELDS the certificate `der` carries, read by the runtime's own X.509 reader.
+
+    What a program holding a certificate it did not get from a handshake reads off it: a
+    session that verifies nothing reports no parsed certificate, so the names such a
+    certificate covers are read here instead. Nothing is opened or dialled — it is a reading
+    of the bytes given.
+    """
+    encoded = _base64.b64encode(bytes(der)).decode("ascii")
+    return _stream_asked("certificate", {"certificate": encoded}).get("certificateFields")
 
 
 class _SocketIO(_io.RawIOBase):

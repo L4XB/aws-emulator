@@ -497,11 +497,7 @@ async fn a_running_broker_publishes_its_console_and_one_endpoint_per_protocol() 
             .trim_start_matches(expected_console_prefix)
             .to_string();
         let console_host = authority_host(case, &console_authority);
-        assert_eq!(
-            console_host, "127.0.0.1",
-            "case {case:?}: expected the console URL to name this machine's loopback address, \
-             got {console_url:?}"
-        );
+        crate::activemq_data_plane::assert_published_on_this_machine(case, &console_host);
         let console_port = console_authority
             .rsplit_once(':')
             .and_then(|(_, port)| port.parse::<u16>().ok())
@@ -512,9 +508,6 @@ async fn a_running_broker_publishes_its_console_and_one_endpoint_per_protocol() 
             "case {case:?}: the console URL a running broker publishes must be an address it \
              answers on, but {console_url:?} accepted no connection: {dialled:?}"
         );
-        // The host every address of this instance names: the one the console names, so the
-        // console and the endpoints agree on where the broker is.
-        let host = console_host.clone();
 
         let endpoints = strings_at(instance, "/endpoints");
         assert_eq!(
@@ -522,26 +515,16 @@ async fn a_running_broker_publishes_its_console_and_one_endpoint_per_protocol() 
             row.protocols.len(),
             "case {case:?}: expected one endpoint per published protocol, got {endpoints:?}"
         );
-        for ((scheme, published_port, served), endpoint) in row.protocols.iter().zip(&endpoints) {
+        for ((scheme, _amazon_port, _served), endpoint) in row.protocols.iter().zip(&endpoints) {
             let prefix = format!("{scheme}://");
             assert!(
                 endpoint.starts_with(&prefix),
                 "case {case:?}: expected an endpoint on {prefix:?}, got {endpoint:?}"
             );
-            if !served {
-                assert_eq!(
-                    endpoint,
-                    &format!("{prefix}{host}:{published_port}"),
-                    "case {case:?}: a protocol this emulator does not answer names the broker's \
-                     own host and the port Amazon MQ publishes it on, got {endpoint:?}"
-                );
-                continue;
-            }
-            // A protocol this emulator answers itself: the endpoint carries the address of
-            // the socket the core opened for the broker — which, being an address the
-            // broker ANSWERS on, is dialled here rather than compared against a hostname.
-            // The suites that speak the protocol on it are `activemq_data_plane` and
-            // `rabbitmq_data_plane`.
+            // Every endpoint carries the address of the socket the core opened for the
+            // broker — which, being an address the broker ANSWERS on, is dialled here rather
+            // than compared against a hostname. The suites that speak a protocol on it are
+            // `activemq_data_plane` and `rabbitmq_data_plane`.
             let authority = endpoint.trim_start_matches(&prefix);
             let (endpoint_host, port) = authority.rsplit_once(':').unwrap_or_else(|| {
                 panic!("case {case:?}: expected the endpoint to name a port, got {endpoint:?}")
@@ -550,13 +533,9 @@ async fn a_running_broker_publishes_its_console_and_one_endpoint_per_protocol() 
                 panic!("case {case:?}: expected the endpoint to name a port, got {endpoint:?}")
             });
             // The core binds its listeners on the operator-chosen interface, which is
-            // loopback by default, so the address a broker publishes is this machine's
-            // own — pinned here, and then dialled as that literal.
-            assert_eq!(
-                endpoint_host, "127.0.0.1",
-                "case {case:?}: expected the endpoint to name this machine's loopback \
-                 address, got {endpoint:?}"
-            );
+            // loopback by default, so the address a broker publishes names this machine's
+            // own interface — pinned here, and then dialled at that interface's address.
+            crate::activemq_data_plane::assert_published_on_this_machine(case, endpoint_host);
             let dialled = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
             assert!(
                 dialled.is_ok(),
@@ -586,11 +565,10 @@ async fn a_running_broker_publishes_its_console_and_one_endpoint_per_protocol() 
                 !address.is_unspecified(),
                 "case {case:?}: expected the address of one interface, got {reported:?}"
             );
-            assert_eq!(
-                reported, host,
-                "case {case:?}: the reported address must be the interface the broker is \
-                 served on, which is the host its addresses name, got {reported:?}"
-            );
+            // The interface the broker is SERVED on, which is the interface its published
+            // addresses name — the published host being the NAME the certificate those
+            // sockets present carries for it, and this the ADDRESS of the same interface.
+            crate::activemq_data_plane::assert_published_on_this_machine(case, reported);
         }
     }
 }
@@ -659,17 +637,7 @@ async fn a_brokers_published_addresses_are_served_by_it() {
                 panic!("case {case:?}: expected an https console URL, got {console_url:?}")
             });
             let console_host = authority_host(&case, console_authority);
-            let address: std::net::IpAddr = console_host.parse().unwrap_or_else(|_| {
-                panic!(
-                    "case {case:?}: expected the console URL to name an address this emulator \
-                     answers on, got {console_url:?}"
-                )
-            });
-            assert!(
-                address.is_loopback(),
-                "case {case:?}: expected the console URL to name this machine's own interface, \
-                 got {console_url:?}"
-            );
+            crate::activemq_data_plane::assert_published_on_this_machine(&case, &console_host);
             assert!(
                 !console_host.contains(&broker_id) && !console_host.contains("amazonaws"),
                 "case {case:?}: a published address must not be a name composed from the \
@@ -711,8 +679,11 @@ async fn a_brokers_published_addresses_are_served_by_it() {
                 let reported = ip_address.clone().unwrap_or_else(|| {
                     panic!("case {case:?}: expected an ipAddress, got {instance:?}")
                 });
-                assert_eq!(
-                    reported, console_host,
+                let address: std::net::IpAddr = reported.parse().unwrap_or_else(|_| {
+                    panic!("case {case:?}: expected an IP address, got {reported:?}")
+                });
+                assert!(
+                    address.is_loopback() && !address.is_unspecified(),
                     "case {case:?}: expected the address of the interface the broker is served \
                      on, got {reported:?}"
                 );
@@ -746,7 +717,6 @@ async fn a_brokers_published_addresses_are_served_by_it() {
             .map(|row| {
                 row.protocols
                     .iter()
-                    .filter(|(_scheme, _port, served)| *served)
                     .map(|(scheme, _port, _served)| *scheme)
                     .collect()
             })
@@ -775,8 +745,10 @@ async fn a_brokers_published_addresses_are_served_by_it() {
 /// Open a TCP connection to the `host:port` a published `https` URL names, which is what an
 /// operator opening it does: a published address nothing answers at accepts no connection.
 ///
-/// The host is held to this machine's loopback address first — the interface the core binds
-/// a listener on unless the operator names another — and the dial then names that literal.
+/// The host is held to the interface this emulator answers on first — the loopback interface
+/// the core binds a listener on unless the operator names another, by an address of it or by
+/// the name the certificate it presents carries for it — and the dial then names that
+/// interface's own address.
 async fn dial(case: &str, url: &str) {
     let authority = url.strip_prefix("https://").unwrap_or(url);
     let (host, port) = authority
@@ -785,10 +757,7 @@ async fn dial(case: &str, url: &str) {
     let port: u16 = port
         .parse()
         .unwrap_or_else(|_| panic!("case {case:?}: expected a port in {url:?}"));
-    assert_eq!(
-        host, "127.0.0.1",
-        "case {case:?}: a case dials only this emulator's own loopback listener, got {url:?}"
-    );
+    crate::activemq_data_plane::assert_published_on_this_machine(case, host);
     let dialled = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
     assert!(
         dialled.is_ok(),
@@ -1251,29 +1220,27 @@ async fn an_activemq_broker_lists_its_endpoints_by_wire_protocol() {
              {expected:?}, got {endpoints:?}"
         );
 
-        // Each endpoint carries the port Amazon MQ publishes that protocol on, so the
-        // position of an endpoint and the protocol answered at it agree — except for the
-        // one protocol this emulator answers itself, whose endpoint names the core-owned
-        // socket it is served on and whose port is the core's to assign.
-        for ((scheme, port, served), endpoint) in ACTIVEMQ_PROTOCOL_ORDER.iter().zip(&endpoints) {
+        // Every endpoint names the one socket this emulator opened for the broker, whose
+        // port is the core's to assign, so what the position of an endpoint fixes is the
+        // PROTOCOL published there rather than the port Amazon MQ names for it.
+        for ((scheme, _amazon_port, _served), endpoint) in
+            ACTIVEMQ_PROTOCOL_ORDER.iter().zip(&endpoints)
+        {
             assert!(
                 endpoint.starts_with(&format!("{scheme}://")),
                 "case {case:?}: expected the endpoint to carry the scheme {scheme:?}, got \
                  {endpoint:?}"
             );
-            if *served {
-                assert!(
-                    endpoint.starts_with(&format!("{scheme}://127.0.0.1:")),
-                    "case {case:?}: expected the {scheme:?} endpoint on the socket this \
-                     emulator answers it on, got {endpoint:?}"
-                );
-            } else {
-                assert!(
-                    endpoint.ends_with(&format!(":{port}")),
-                    "case {case:?}: expected the {scheme:?} endpoint on port {port}, got \
-                     {endpoint:?}"
-                );
-            }
+            let authority = endpoint.trim_start_matches(&format!("{scheme}://"));
+            let (host, port) = authority.rsplit_once(':').unwrap_or_else(|| {
+                panic!("case {case:?}: expected the endpoint to name a port, got {endpoint:?}")
+            });
+            crate::activemq_data_plane::assert_published_on_this_machine(&case, host);
+            assert!(
+                port.parse::<u16>().is_ok_and(|port| port > 0),
+                "case {case:?}: expected the {scheme:?} endpoint to name the port of the socket \
+                 this emulator opened, got {endpoint:?}"
+            );
         }
 
         // The order is the protocols' and not the schemes': sorting the schemes gives a

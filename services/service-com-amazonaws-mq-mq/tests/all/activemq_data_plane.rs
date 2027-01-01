@@ -39,8 +39,26 @@ use crate::broker_lifecycle::{create_body, string_at, Mq};
 use crate::rabbitmq_data_plane::AcceptTheEmulatorsCertificate;
 
 /// The address the core binds its listeners on by default, which is the address a broker
-/// of this emulator publishes and the only one these cases dial.
+/// of this emulator answers at and the only one these cases dial.
 const LOOPBACK: &str = "127.0.0.1";
+
+/// Assert the host a broker PUBLISHED names the interface this emulator's listeners are bound
+/// on — the loopback interface by any of its spellings
+/// (`service_common::data_plane_addressing::names_the_loopback_interface`, the workspace's one
+/// reading of that question).
+///
+/// The published host is a name the CERTIFICATE those sockets present carries for that
+/// interface (`service_com_amazonaws_mq_mq::state::tls_identified_host`), because a published
+/// TLS endpoint is verified as well as dialled — so what is asserted is the interface it names
+/// rather than one spelling of it, and every case dials that interface by its address
+/// ([`LOOPBACK`]).
+pub(crate) fn assert_published_on_this_machine(case: &str, host: &str) {
+    assert!(
+        service_common::data_plane_addressing::names_the_loopback_interface(host),
+        "case {case:?}: the published host must name the interface this emulator answers on, got \
+         {host:?}"
+    );
+}
 
 /// The user every broker in this suite is created with.
 const USERNAME: &str = "mq-stomp-user";
@@ -65,16 +83,19 @@ const FRAME_WAIT: Duration = Duration::from_secs(30);
 /// How often a poll loop looks again. Nothing is asserted about elapsed time.
 const POLL_EVERY: Duration = Duration::from_millis(10);
 
-/// The protocols an ActiveMQ broker publishes, with the scheme and the port Amazon MQ
-/// publishes each on (the Developer Guide's ActiveMQ endpoint table), in the order they are
-/// published in — and whether this emulator answers that protocol, which is the one case
-/// the endpoint names a socket of the emulator's own rather than the broker's host.
-const PUBLISHED_PROTOCOLS: &[(&str, u16, bool)] = &[
-    ("ssl", 61_617, false),
-    ("amqp+ssl", 5_671, false),
-    ("stomp+ssl", 61_614, true),
-    ("mqtt+ssl", 8_883, false),
-    ("wss", 61_619, false),
+/// The protocols an ActiveMQ broker publishes, with the scheme each is published under and
+/// the port Amazon MQ publishes it on (the Developer Guide's ActiveMQ endpoint table), in the
+/// order they are published in.
+///
+/// Each of them is published at the ONE socket this emulator opened for the broker, so the
+/// port below is the port AMAZON MQ names rather than the one published here: what the
+/// endpoints carry is the socket's own address.
+const PUBLISHED_PROTOCOLS: &[(&str, u16)] = &[
+    ("ssl", 61_617),
+    ("amqp+ssl", 5_671),
+    ("stomp+ssl", 61_614),
+    ("mqtt+ssl", 8_883),
+    ("wss", 61_619),
 ];
 
 /// A byte stream a STOMP session runs on: the TLS stream over the broker's socket.
@@ -124,11 +145,7 @@ impl Stomp {
     /// the core binds its listeners on the operator-chosen interface, loopback by default,
     /// so the port a broker publishes is a port on THIS machine.
     async fn dial(case: &str, host: &str, port: u16) -> Self {
-        assert_eq!(
-            host, LOOPBACK,
-            "case {case:?}: the published endpoint must be this machine's loopback address, \
-             got {host:?}"
-        );
+        assert_published_on_this_machine(case, host);
         // The target is this machine's loopback address, named here as the literal the
         // assertion above pinned the published endpoint to.
         let tcp = TcpStream::connect(("127.0.0.1", port))
@@ -470,13 +487,16 @@ async fn running_broker_stomp_endpoint(mq: &Mq, name: &str) -> (String, u16, Str
     (host, port, engine_version)
 }
 
-/// RULE: an endpoint a broker publishes for a wire protocol is an address the broker
-/// ANSWERS that protocol on — so the `stomp+ssl://` endpoint names a socket of this
-/// emulator's own, on this machine, that completes a STOMP handshake, while every protocol
-/// this emulator does not answer keeps the broker's own published host and the port Amazon
-/// MQ publishes it on.
+/// RULE: every endpoint a RUNNING broker publishes names the socket this emulator opened for
+/// that broker — an address on this machine that accepts a connection and completes the TLS
+/// handshake the published scheme promises — so a client that reads any of them and connects
+/// lands on the broker, and none of them carries the port Amazon MQ publishes a protocol on
+/// under a host with nothing behind it.
+///
+/// The rows are every protocol the broker publishes: each keeps its scheme and its place in
+/// the list, and all of them name the one address the broker answers at.
 #[tokio::test]
-async fn the_published_stomp_endpoint_names_a_socket_this_emulator_answers_stomp_on() {
+async fn every_published_endpoint_names_the_socket_this_emulator_opened() {
     let mq = Mq::new("us-west-2");
     let (endpoints, console_url, _engine_version) =
         running_activemq_broker(&mq, "stomp-endpoint").await;
@@ -485,11 +505,11 @@ async fn the_published_stomp_endpoint_names_a_socket_this_emulator_answers_stomp
         PUBLISHED_PROTOCOLS.len(),
         "expected one endpoint per protocol an ActiveMQ broker publishes, got {endpoints:?}"
     );
-    let (console_host, _console_port) = authority_of("the console URL", &console_url);
+    let (console_host, console_port) = authority_of("the console URL", &console_url);
+    assert_published_on_this_machine("the console URL", &console_host);
 
-    // The rows are every protocol the broker publishes: each keeps its scheme and its
-    // place in the list, and only the one this emulator answers names a socket of its own.
-    for (index, (scheme, port, served)) in PUBLISHED_PROTOCOLS.iter().enumerate() {
+    let mut served: Option<(String, u16)> = None;
+    for (index, (scheme, amazon_port)) in PUBLISHED_PROTOCOLS.iter().enumerate() {
         let endpoint = &endpoints[index];
         assert!(
             endpoint.starts_with(&format!("{scheme}://")),
@@ -497,23 +517,32 @@ async fn the_published_stomp_endpoint_names_a_socket_this_emulator_answers_stomp
              got {endpoint:?}"
         );
         let (host, published) = authority_of(scheme, endpoint);
-        if *served {
-            assert_eq!(
-                host, LOOPBACK,
-                "case {scheme:?}: a protocol this emulator answers publishes the address of \
-                 its own socket, got {endpoint:?}"
-            );
-            // The port is the core's to assign, so what is asserted is that it answers.
-            let session = Stomp::session(scheme, &host, published).await;
-            drop(session);
-        } else {
-            assert_eq!(
-                (host.as_str(), published),
-                (console_host.as_str(), *port),
-                "case {scheme:?}: a protocol this emulator does not answer keeps the broker's \
-                 own host and the port Amazon MQ publishes it on, got {endpoint:?}"
-            );
+        assert_published_on_this_machine(scheme, &host);
+        assert_ne!(
+            published, *amazon_port,
+            "case {scheme:?}: the endpoint must name the socket this emulator opened rather \
+             than the port Amazon MQ publishes the protocol on, got {endpoint:?}"
+        );
+        assert_ne!(
+            published, console_port,
+            "case {scheme:?}: a wire endpoint names the broker's wire socket rather than its \
+             console, got {endpoint:?} beside {console_url:?}"
+        );
+        // Every protocol is published at the one socket the broker answers on, so the
+        // authority does not differ between them.
+        match &served {
+            Some(held) => assert_eq!(
+                &(host.clone(), published),
+                held,
+                "case {scheme:?}: every endpoint names the one socket the broker answers at, \
+                 got {endpoint:?}"
+            ),
+            None => served = Some((host.clone(), published)),
         }
+        // The port is the core's to assign, so what is asserted is that it answers: the
+        // connection is opened and the broker's own wire handshake completes on it.
+        let session = Stomp::session(scheme, &host, published).await;
+        drop(session);
     }
 }
 

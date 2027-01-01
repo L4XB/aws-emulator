@@ -38,6 +38,16 @@ html-escape = "0.2"
 # Writes the path of the binding a management-API bind answers with, so a name carrying a
 # separator addresses one path segment rather than two.
 percent-encoding = "2"
+# Frames the HTTP/1.1 a client of this emulator writes on a connection it opens to a broker's
+# published console address, which is the other end of the socket the core accepts an operator's
+# browser on. `hyper-util` carries the tokio IO and timer adapters, `http-body-util` the bounded
+# body reader and the one-shot body.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+# Reads the subjectAltName names off the certificate this emulator's listeners present, so a
+# broker publishes its wire endpoints and its console under a host that certificate names.
+x509-cert = "0.2"
 # `service-common` carries the ONE reading of the address a client reaches this
 # emulator at, which a broker's published endpoints name, and of the framing an
 # answer that carries no content states (`service_common::no_content_responses`),

@@ -9,14 +9,17 @@
 //!
 //! The rule under test, which is about no single network type and no single address this
 //! emulator happens to be served at: a discovery operation publishes an address the CLIENT
-//! then DIALS, so the value it reports is the one endpoint THIS emulator answers on — its
-//! `host[:port]` under the scheme the published plane speaks — composed per request from the
-//! base the emulator is served at and from nothing the caller sent, and reporting it changes
-//! nothing a later caller sees.
+//! then DIALS, and the client composes the session URI out of it — prefixing the websocket
+//! scheme and appending the session path — so the published value is a BARE `host[:port]`
+//! authority, with no scheme and no path, naming the endpoint this emulator answered the
+//! request on. Reporting it changes nothing a later caller sees.
 //!
 //! The rows therefore span what that rule generalises over: every `NetworkType` the model
 //! declares plus the request that names none, every shape of base the core can publish a
-//! served emulator at, and the hosts a client can address the emulator by.
+//! served emulator at, the hosts a client can address the emulator by — those that are
+//! addresses of this process and those that are not — and the address a forwarding front end
+//! states the client dialled IT at, which is the only statement of that address that survives
+//! the hop.
 
 use std::sync::Arc;
 
@@ -29,22 +32,23 @@ use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 /// operation="GetMessagingSessionEndpoint")`: `GET /endpoints/messaging-session`).
 const ROUTE: &str = "/endpoints/messaging-session";
 
-/// The scheme the published address carries: the session is "the websocket endpoint … to
-/// which you establish a websocket connection", and this emulator serves TLS on the endpoint
-/// that address names.
-const WEBSOCKET_SCHEME: &str = "wss";
-
-/// The path a messaging session is dialled at, under the published authority.
+/// The scheme a client prefixes the published value with, and the path it appends, when it
+/// composes the session URI it dials.
 ///
-/// Stated here independently of the service's own constant, on purpose: the published form is
-/// what this service owes a client, so a suite that read the string out of the implementation
-/// could not tell a changed address from an unchanged one.
+/// Stated here only so a case can assert the published value carries NEITHER of them: what
+/// this service owes a client is the authority alone.
+const WEBSOCKET_SCHEME: &str = "wss://";
+/// The path a messaging session is dialled at, under the published authority — appended by the
+/// client, so no published value carries it.
 const SESSION_PATH: &str = "/connect";
 
 /// The address this emulator is served at wherever a case is not varying it: a loopback host
 /// and a port, which is what the core's own data port looks like. It is none of the hosts an
 /// addressing case below sends, so an answer carrying one of those is read apart from this.
 const SERVED_AT: &str = "https://127.0.0.1:29355";
+
+/// The `host[:port]` of [`SERVED_AT`].
+const SERVED_AUTHORITY: &str = "127.0.0.1:29355";
 
 /// One address this emulator can be served at (`MultiServiceRouter::set_url_base`, which is
 /// what the core sets from its data port), and the `host[:port]` a client reaches it by
@@ -62,16 +66,14 @@ const SERVING_CASES: &[(&str, &str)] = &[
     (smithy_server_runtime::UNSERVED_URL_BASE, "emulator.invalid"),
 ];
 
-/// One host a CLIENT can address this emulator by, in the request authority and the `Host`
-/// header — with the query parameter, the only place a value of the caller's own choosing
-/// reaches this operation at all.
+/// One host a CLIENT can address this emulator by that is NOT an address of this process — in
+/// the request authority and the `Host` header.
 ///
-/// None of these rows is the address the emulator is served at ([`SERVED_AT`]), so a published
-/// address carrying any of them would name a host the caller picked. The rows span the forms
-/// such a host takes: a name of the caller's own, an AWS Chime SDK Messaging endpoint host,
-/// another AWS service's endpoint host, loopback on a port nothing is served at, and a
-/// bracketed IPv6 address.
-const ADDRESSING_CASES: &[(&str, &str)] = &[
+/// None of these rows names the interface the core binds its listeners on, so none of them is
+/// an address a session could be opened at; the published value is the address this emulator
+/// is served at instead. The rows span the forms such a host takes: a name of the caller's
+/// own, an AWS Chime SDK Messaging endpoint host, and another AWS service's endpoint host.
+const FOREIGN_ADDRESSING_CASES: &[(&str, &str)] = &[
     ("a host name of the caller's own", "chat.example.net"),
     (
         "the AWS endpoint host of this service",
@@ -81,11 +83,39 @@ const ADDRESSING_CASES: &[(&str, &str)] = &[
         "another AWS service's endpoint host",
         "s3.us-east-1.amazonaws.com",
     ),
+];
+
+/// One host a client reaches THIS process at — an address of the interface the core binds its
+/// listeners on — and the authority the answer must publish for a request that reached the
+/// emulator there.
+///
+/// The published value is the address the request arrived on, port and all: that is the
+/// endpoint the session is opened at, and it is the one a client configured with a local
+/// endpoint is already talking to. The rows span the spellings such an address takes: the
+/// address the emulator is served at, a second port on the same host, the IPv4 loopback range
+/// past `127.0.0.1`, the reserved loopback NAME, and a bracketed IPv6 loopback literal.
+const OWN_ADDRESSING_CASES: &[(&str, &str, &str)] = &[
     (
-        "loopback on a port this emulator is not served at",
-        "127.0.0.1:1",
+        "the address this emulator is served at",
+        "127.0.0.1:29355",
+        "127.0.0.1:29355",
     ),
-    ("a bracketed IPv6 address", "[::1]:65535"),
+    (
+        "loopback on another port",
+        "127.0.0.1:31987",
+        "127.0.0.1:31987",
+    ),
+    (
+        "another address of the IPv4 loopback range",
+        "127.0.0.2:8443",
+        "127.0.0.2:8443",
+    ),
+    ("the loopback name", "localhost:9297", "localhost:9297"),
+    (
+        "a bracketed IPv6 loopback literal",
+        "[::1]:65535",
+        "[::1]:65535",
+    ),
 ];
 
 /// Every `NetworkType` the model declares (`smithy_query(query="shape", shape="NetworkType")`:
@@ -150,11 +180,22 @@ impl Emulator {
     /// `GetMessagingSessionEndpoint` as a client calls it: the modelled route, the
     /// `network-type` query parameter when the case names one, addressed to `host`.
     async fn get_endpoint(&self, network_type: Option<&str>, host: &str) -> Reply {
+        self.get_endpoint_forwarded(network_type, host, &[]).await
+    }
+
+    /// [`Emulator::get_endpoint`] with the fields a forwarding front end writes when it
+    /// re-addresses a client's request to this process, each as `(name, value)`.
+    async fn get_endpoint_forwarded(
+        &self,
+        network_type: Option<&str>,
+        host: &str,
+        forwarded: &[(&str, &str)],
+    ) -> Reply {
         let uri = match network_type {
             Some(network_type) => format!("https://{host}{ROUTE}?network-type={network_type}"),
             None => format!("https://{host}{ROUTE}"),
         };
-        let request = http::Request::builder()
+        let mut builder = http::Request::builder()
             .method("GET")
             .uri(uri)
             .header("host", host)
@@ -163,7 +204,11 @@ impl Emulator {
                 "authorization",
                 "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/chime/aws4_request, \
                  SignedHeaders=host, Signature=0000",
-            )
+            );
+        for (name, value) in forwarded {
+            builder = builder.header(*name, *value);
+        }
+        let request = builder
             .body(Bytes::new())
             .expect("build the request");
         let response = self.router.dispatch(request).await;
@@ -177,63 +222,126 @@ impl Emulator {
     }
 }
 
-/// The address an emulator reached at `authority` must publish.
-fn expected_url(authority: &str) -> String {
-    format!("{WEBSOCKET_SCHEME}://{authority}{SESSION_PATH}")
+/// Assert one answer publishes exactly `expected`, as a bare authority: no scheme, no path, no
+/// query, and inside the modelled length bound.
+fn assert_publishes(case: &str, reply: &Reply, expected: &str) {
+    assert_eq!(
+        (reply.status, reply.published_url()),
+        (200, Some(expected)),
+        "case {case:?}: expected HTTP 200 publishing {expected:?}, got {} {:?}",
+        reply.status,
+        reply.body
+    );
+    let published = reply.published_url().unwrap_or_default();
+    assert!(
+        !published.contains("://") && !published.starts_with(WEBSOCKET_SCHEME),
+        "case {case:?}: the published address must carry no URI scheme, got {published:?}"
+    );
+    assert!(
+        !published.contains('/') && !published.contains('?') && !published.ends_with(SESSION_PATH),
+        "case {case:?}: the published address must be a bare host authority with no path, \
+         got {published:?}"
+    );
+    assert!(
+        published.chars().count() <= MAX_URL_LENGTH,
+        "case {case:?}: the published Url must stay inside the modelled {MAX_URL_LENGTH}-character \
+         bound, got {} characters",
+        published.chars().count()
+    );
 }
 
-/// RULE: the published endpoint is the one address this emulator answers on, under the scheme
-/// the messaging session speaks — whatever network type the request asked for, and wherever
-/// the emulator is served.
+/// RULE: the published endpoint is the bare `host[:port]` of the address this emulator answers
+/// on — whatever network type the request asked for, and wherever the emulator is served. A
+/// caller that reached this emulator at a host of no address of this process is told the
+/// address this process is served at.
 #[tokio::test]
-async fn the_published_endpoint_is_the_address_this_emulator_is_served_at() {
+async fn the_published_endpoint_is_the_bare_authority_this_emulator_answers_on() {
     for (base, authority) in SERVING_CASES {
         let emulator = Emulator::served_at(base);
-        for (name, network_type) in NETWORK_TYPE_CASES {
-            let case = format!("served at {base} / {name}");
-            let reply = emulator.get_endpoint(*network_type, "127.0.0.1:29355").await;
-            let expected = expected_url(authority);
-            assert_eq!(
-                (reply.status, reply.published_url()),
-                (200, Some(expected.as_str())),
-                "case {case:?}: expected HTTP 200 publishing {expected:?}, got {} {:?}",
-                reply.status,
-                reply.body
-            );
-            let published = reply.published_url().unwrap_or_default();
-            assert!(
-                published.chars().count() <= MAX_URL_LENGTH,
-                "case {case:?}: the published Url must stay inside the modelled \
-                 {MAX_URL_LENGTH}-character bound, got {} characters",
-                published.chars().count()
-            );
+        for (addressing, host) in FOREIGN_ADDRESSING_CASES {
+            for (name, network_type) in NETWORK_TYPE_CASES {
+                let case = format!("served at {base} / reached by {addressing} / {name}");
+                let reply = emulator.get_endpoint(*network_type, host).await;
+                assert_publishes(&case, &reply, authority);
+                let published = reply.published_url().unwrap_or_default();
+                assert!(
+                    !published.contains(host),
+                    "case {case:?}: a host naming no address of this process must not be \
+                     published, got {published:?}"
+                );
+            }
         }
     }
 }
 
-/// RULE: the address is the deployment's, not the request's — nothing a caller sends reaches
-/// it, so the host the request addressed changes nothing about the published value.
+/// RULE: a client that reached this process at one of its own addresses is told that very
+/// address — the endpoint the session is opened at — port and all, rather than another port
+/// the deployment happens to be configured with.
 #[tokio::test]
-async fn the_published_endpoint_carries_no_host_the_caller_chose() {
-    let emulator = Emulator::new();
-    let expected = expected_url("127.0.0.1:29355");
-    for (name, host) in ADDRESSING_CASES {
-        for (type_name, network_type) in NETWORK_TYPE_CASES {
-            let case = format!("{name} / {type_name}");
+async fn the_published_endpoint_is_the_address_the_request_reached_this_emulator_at() {
+    // Served at a port none of the rows below addresses, so an answer carrying the reached
+    // address is read apart from the configured base.
+    let emulator = Emulator::served_at("https://127.0.0.1:29355");
+    for (addressing, host, expected) in OWN_ADDRESSING_CASES {
+        for (name, network_type) in NETWORK_TYPE_CASES {
+            let case = format!("reached at {addressing} / {name}");
             let reply = emulator.get_endpoint(*network_type, host).await;
-            assert_eq!(
-                (reply.status, reply.published_url()),
-                (200, Some(expected.as_str())),
-                "case {case:?}: expected HTTP 200 publishing {expected:?}, got {} {:?}",
-                reply.status,
-                reply.body
-            );
-            let published = reply.published_url().unwrap_or_default();
-            assert!(
-                !published.contains(host),
-                "case {case:?}: the published address must carry no host the caller sent, \
-                 got {published:?}"
-            );
+            assert_publishes(&case, &reply, expected);
+        }
+    }
+}
+
+/// RULE: the address published is the one the CLIENT dialled, and behind a forwarding front
+/// end that statement is the only one that survives the hop — a front end re-addressing the
+/// request to this process replaces the client's `Host` with its own upstream — so what the
+/// front end states outranks what the request states about itself.
+///
+/// The rows span how such a front end states the client's address: a host carrying its own
+/// port, a host whose port is stated in the companion field, and a host that names a service
+/// rather than an address of this emulator (where the front end's statement says nothing about
+/// where this process answers, so the address the request itself reached is published).
+#[tokio::test]
+async fn the_published_endpoint_is_what_a_forwarding_front_end_states_the_client_dialled() {
+    /// One forwarded request: the `Host` the request itself carries, the fields the front end
+    /// wrote, and the authority the answer must publish.
+    struct ForwardedCase {
+        case: &'static str,
+        host: &'static str,
+        forwarded: &'static [(&'static str, &'static str)],
+        expected: &'static str,
+    }
+
+    let emulator = Emulator::served_at(SERVED_AT);
+    let rows = [
+        ForwardedCase {
+            case: "the front end states a host carrying its own port",
+            host: SERVED_AUTHORITY,
+            forwarded: &[("x-forwarded-host", "127.0.0.1:44301")],
+            expected: "127.0.0.1:44301",
+        },
+        ForwardedCase {
+            case: "the front end states the port beside the host",
+            host: SERVED_AUTHORITY,
+            forwarded: &[
+                ("x-forwarded-host", "localhost"),
+                ("x-forwarded-port", "44302"),
+            ],
+            expected: "localhost:44302",
+        },
+        ForwardedCase {
+            case: "the front end states a host that names a service",
+            host: "127.0.0.1:44303",
+            forwarded: &[("x-forwarded-host", "messaging-chime.us-east-1.amazonaws.com")],
+            expected: "127.0.0.1:44303",
+        },
+    ];
+    for row in rows {
+        for (name, network_type) in NETWORK_TYPE_CASES {
+            let labelled = format!("{} / {name}", row.case);
+            let reply = emulator
+                .get_endpoint_forwarded(*network_type, row.host, row.forwarded)
+                .await;
+            assert_publishes(&labelled, &reply, row.expected);
         }
     }
 }
@@ -244,19 +352,12 @@ async fn the_published_endpoint_carries_no_host_the_caller_chose() {
 #[tokio::test]
 async fn repeating_the_call_publishes_the_same_address() {
     let emulator = Emulator::new();
-    let expected = expected_url("127.0.0.1:29355");
     let mut answered = Vec::new();
     for round in 0..2 {
         for (name, network_type) in NETWORK_TYPE_CASES.iter().rev() {
             let case = format!("round {round} / {name}");
-            let reply = emulator.get_endpoint(*network_type, "127.0.0.1:29355").await;
-            assert_eq!(
-                (reply.status, reply.published_url()),
-                (200, Some(expected.as_str())),
-                "case {case:?}: expected HTTP 200 publishing {expected:?}, got {} {:?}",
-                reply.status,
-                reply.body
-            );
+            let reply = emulator.get_endpoint(*network_type, SERVED_AUTHORITY).await;
+            assert_publishes(&case, &reply, SERVED_AUTHORITY);
             answered.push(reply.published_url().unwrap_or_default().to_string());
         }
     }
@@ -277,7 +378,7 @@ async fn a_network_type_outside_the_modelled_catalog_is_refused() {
     let emulator = Emulator::new();
     for network_type in ["IPV6_ONLY", "dual_stack", ""] {
         let reply = emulator
-            .get_endpoint(Some(network_type), "127.0.0.1:29355")
+            .get_endpoint(Some(network_type), SERVED_AUTHORITY)
             .await;
         assert_eq!(
             (reply.status, reply.error_code()),

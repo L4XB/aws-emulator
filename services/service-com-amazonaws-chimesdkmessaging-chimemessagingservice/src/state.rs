@@ -3163,7 +3163,7 @@ pub use message_idempotency::{
 /// The ADDRESS a messaging session is opened on, which `GetMessagingSessionEndpoint`
 /// publishes — see [`messaging_session_endpoint`].
 mod messaging_session_endpoint;
-pub use messaging_session_endpoint::{messaging_session_endpoint_url, MESSAGING_SESSION_PATH};
+pub use messaging_session_endpoint::messaging_session_endpoint_authority;
 
 /// The floor an elastic channel's `MinimumMembershipPercentage` sets under every sub-channel
 /// of it, and the moves that balance a newly created sub-channel up to it — see

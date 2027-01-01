@@ -5,16 +5,19 @@
 //! Publishes the address a client opens its MESSAGING SESSION on: "the websocket endpoint
 //! used to connect to Amazon Chime SDK messaging", whose `Url` is "the endpoint to which you
 //! establish a websocket connection" (`smithy_query(query="shape",
-//! shape="MessagingSessionEndpoint")`). A client DIALS that value, so it is composed on the
-//! one endpoint THIS emulator answers on, under the scheme that session speaks
-//! ([`crate::state::messaging_session_endpoint_url`]) — never on a host AWS publishes its own
-//! endpoints at, where a client holding this emulator's credentials would find nothing that
+//! shape="MessagingSessionEndpoint")`). A client DIALS that value — it composes the session
+//! URI by prefixing the websocket scheme and appending the session path itself — so what is
+//! published is the BARE `host[:port]` authority of the endpoint this emulator answers the
+//! request on, with no scheme and no path
+//! ([`crate::state::messaging_session_endpoint_authority`]) — never a host AWS publishes its
+//! own endpoints at, where a client holding this emulator's credentials would find nothing that
 //! knows this deployment's channels.
 //!
 //! A DISCOVERY operation, so it reports and writes nothing: the address is not a property of
-//! any resource and is composed per request from the base this emulator is served at, which
-//! makes two callers — and one caller twice — see one address, and leaves every later reader
-//! of this service's store seeing exactly what it saw.
+//! any resource and is composed per request from the endpoint this emulator answered it on,
+//! which makes one caller asking twice — and two callers reaching this process at the same
+//! address — see one address, and leaves every later reader of this service's store seeing
+//! exactly what it saw.
 //!
 //! `NetworkType` asks for "the type of network for the messaging session endpoint. Either
 //! IPv4 only or dual-stack (IPv4 and IPv6)" (`smithy_query(query="doc",
@@ -183,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetMessagingSessionEndpointOutput {
             endpoint: Some(MessagingSessionEndpoint {
-                url: Some(crate::state::messaging_session_endpoint_url(ctx)),
+                url: Some(crate::state::messaging_session_endpoint_authority(ctx)),
             }),
         })
     }

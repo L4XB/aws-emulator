@@ -3009,6 +3009,14 @@ pub mod instance_mapped_public_ipv4;
 pub mod hibernation_prerequisites;
 pub use hibernation_prerequisites::*;
 
+/// What a launch has to be for an AMAZON WEB SERVICES NITRO ENCLAVE to be enabled on it — the
+/// instance type, which is the one fact an enclave needs — read in one place so every launch
+/// path that admits `EnclaveOptions` reaches the same verdict. A SUBMODULE for the same reason
+/// [`hibernation_prerequisites`] is one, and `pub use` keeps every name reachable as
+/// `crate::state::<name>`.
+pub mod nitro_enclaves;
+pub use nitro_enclaves::*;
+
 /// What HIBERNATING one instance does, and what the start that follows does with the memory
 /// image it left: a hibernating stop writes the instance's RAM to its root volume and the start
 /// reloads it, so the processes the guest was running are the ones it is running again — which a

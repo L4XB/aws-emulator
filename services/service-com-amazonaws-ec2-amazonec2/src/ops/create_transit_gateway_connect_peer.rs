@@ -22,6 +22,10 @@
 //! peer's `InsideCidrBlocks`, but no BGP configuration is invented for it: see
 //! [`inside_cidr_blocks`].
 //!
+//! A Connect attachment carries only as many peers as the transit gateway quotas publish for
+//! one ([`crate::state::MAX_CONNECT_PEERS_PER_CONNECT_ATTACHMENT`]), so a create past that
+//! count is refused and nothing is written.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -254,6 +258,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 attachment_id = input.transit_gateway_attachment_id,
                 available = state::TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE,
             )));
+        }
+
+        // "Connect peers (GRE tunnels) per Connect attachment" is a published transit gateway
+        // quota of `MAX_CONNECT_PEERS_PER_CONNECT_ATTACHMENT` and is not adjustable, so a peer
+        // past it is refused and NOTHING is written — which is how the four the attachment
+        // already carries stay observable to a later caller. Counted over the peers the
+        // attachment still carries, so a peer whose deletion has settled frees its place.
+        let peers_carried = store
+            .non_deleted_connect_peers_of(&input.transit_gateway_attachment_id)
+            .len();
+        if peers_carried >= state::MAX_CONNECT_PEERS_PER_CONNECT_ATTACHMENT {
+            return Err(state::transit_gateway_connect_peer_limit_exceeded());
         }
 
         // The gateway behind that attachment: its `AmazonSideAsn` is the transit gateway ASN

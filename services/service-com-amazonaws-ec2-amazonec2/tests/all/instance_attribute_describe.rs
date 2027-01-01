@@ -53,8 +53,9 @@ const REGION: &str = "us-west-2";
 const UNSTORED_AMI: &str = "ami-0123456789abcdef0";
 
 /// The instance type the configured launch names, so its `instanceType` attribute is not
-/// the type a launch that named none runs ([`DEFAULT_INSTANCE_TYPE`]).
-const CONFIGURED_INSTANCE_TYPE: &str = "m5.large";
+/// the type a launch that named none runs ([`DEFAULT_INSTANCE_TYPE`]) — and one whose catalog
+/// row offers a Nitro Enclave, since that launch asks for one.
+const CONFIGURED_INSTANCE_TYPE: &str = "m5.8xlarge";
 
 /// The kernel the configured launch names (`RunInstancesRequest$KernelId`); AWS kernel
 /// images are `aki-` ids.

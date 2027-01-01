@@ -377,7 +377,11 @@ async fn describe_instances_reports_the_fixed_detail_derived_from_state() {
             from_catalog: true,
             instance_type: "c5.large",
             extra: vec![
-                p("EnclaveOptions.Enabled", "true"),
+                // No `EnclaveOptions.Enabled` beside the hibernation this row asks for: "you
+                // can't enable Amazon Web Services Nitro Enclaves and hibernation on the same
+                // instance" (`RunInstancesRequest$EnclaveOptions`), and this type's catalog row
+                // offers no enclave either. Enabling one is covered where that admission is
+                // (`super::run_instances_enclave_options`).
                 p("HibernationOptions.Configured", "true"),
                 // Hibernation requires an encrypted root device volume, so the launch that
                 // asks for it overrides the AMI's root mapping to encrypt it

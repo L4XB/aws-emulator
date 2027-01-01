@@ -3975,6 +3975,37 @@ pub fn unexpected_attachment_kind<E>(attachment_id: &str) -> Scaffolded<E> {
     ))
 }
 
+/// How many Connect peers ONE transit gateway Connect attachment carries.
+///
+/// A published quota rather than a bound of this store: the Amazon VPC transit gateway quotas
+/// list "Connect peers (GRE tunnels) per Connect attachment" as four and mark it not
+/// adjustable, so the fifth peer of one attachment is a refusal on every account rather than
+/// something a larger store would admit. Counted over the peers the attachment still carries
+/// ([`ComAmazonawsEc2Amazonec2State::non_deleted_connect_peers_of`]) — the same set that keeps
+/// the attachment's own delete refused — so a peer whose deletion has settled frees its place.
+pub const MAX_CONNECT_PEERS_PER_CONNECT_ATTACHMENT: usize = 4;
+
+/// EC2's error code for a create that would take a Connect attachment past
+/// [`MAX_CONNECT_PEERS_PER_CONNECT_ATTACHMENT`] — the `<Resource>LimitExceeded` this service
+/// answers a resource's own quota with, named for the resource the quota counts.
+pub const TRANSIT_GATEWAY_CONNECT_PEER_LIMIT_EXCEEDED: &str =
+    "TransitGatewayConnectPeerLimitExceeded";
+
+/// Refuse a Connect peer that would take its Connect attachment past the published quota: HTTP
+/// 400 [`TRANSIT_GATEWAY_CONNECT_PEER_LIMIT_EXCEEDED`], in the sentence this service words a
+/// reached quota with — `The maximum number of <resource> has been reached.` — naming the
+/// resource the quota counts and nothing a caller sent.
+///
+/// The ONE place that refusal is built, so the create and any later writer of a Connect peer
+/// cannot word one quota two ways.
+pub fn transit_gateway_connect_peer_limit_exceeded<E>() -> Scaffolded<E> {
+    Scaffolded::service_error(
+        TRANSIT_GATEWAY_CONNECT_PEER_LIMIT_EXCEEDED,
+        400,
+        "The maximum number of Connect peers has been reached.".to_string(),
+    )
+}
+
 /// The `ResourceType` an attachment is tagged and ARN'd under — the `transit-gateway-attachment`
 /// member of that enum (`smithy_query(query="shape",shape="ResourceType")`) — which is also how
 /// EC2 spells this resource kind in the SHARED refusal below, exactly as

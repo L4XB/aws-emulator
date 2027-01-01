@@ -186,9 +186,16 @@ fn rows() -> Vec<Row> {
             served: true,
         },
         Row {
+            // An enclave is carved out of the instance's own vCPUs and memory, so Amazon EC2
+            // serves the launch only on a type whose catalog row offers one
+            // (`InstanceTypeInfo$NitroEnclavesSupport`) — this row therefore declares such a
+            // type beside the option, rather than the small burstable type the others run.
             case: "enclave options asking for Nitro Enclaves",
             stack: "launch-enclave-options",
-            declared: json!({ "EnclaveOptions": { "Enabled": true } }),
+            declared: json!({
+                "EnclaveOptions": { "Enabled": true },
+                "InstanceType": "m5.8xlarge",
+            }),
             reported: &[("enclaveOptions", "enabled", "true")],
             served: true,
         },

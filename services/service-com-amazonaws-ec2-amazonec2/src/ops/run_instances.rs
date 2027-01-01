@@ -56,6 +56,12 @@
 //! for any OTHER device neither moves the root device nor creates a volume
 //! of its own here.
 //!
+//! An Amazon Web Services Nitro Enclave is admitted against the instance TYPE, the one fact it
+//! needs: "indicates whether the instance is enabled for Amazon Web Services Nitro Enclaves" is
+//! read against the catalog's own `NitroEnclavesSupport` for the type, in one place
+//! ([`crate::state::enclave_prerequisite_refusal`]), so a launch asking for an enclave on a type
+//! that offers none is refused before anything is created.
+//!
 //! The MOVES every instance of a launch then makes are published as they fall due: an
 //! instance's state change is an event of the account's default EventBridge bus
 //! ([`crate::state::InstanceStateNotification`]), so the `pending` the launch answers and the
@@ -1613,6 +1619,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &instance_type,
                 root_block_device.as_ref(),
             ) {
+                return Err(refusal);
+            }
+        }
+        // "Indicates whether the instance is enabled for Amazon Web Services Nitro Enclaves"
+        // (`RunInstancesRequest$EnclaveOptions`): an enclave is carved out of the instance's own
+        // vCPUs and memory by the Nitro hypervisor, so it exists only on an instance type that
+        // offers one — the fact the catalog publishes as `InstanceTypeInfo$NitroEnclavesSupport`
+        // and this crate reads in ONE place
+        // ([`crate::state::enclave_prerequisite_refusal`]). A launch that asks for an enclave on
+        // a type that offers none is refused HERE, before the first write, so it creates neither
+        // an instance nor a volume.
+        if input
+            .enclave_options
+            .as_ref()
+            .and_then(|options| options.enabled)
+            .unwrap_or(false)
+        {
+            if let Some(refusal) = crate::state::enclave_prerequisite_refusal(&instance_type) {
                 return Err(refusal);
             }
         }

@@ -23,11 +23,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ec2::ops::types::{
-    TransitGatewayConnect, TransitGatewayConnectOptions, TransitGatewayVpcAttachment,
+    TransitGatewayConnect, TransitGatewayConnectOptions, TransitGatewayConnectPeer,
+    TransitGatewayVpcAttachment,
 };
 use ec2::state::{
-    ComAmazonawsEc2Amazonec2State as Ec2State, PROTOCOL_VALUE_GRE,
-    TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE,
+    ComAmazonawsEc2Amazonec2State as Ec2State, MAX_CONNECT_PEERS_PER_CONNECT_ATTACHMENT,
+    PROTOCOL_VALUE_GRE, TRANSIT_GATEWAY_ATTACHMENT_STATE_AVAILABLE,
     TRANSIT_GATEWAY_ATTACHMENT_STATE_PENDING_ACCEPTANCE, TRANSITION_DELAY,
     TransitGatewayAttachmentView,
 };
@@ -1042,11 +1043,30 @@ async fn a_dry_run_reports_the_outcome_and_stores_nothing() {
 
 /// Create `count` Connect peers on the fixture's attachment, each in its own inside range,
 /// and answer their ids in the order they were created.
+///
+/// One Connect attachment carries only [`MAX_CONNECT_PEERS_PER_CONNECT_ATTACHMENT`] peers —
+/// the number the transit gateway quotas publish for one attachment — so a suite asking for
+/// MORE stored peers than that (the paging suite below, which needs more peers than one page
+/// holds) has the rest put in the store through its own one writer, the very insert the create
+/// goes through. Nothing here asks the service for a create it refuses.
 async fn create_peers(fixture: &Fixture, count: u8) -> Vec<String> {
     let mut ids = Vec::new();
     for index in 0..count {
         let inside = format!("169.254.{block}.0/29", block = 30 + u16::from(index));
         let peer_address = format!("192.0.2.{address}", address = 100 + u16::from(index));
+        if usize::from(index) >= MAX_CONNECT_PEERS_PER_CONNECT_ATTACHMENT {
+            let seeded = fixture
+                .engine
+                .state::<Ec2State>()
+                .lock()
+                .insert_transit_gateway_connect_peer(TransitGatewayConnectPeer {
+                    transit_gateway_attachment_id: Some(fixture.attachment_id.clone()),
+                    ..Default::default()
+                })
+                .expect("the store has room for one seeded Connect peer");
+            ids.push(seeded);
+            continue;
+        }
         let inside_blocks = [inside.as_str()];
         let peer = request(&inside_blocks, peer_address.as_str());
         let (status, body) =

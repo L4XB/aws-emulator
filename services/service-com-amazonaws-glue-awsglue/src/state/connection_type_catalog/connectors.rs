@@ -1865,15 +1865,20 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     profile("FRESHSALES")
         .credentials(&[
             // The provider names the keys it issues itself, and this connector's row publishes
-            // each of them under the key as that provider writes it.
+            // each of them under the key as that provider writes it, with the provider's own
+            // instruction for what to supply under it: the first key carries the literal the
+            // provider's scheme names, the second the API key the account was issued.
             PropertySpec::new("apiKey", "Please provide 'token' as value.")
                 .required()
                 .credential()
                 .labelled("apiKey"),
-            PropertySpec::new("apiSecretKey", "Your Freshsales API secret key.")
-                .required()
-                .credential()
-                .labelled("apiSecretKey"),
+            PropertySpec::new(
+                "apiSecretKey",
+                "Please provide your Freshsales API key as value.",
+            )
+            .required()
+            .credential()
+            .labelled("apiSecretKey"),
         ])
         .options(&[
             api_version("Select the Freshsales API version.")
@@ -3076,8 +3081,26 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .listening_on("446")
         .in_environments(FEDERATED_JDBC_ENVIRONMENTS),
     profile("SAPHANA").listening_on("30015"),
-    profile("CLOUDERAHIVE").listening_on("10000"),
-    profile("CLOUDERAIMPALA").listening_on("21050"),
+    // The engines the catalog publishes as FEDERATED-CATALOG connectors ALONE
+    // ([`CONNECTION_TYPE_CATALOG`](super::CONNECTION_TYPE_CATALOG) records their rows): each is
+    // still a relational engine reached over JDBC, so each publishes that engine's own create
+    // properties ([`FEDERATED_JDBC_PROPERTIES`]) — the server and the port it listens on, the
+    // database, the encryption of the connection under the engine's OWN key in place of the
+    // legacy one its family carries, the parameters the driver appends to the address it
+    // connects with and the casing a federated catalog matches its object names by — on the
+    // port that engine's own server listens on, and the engine running the federated query is
+    // handed what it is handed for every relational engine it queries
+    // ([`FEDERATED_ENGINE_ENVIRONMENTS`]).
+    profile("CLOUDERAHIVE")
+        .properties(FEDERATED_JDBC_PROPERTIES)
+        .replacing(&[ENFORCE_SSL_PROPERTY])
+        .listening_on("10000")
+        .in_environments(FEDERATED_ENGINE_ENVIRONMENTS),
+    profile("CLOUDERAIMPALA")
+        .properties(FEDERATED_JDBC_PROPERTIES)
+        .replacing(&[ENFORCE_SSL_PROPERTY])
+        .listening_on("21050")
+        .in_environments(FEDERATED_ENGINE_ENVIRONMENTS),
     // The wide-column store reached through two servers rather than one: its own master node
     // and the ZooKeeper quorum the cluster's state is held in, each on the port that service
     // listens on. A federated query reaches the cluster through this service's own connector,
@@ -3817,50 +3840,57 @@ pub(super) const fn published_base_address(default_address: &'static str) -> Pro
 ///
 /// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the keys are the
 /// members of the key document the vendor issues, which is what "the connector itself defines
-/// the keys of" means for this connector.
+/// the keys of" means for this connector. What the catalog states about such a member is the
+/// INSTRUCTION to supply it — the member of the key document named as the document names it —
+/// and every one of them is presented at the one position the catalog presents this connector's
+/// credentials at ([`SERVICE_ACCOUNT_MEMBER_ORDER`]).
 const BIGQUERY_SERVICE_ACCOUNT_KEY: &[PropertySpec] = &[
-    service_account_member("project_id", "The project the service account belongs to."),
-    service_account_member("private_key", "The private key of the service account."),
-    service_account_member("private_key_id", "The id of that private key."),
-    service_account_member("client_email", "The address the service account is named by."),
-    service_account_member("client_id", "The id of the service account."),
-    service_account_member(
-        "auth_uri",
-        "The endpoint the service account is authorized at.",
-    ),
-    service_account_member(
-        "token_uri",
-        "The endpoint the service account's token is obtained at.",
-    ),
+    service_account_member("project_id", "Enter your project_id."),
+    service_account_member("private_key", "Enter your private_key."),
+    service_account_member("private_key_id", "Enter your private_key_id."),
+    service_account_member("client_email", "Enter your client_email."),
+    service_account_member("client_id", "Enter your client_id."),
+    service_account_member("auth_uri", "Enter your auth_uri."),
+    service_account_member("token_uri", "Enter your token_uri."),
     service_account_member(
         "auth_provider_x509_cert_url",
-        "Where the certificates of the authorization provider are published.",
+        "Enter your auth_provider_x509_cert_url.",
     ),
-    service_account_member(
-        "client_x509_cert_url",
-        "Where the certificates of the service account itself are published.",
-    ),
-    service_account_member(
-        "universe_domain",
-        "The domain of the vendor's cloud the service account belongs to.",
-    ),
-    service_account_member("type", "What kind of credential the key document is."),
+    service_account_member("client_x509_cert_url", "Enter your client_x509_cert_url."),
+    service_account_member("universe_domain", "Enter your universe_domain."),
+    service_account_member("type", "Enter your type."),
     PropertySpec::new(
         "credentials",
         "Your Google Cloud service account key, base64 encoded.",
     )
     .required()
-    .credential(),
+    .credential()
+    .labelled("credentials")
+    .at_position(SERVICE_ACCOUNT_MEMBER_ORDER),
 ];
+
+/// The position this connector's catalog presents each of its credentials at; see
+/// [`BIGQUERY_SERVICE_ACCOUNT_KEY`]. RECORDED: the key document is supplied as one document, so
+/// the catalog presents every member of it at the same position rather than numbering them.
+const SERVICE_ACCOUNT_MEMBER_ORDER: i32 = 1;
 
 /// One member of that key document; see [`BIGQUERY_SERVICE_ACCOUNT_KEY`]. A member of the key is
 /// a credential the caller supplies, and the key document names them all, so a create that
 /// supplies the key supplies every one of them.
+///
+/// RECORDED: this row publishes each member under the key AS THE KEY DOCUMENT WRITES IT rather
+/// than under a label composed from that key's words ([`crate::state::display_label`] composes
+/// that other label), because what the caller copies the value from is the document's own
+/// member.
 const fn service_account_member(
     name: &'static str,
     description: &'static str,
 ) -> PropertySpec {
-    PropertySpec::new(name, description).required().credential()
+    PropertySpec::new(name, description)
+        .required()
+        .credential()
+        .labelled(name)
+        .at_position(SERVICE_ACCOUNT_MEMBER_ORDER)
 }
 
 /// The option a job names the Region of the Amazon Web Services service it reaches under,

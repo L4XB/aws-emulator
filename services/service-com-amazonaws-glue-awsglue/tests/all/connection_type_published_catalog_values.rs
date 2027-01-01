@@ -392,6 +392,24 @@ fn own_published_keys(connection_type: &str, member: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The keys of `member` that `connection_type`'s own connector REPLACES with a key of its own:
+/// it publishes that value under its own key instead, so a read of it answers the replaced key
+/// for neither type reached the same way.
+fn replaced_family_keys(connection_type: &str, member: &str) -> BTreeSet<String> {
+    if member != "ConnectionProperties" {
+        return BTreeSet::new();
+    }
+    connector_profile(connection_type)
+        .map(|profile| {
+            profile
+                .replaced_family_properties
+                .iter()
+                .map(|property| (*property).to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Two types the service reaches the SAME way answer the same descriptors for the keys that WAY
 /// states, each over the keys its own connector publishes: the keys left when each type's own
 /// published keys are taken away are the same keys, every key a connector publishes is answered
@@ -425,6 +443,11 @@ async fn types_reached_the_same_way_publish_their_own_catalog_values() {
             let own_keys: BTreeSet<String> = own_published_keys(pair.left, member)
                 .union(&own_published_keys(pair.right, member))
                 .cloned()
+                // A key one of the two REPLACES with a key of its own is set aside for the same
+                // reason: that connector publishes the value under its own key, so the key the
+                // way of reaching the source states is answered by neither read.
+                .chain(replaced_family_keys(pair.left, member))
+                .chain(replaced_family_keys(pair.right, member))
                 .chain(
                     // The ROLE a FEDERATED CATALOG assumes to reach the source is named by the
                     // types published as queryable that way and by no other, so it follows the

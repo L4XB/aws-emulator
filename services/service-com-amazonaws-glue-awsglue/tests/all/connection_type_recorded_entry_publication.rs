@@ -596,9 +596,12 @@ const FEDERATED_ROWS: &[FederatedRow] = &[
         connector_parameters: &[],
     },
     FederatedRow {
+        // An engine published for the federated catalog ALONE is still a relational engine, and
+        // what the federated engine hands its connector is what it hands the connector of every
+        // relational engine it queries.
         connection_type: "CLOUDERAIMPALA",
         case: "an engine queried through a federated catalog alone",
-        connector_parameters: &[],
+        connector_parameters: DATABASE_QUERY_PARAMETERS,
     },
 ];
 

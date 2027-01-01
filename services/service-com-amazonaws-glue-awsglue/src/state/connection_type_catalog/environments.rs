@@ -566,16 +566,22 @@ pub const BIGQUERY_ENVIRONMENTS: &[EnvironmentProfile] = &[
 ///
 /// The spill every federated query is configured with ([`FEDERATED_QUERY_SPILL_PROPERTIES`]),
 /// and after it the endpoint of the vendor's own API, at the position the catalog records for
-/// it.
+/// it — published under the label the catalog gives that endpoint and with the catalog's own
+/// account of what the value is and when it is supplied, as every descriptor a connector's row
+/// records is.
 const BIGQUERY_CONNECTOR_PROPERTIES: &[PropertySpec] = &[
     SPILL_KMS_KEY_ID,
     SPILL_ENCRYPTION_SWITCH,
     SPILL_BUCKET,
     SPILL_PREFIX,
-    PropertySpec::new("big_query_endpoint", "BigQuery endpoint.")
-        .labelled("BigQuery Endpoint")
-        .documented()
-        .at_position(5),
+    PropertySpec::new(
+        "big_query_endpoint",
+        "The URL of a BigQuery private endpoint. Use this parameter when you want to access \
+         BigQuery over a private endpoint.",
+    )
+    .labelled("BigQuery endpoint")
+    .documented()
+    .at_position(5),
 ];
 
 /// The options that connector's driver takes: the project the calls are billed to, the dataset a
@@ -637,6 +643,19 @@ pub const FEDERATED_JDBC_ENVIRONMENTS: &[EnvironmentProfile] = &[
     environment(COMPUTE_ENVIRONMENT_PYTHON).addressing(JDBC_DRIVER_KEYS),
     environment(COMPUTE_ENVIRONMENT_ATHENA).properties(FEDERATED_DATABASE_QUERY_PROPERTIES),
 ];
+
+/// The compute environments of a relational engine the catalog publishes as a FEDERATED-CATALOG
+/// connector ALONE: the one environment such an engine is read from is the engine running the
+/// federated query, and what that engine hands its connector is what it hands the connector of
+/// every relational engine it queries ([`FEDERATED_DATABASE_QUERY_PROPERTIES`]) — the query's
+/// own spill, the version of the engine being read and the scale a decimal with none of its own
+/// is read at. No runtime driver loads such a connector, so this row publishes the keys of
+/// none: the driver keys above are what the Spark and Python runtimes call an engine's
+/// properties, and neither runtime reaches an engine published for the federated catalog alone.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+pub const FEDERATED_ENGINE_ENVIRONMENTS: &[EnvironmentProfile] =
+    &[environment(COMPUTE_ENVIRONMENT_ATHENA).properties(FEDERATED_DATABASE_QUERY_PROPERTIES)];
 
 /// The compute environments of the WAREHOUSE a federated query reaches AS A DATABASE USER of
 /// the warehouse: the runtimes reach it the way every federated JDBC engine is reached

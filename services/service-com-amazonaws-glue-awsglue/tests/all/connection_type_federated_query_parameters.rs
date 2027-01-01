@@ -164,8 +164,9 @@ const PARAMETER_ROWS: &[ParameterRow] = &[
         connection_type: "BIGQUERY",
         member: "AthenaConnectionProperties",
         key: "big_query_endpoint",
-        display_name: "BigQuery Endpoint",
-        description: "BigQuery endpoint.",
+        display_name: "BigQuery endpoint",
+        description: "The URL of a BigQuery private endpoint. Use this parameter when you want \
+                      to access BigQuery over a private endpoint.",
         order: 5,
     },
     ParameterRow {

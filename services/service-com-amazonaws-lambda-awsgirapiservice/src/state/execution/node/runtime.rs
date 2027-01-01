@@ -66,6 +66,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostWasmGlobal = globalThis.__hostWasmGlobal;
     var hostWasmSetGlobal = globalThis.__hostWasmSetGlobal;
     var hostEphemeralBytes = globalThis.__hostEphemeralBytes;
+    var hostEphemeralEntries = globalThis.__hostEphemeralEntries;
     var hostHeldBytes = globalThis.__hostHeldBytes;
     var hostProcessorMicros = globalThis.__hostProcessorMicros;
     var hostDigest = globalThis.__hostDigest;
@@ -109,6 +110,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     delete globalThis.__hostWasmGlobal;
     delete globalThis.__hostWasmSetGlobal;
     delete globalThis.__hostEphemeralBytes;
+    delete globalThis.__hostEphemeralEntries;
     delete globalThis.__hostHeldBytes;
     delete globalThis.__hostProcessorMicros;
     delete globalThis.__hostDigest;
@@ -4024,6 +4026,14 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         } else {
             rebindEnvironment(input);
         }
+        // What the environment's OTHER programs left under `/tmp` since the last invocation it
+        // served, put into the filesystem module's own tree: an extension that ran beside that
+        // invocation wrote into the environment's storage, so this one's handler finds it. The
+        // module installs the hook when it is first loaded; an environment whose handler never
+        // reads a file has none and nothing to seed.
+        if (typeof globalThis.__lambdaSeedEphemeral === 'function') {
+            globalThis.__lambdaSeedEphemeral();
+        }
         Promise.resolve().then(function () {
             return invoke(input);
         }).then(function (outcome) {
@@ -4354,6 +4364,13 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         // states it.
         ephemeralBytes: function () {
             return hostEphemeralBytes();
+        },
+        // What the OTHER programs of this execution environment left under that `/tmp`, as the
+        // JSON text of `{path: contents}`: the program the runtime was started through and each
+        // external extension the function's layers ship. The directory belongs to the
+        // environment, so the filesystem module seeds itself with them.
+        ephemeralEntries: function () {
+            return hostEphemeralEntries === undefined ? '{}' : hostEphemeralEntries();
         },
         // The ONE call the AWS SDK this runtime supplies makes: the host decides which
         // services are reachable, signs the request and dispatches it. The credentials the

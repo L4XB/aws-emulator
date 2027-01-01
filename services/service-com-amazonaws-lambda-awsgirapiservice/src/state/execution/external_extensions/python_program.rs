@@ -54,24 +54,33 @@ pub(super) fn performed(program: &Program, context: &Context) {
     });
     let handler = format!("{MAIN_MODULE}.{MAIN_ATTRIBUTE}");
     let environment: BTreeMap<String, String> = context.environment.clone();
-    let finished = python::run(&python::Run {
-        modules: &modules,
-        handler: &handler,
-        environment: &environment,
-        architecture: &context.architecture,
-        // An extension is handed no invocation payload: what it is handed are the lifecycle
-        // events of the environment, which it takes over the Extensions API.
-        event: None,
-        request_id: &context.request_id,
-        invoked_function_arn: &context.invoked_function_arn,
-        client_context: None,
-        tenant_id: None,
-        cognito_identity: None,
-        budget: context.budget,
-        aws: context.aws.as_ref(),
-        durable: None,
-        file_systems: &[],
-    });
+    let ephemeral = context.ephemeral.entries();
+    let finished = python::run_against_rooted_within(
+        &python::Run {
+            modules: &modules,
+            handler: &handler,
+            environment: &environment,
+            architecture: &context.architecture,
+            // An extension is handed no invocation payload: what it is handed are the lifecycle
+            // events of the environment, which it takes over the Extensions API.
+            event: None,
+            request_id: &context.request_id,
+            invoked_function_arn: &context.invoked_function_arn,
+            client_context: None,
+            tenant_id: None,
+            cognito_identity: None,
+            budget: context.budget,
+            aws: context.aws.as_ref(),
+            durable: None,
+            file_systems: &[],
+        },
+        &super::super::run_clock::Clock::host(),
+        python::LAMBDA_STORAGE_ROOT,
+        // The `/tmp` of the execution environment this extension runs in, which every program
+        // of that environment shares ([`super::super::environment_ephemeral`]): a file the
+        // program that started the runtime left there is one this extension reads.
+        &python::GuestEnvironment::default().holding(ephemeral),
+    );
     ::tracing::debug!(
         extension = %program.name,
         completion = ?finished.completion,

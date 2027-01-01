@@ -153,6 +153,10 @@ pub use exec_wrapper::EXEC_WRAPPER_VARIABLE;
 /// Extensions API while the invocation runs.
 mod external_extensions;
 
+/// The `/tmp` of ONE execution environment, shared by every program that environment runs: the
+/// program its runtime is started through, its extensions and its handler.
+mod environment_ephemeral;
+
 /// The AWS SDK call seam a running handler reaches the rest of this emulator through.
 pub mod aws_api;
 pub use aws_api::{AwsAccess, BundledSdk};
@@ -1401,6 +1405,11 @@ pub async fn run_invocation(
     // metadata service issues, which every invocation served in it reads that service through
     // ([`instance_metadata::session_of`]).
     let metadata_session = instance_metadata::session_of(&environment_key);
+    // The `/tmp` of that environment, which EVERY program it runs reads and writes
+    // ([`environment_ephemeral`]): the program its runtime is started through, its external
+    // extensions and its handler. The storage is the environment's, so it is reached by the
+    // environment's key exactly as the metadata session above is.
+    let ephemeral = environment_ephemeral::of(&environment_key);
     // The RUNTIME API this run addresses is served from the EXECUTION ENVIRONMENT's own state
     // ([`runtime_api`]): the extensions registered in it, against the function it is running.
     // The environment is this invocation's, so the state is too, and the facts the Extensions
@@ -1610,6 +1619,7 @@ pub async fn run_invocation(
         let zip_bytes = invocation.zip_bytes.clone();
         let layer_zips = invocation.layer_zips.clone();
         let named_for = request_id.clone();
+        let storage = Arc::clone(&ephemeral);
         ::tokio::task::spawn_blocking(move || {
             exec_wrapper::start_the_runtime(
                 engine,
@@ -1618,6 +1628,7 @@ pub async fn run_invocation(
                 zip_bytes.as_deref(),
                 &layer_zips,
                 &named_for,
+                &storage,
             )
         })
         .await
@@ -1678,6 +1689,7 @@ pub async fn run_invocation(
                 invoked_function_arn: invocation.invoked_function_arn.clone(),
                 budget,
                 aws: invocation.aws.clone(),
+                ephemeral: Arc::clone(&ephemeral),
             },
         );
         // The registration of every extension this environment runs, WAITED FOR under the
@@ -1753,6 +1765,11 @@ pub async fn run_invocation(
                     // The SNAPSHOT the environment serving this invocation is restored from,
                     // where the version has one ([`snapshot_entropy`]).
                     snapshot: invocation.snapshot.clone(),
+                    // What the environment's OTHER programs have left in its `/tmp` by the time
+                    // the handler is reached ([`environment_ephemeral`]): the program that
+                    // started the runtime wrote there during this very initialization, and an
+                    // extension of an earlier invocation wrote there beside that one.
+                    ephemeral_entries: ephemeral.entries(),
                 },
             );
             let _ = sender.send(finished);

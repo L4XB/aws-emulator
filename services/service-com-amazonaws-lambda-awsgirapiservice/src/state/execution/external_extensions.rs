@@ -294,6 +294,10 @@ pub(super) struct Context {
     pub invoked_function_arn: String,
     /// What a program of this environment may spend, which is what the invocation itself may.
     pub budget: Budget,
+    /// The `/tmp` of this execution environment, which every program of it reads and writes
+    /// ([`super::environment_ephemeral`]): an extension's own files there are the
+    /// environment's, so the handler beside it finds what the extension left.
+    pub ephemeral: Arc<super::environment_ephemeral::EphemeralFiles>,
     /// How a program of this environment reaches the rest of this emulator — the runtime API of
     /// its own sandbox among it ([`super::guest_http`]) — and `None` for an invocation with no
     /// such seam.

@@ -179,6 +179,18 @@ async fn create_function(
     layers: &[String],
     wrapper: Option<&str>,
 ) {
+    create_function_running(router, name, layers, wrapper, HANDLER_SOURCE).await;
+}
+
+/// [`create_function`] for a row whose HANDLER is not this suite's default one: the same
+/// function in every other respect, running `handler_source` instead.
+async fn create_function_running(
+    router: &MultiServiceRouter,
+    name: &str,
+    layers: &[String],
+    wrapper: Option<&str>,
+    handler_source: &str,
+) {
     let mut variables = json!({ "CONFIGURED": "from-the-function" });
     if let Some(wrapper) = wrapper {
         variables["AWS_LAMBDA_EXEC_WRAPPER"] = json!(wrapper);
@@ -197,7 +209,7 @@ async fn create_function(
             "Layers": layers,
             "Environment": { "Variables": variables },
             "Code": { "ZipFile": base64::engine::general_purpose::STANDARD
-                .encode(package(&[("index.py", HANDLER_SOURCE)])) },
+                .encode(package(&[("index.py", handler_source)])) },
         }))
         .expect("the create body serializes"),
     )
@@ -315,6 +327,127 @@ async fn the_handler_reads_the_environment_the_wrapper_started_the_runtime_with(
     }
 }
 
+/// The handler of the rows below: it reports what it can read out of the one WRITABLE directory
+/// of its execution environment, at the paths the wrappers of this suite write to.
+const EPHEMERAL_READER_SOURCE: &str = "def handler(event, context):\n\
+                                       \x20   held = {}\n\
+                                       \x20   for name in (\
+                                       \"/tmp/wrapper-argv\", \"/tmp/agent/state\"):\n\
+                                       \x20       try:\n\
+                                       \x20           with open(name) as opened:\n\
+                                       \x20               held[name] = opened.read()\n\
+                                       \x20       except OSError:\n\
+                                       \x20           held[name] = None\n\
+                                       \x20   return held\n";
+
+/// A wrapper that records the command it was handed in a file of `/tmp` and then starts it.
+const RECORDS_ITS_ARGUMENTS: &str =
+    "#!/bin/bash\necho \"$@\" > /tmp/wrapper-argv\nexec \"$@\"\n";
+
+/// One that writes into a directory of `/tmp` it made itself.
+const WRITES_A_DIRECTORY: &str =
+    "#!/bin/bash\nmkdir -p /tmp/agent\necho ready > /tmp/agent/state\nexec \"$@\"\n";
+
+/// One that writes nothing there at all.
+const WRITES_NOTHING: &str = "#!/bin/bash\nexec \"$@\"\n";
+
+/// RULE, end to end: `/tmp` belongs to the EXECUTION ENVIRONMENT rather than to one program of
+/// it, so a file the program that started the runtime left there is a file the HANDLER reads —
+/// which is the documented way of handing something from a wrapper to the handler other than
+/// through the environment — and a path no program of the environment wrote is one the handler
+/// finds nothing at.
+///
+/// The rows differ along what the rule generalises over: whether the wrapper wrote there at
+/// all, where under the writable root it wrote, and whether the directory it wrote into was one
+/// it had to make first.
+#[tokio::test]
+async fn the_handler_reads_what_the_wrapper_left_in_the_environments_tmp() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let layer = publish_layer(
+        &router,
+        "exec-wrapper-ephemeral",
+        &[
+            ("records", RECORDS_ITS_ARGUMENTS),
+            ("deep", WRITES_A_DIRECTORY),
+            ("quiet", WRITES_NOTHING),
+        ],
+    )
+    .await;
+
+    // (case, the wrapper the function names, whether the handler reads the argument record,
+    // what it reads at the deeper path)
+    let rows: [(&str, Option<&str>, bool, Option<&str>); 4] = [
+        (
+            "a wrapper that recorded its own arguments",
+            Some("/opt/records"),
+            true,
+            None,
+        ),
+        (
+            "one that wrote into a directory it made",
+            Some("/opt/deep"),
+            false,
+            Some("ready\n"),
+        ),
+        ("one that wrote nothing there", Some("/opt/quiet"), false, None),
+        ("no wrapper at all", None, false, None),
+    ];
+
+    for (index, (case, wrapper, records, deeper)) in rows.into_iter().enumerate() {
+        let name = format!("exec-wrapper-ephemeral-{index}");
+        create_function_running(
+            &router,
+            &name,
+            std::slice::from_ref(&layer),
+            wrapper,
+            EPHEMERAL_READER_SOURCE,
+        )
+        .await;
+        let Some(answer) = invoked(&router, &name).await else {
+            panic!(
+                "case {case}: every invocation reported a bound this whole test binary shares, \
+                 so nothing of the rule was read"
+            );
+        };
+        assert_eq!(
+            answer.status,
+            200,
+            "case {case}: expected 200 from Invoke, got {} {}",
+            answer.status,
+            answer.text()
+        );
+        let held = answer.json();
+        let argv = held["/tmp/wrapper-argv"].as_str().map(str::to_string);
+        if records {
+            // The record is the COMMAND the wrapper was handed, which is the interpreter of the
+            // environment's own language installation and the runtime's own entry module — so
+            // it names that module and carries more than one word.
+            let written = argv.clone().unwrap_or_default();
+            assert!(
+                written.split_whitespace().count() >= 2
+                    && written.contains("/var/runtime/bootstrap.py"),
+                "case {case}: expected the handler to read the command the wrapper recorded, \
+                 got {argv:?}"
+            );
+        } else {
+            assert_eq!(
+                argv, None,
+                "case {case}: no program of this environment wrote that file, so the handler \
+                 must find nothing there, got {argv:?}"
+            );
+        }
+        let state = held["/tmp/agent/state"].as_str().map(str::to_string);
+        assert_eq!(
+            state.as_deref(),
+            deeper,
+            "case {case}: expected the handler to read {deeper:?} at the deeper path, got \
+             {state:?} with {}",
+            answer.text()
+        );
+    }
+}
 /// RULE, end to end: an invocation whose wrapper started NO runtime ran nothing, and is
 /// answered the platform's own document for that end — a 200 carrying `Unhandled`, the class
 /// of the failure and the sentence that states it, with the invocation's own id in it.

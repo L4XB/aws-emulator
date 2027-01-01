@@ -186,7 +186,7 @@ _TMP_STDOUT = 1
 _TMP_STDERR = 2
 
 
-def _tmp_install(size, writable, at, root="", mounts=()):
+def _tmp_install(size, writable, at, root="", mounts=(), entries=()):
     """Build the ephemeral storage of this execution environment and serve it on `os`.
 
     `size` is how large the function's `/tmp` IS, which is what a filesystem reading of it
@@ -195,8 +195,10 @@ def _tmp_install(size, writable, at, root="", mounts=()):
     which the host states for a run whose storage is a machine's own rather than one
     directory of a Lambda environment; `mounts` are the writable filesystems the host mounted
     into this environment beside it, each at its own absolute path, which are served out of
-    this same storage and are directories of the environment from the moment it stands. The
-    tree starts EMPTY, because a fresh execution environment has written nothing yet.
+    this same storage and are directories of the environment from the moment it stands;
+    `entries` are the files the environment's OTHER programs already left in that storage
+    ([`_tmp_seed`]). The tree holds nothing else, because a fresh execution environment has
+    written nothing of its own yet.
     """
     global _TMP_ROOT
     if root:
@@ -240,6 +242,28 @@ def _tmp_install(size, writable, at, root="", mounts=()):
         _TMP_TIMES[served_root] = at
     _tmp_serve()
     _machine_storage_serve()
+    _tmp_seed(entries)
+
+
+def _tmp_seed(files):
+    """Put the FILES the execution environment's own programs left under `/tmp` into this
+    storage, as `{path: text}`.
+
+    `/tmp` belongs to the execution ENVIRONMENT rather than to one program of it, and an
+    environment runs more programs than its handler: the program its runtime is started through
+    and each external extension its layers ship write to this same directory. So what they left
+    there is in the storage the handler reads, at the paths they wrote it to, charged against
+    the function's own ephemeral storage exactly as a write of the handler's is
+    ([`_tmp_restore`]).
+    """
+    held = {}
+    for path in files or {}:
+        written = files[path]
+        if isinstance(written, str):
+            written = written.encode("utf-8", "surrogateescape")
+        held[path] = written
+    if held:
+        _tmp_restore((), held)
 
 
 def _machine_storage_serve():

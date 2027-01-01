@@ -327,6 +327,12 @@ pub struct Run<'a> {
     /// ([`crate::state::live_answer`]), and `None` for a run whose answer is read whole once it
     /// has ended.
     pub live: Option<&'a Arc<dyn crate::state::live_answer::WrittenLive>>,
+    /// What the OTHER programs of this run's execution environment have left in its `/tmp`
+    /// ([`super::environment_ephemeral`]): the program the runtime was started through
+    /// ([`super::exec_wrapper`]) and each external extension the function's layers ship
+    /// ([`super::external_extensions`]). That directory belongs to the environment, so those
+    /// files are in the tree this run's filesystem module reads.
+    pub ephemeral_entries: &'a ::std::collections::BTreeMap<String, String>,
 }
 
 /// Run `request`'s handler to completion.
@@ -682,6 +688,11 @@ struct Session {
     /// seam holds them, and every one is closed when the invocation that opened it ends
     /// ([`Self::release`]), so no connection outlives its run.
     sockets: super::guest_socket::Sockets,
+    /// What the OTHER programs of this execution environment have left in its `/tmp`
+    /// ([`super::environment_ephemeral`]): the program its runtime was started through and each
+    /// external extension its layers ship. The directory belongs to the environment, so the
+    /// filesystem module of the runtime is seeded with them ([`core_modules`]'s `fs`).
+    ephemeral: Mutex<::std::collections::BTreeMap<String, String>>,
 }
 
 impl Session {
@@ -697,6 +708,10 @@ impl Session {
         // invocation's own function and its own environment ([`super::guest_machine`]).
         *self.machine.lock().unwrap_or_else(PoisonError::into_inner) =
             super::guest_machine::MachineFacts::of(request.architecture, request.environment);
+        // And what the environment's other programs have left in its `/tmp` by now, which the
+        // runtime's own filesystem is seeded with ([`super::environment_ephemeral`]).
+        *self.ephemeral.lock().unwrap_or_else(PoisonError::into_inner) =
+            request.ephemeral_entries.clone();
         self.calls.store(0, Ordering::Relaxed);
         self.children.store(0, Ordering::Relaxed);
     }
@@ -1276,6 +1291,23 @@ fn install_host(
                 storage
                     .bounds()
                     .map_or(0.0, |bounds| bounds.ephemeral_bytes as f64)
+            }),
+        )
+        .map_err(|error| format!("the ephemeral storage could not be installed: {error}"))?;
+    // And what the OTHER programs of this execution environment left in that `/tmp`: the
+    // program its runtime was started through and each external extension its layers ship
+    // ([`super::environment_ephemeral`]). The directory belongs to the environment, so the
+    // filesystem module seeds itself with them — as the JSON text of `{path: contents}`, which
+    // is how every other table the host answers with travels.
+    let left = Arc::clone(session);
+    globals
+        .set(
+            "__hostEphemeralEntries",
+            Func::from(move || {
+                ::serde_json::to_string(
+                    &*left.ephemeral.lock().unwrap_or_else(PoisonError::into_inner),
+                )
+                .unwrap_or_else(|_| "{}".to_string())
             }),
         )
         .map_err(|error| format!("the ephemeral storage could not be installed: {error}"))?;

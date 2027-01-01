@@ -238,6 +238,11 @@ pub struct Served {
     /// `None` for every other invocation, whose environment is initialized from the deployment
     /// package and has no restore phase at all.
     pub snapshot: Option<super::snapshot_entropy::SnapshotCapture>,
+    /// What the OTHER programs of the execution environment serving this invocation have left
+    /// in its `/tmp` ([`super::environment_ephemeral`]): the program its runtime was started
+    /// through and each external extension its layers ship. The directory belongs to the
+    /// environment, so the handler of this invocation reads what they wrote there.
+    pub ephemeral_entries: BTreeMap<String, String>,
 }
 
 impl Served {
@@ -297,6 +302,7 @@ impl Served {
             heap_bytes: super::run_heap_bytes(key.memory_size),
             aws: self.aws.as_ref(),
             live: self.live.as_ref(),
+            ephemeral_entries: &self.ephemeral_entries,
         }
     }
 }
@@ -977,7 +983,12 @@ fn serve_in(jobs: Receiver<Job>, blank: python::Blank, clock: &Clock, building: 
         &first.served.as_run(),
         clock,
         python::LAMBDA_STORAGE_ROOT,
-        &python::GuestEnvironment::default(),
+        // What the OTHER programs of this execution environment left in its `/tmp` before the
+        // handler was reached ([`super::environment_ephemeral`]): the program that started its
+        // runtime wrote there during this very initialization. Nothing else of a caller's is
+        // supplied — an invocation of a function is read off its answer, sends its requests to
+        // the endpoints this emulator publishes, and starts the sandbox's own programs.
+        &python::GuestEnvironment::default().holding(first.served.ephemeral_entries.clone()),
         first.served.as_snapshot_phase(),
     ) {
         Ok(prepared) => prepared,
@@ -1039,7 +1050,11 @@ fn serve_in(jobs: Receiver<Job>, blank: python::Blank, clock: &Clock, building: 
                 .environment
                 .insert(super::LOG_STREAM_VARIABLE.to_string(), stream);
         }
-        let mut finished = prepared.invoke(&job.served.as_run(), clock);
+        let mut finished = prepared.invoke(
+            &job.served.as_run(),
+            clock,
+            &job.served.ephemeral_entries,
+        );
         finished.log_stream = log_stream.clone();
         // The invocation that ADOPTED the environment waited for its own initialization in it
         // as well as for its own run, so that is what its duration is. Every later invocation

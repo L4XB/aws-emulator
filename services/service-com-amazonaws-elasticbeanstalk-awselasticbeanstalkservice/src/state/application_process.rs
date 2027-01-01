@@ -429,6 +429,9 @@ fn run_in_process(
         // And it restores no SnapStart snapshot: snapshots are taken of a published version of
         // a Lambda function, which an application process is not.
         snapshot: None,
+        // Nor does its environment run a program beside the application itself, so nothing was
+        // left in a `/tmp` for it by one.
+        ephemeral_entries: ::std::collections::BTreeMap::new(),
     };
     guest_run(warm_pool::serve(&key, served))
 }

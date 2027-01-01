@@ -13,6 +13,18 @@ Issue-Key: lambda.external-extension-layer-runs-identically-across-runtime-famil
 Issue-Key: lambda.exec-wrapper-script-starts-the-runtime-with-its-environment-and-arguments|run#10|AssertionError|assert isinstance(argv, list) and len(argv) >= 2, f"wrapper argument record {argv!r}"
 Issue-Key: lambda.exec-wrapper-naming-a-missing-file-rejected-at-invoke|run#8|AssertionError|assert (doc.get("errorType"), doc.get("errorMessage")) == (
 Issue-Commit: dbc7a9345cb4b5979ee804f4356bfda7c955f7e9
+Issue-Resolution: PARTIAL — cause 4's first half is fixed: `/tmp` belongs to the EXECUTION
+ ENVIRONMENT, so what the program that starts the runtime and what an external extension leave
+ there is in the storage the handler reads (`crate::state::execution::environment_ephemeral`,
+ `guest_ephemeral`'s `_tmp_seed`, and the node runtime's filesystem module). Replay key
+ `lambda.exec-wrapper-script-starts-the-runtime-with-its-environment-and-arguments|run#10|…`
+ is fixed. Cause 1 (the `provided.*` custom runtime) and cause 2 (the buffered response stream)
+ stay still_failing and are blocked in the read-only core at
+ vendor/smithy-server-runtime/src/multi_service_router.rs:138-141, whose `dispatch` is
+ `http::Request<bytes::Bytes> -> http::Response<bytes::Bytes>`; cause 3 (the Extensions API
+ lifecycle) and cause 4's second half (the wording of the missing-wrapper document) stay
+ still_failing as well. Those nine keys are re-filed in
+ issues/things-that-do-not-work/20261119T083000Z-lambda-custom-runtime-execution-buffered-response-stream-extension-lifecycle-and-the-missing-wrapper-document.md.
 
 # lambda: a custom runtime's package is never executed, the response stream is buffered by the core router, nothing runs an extension, and the files the init's own program leaves in `/tmp` do not reach the handler
 
@@ -96,24 +108,20 @@ AWS: `/tmp` belongs to the execution environment, so a file the program that sta
 wrote there is a file the handler reads; and an invocation whose exec wrapper names a file the
 deployment does not hold fails with the platform's own document for an entrypoint that could not
 be started.
-Emulator: the exec wrapper now runs and its exported variables reach the handler, but the files it
-wrote are the init session's own — the guest's `/tmp` is built empty inside the interpreter
-(`crate::state::execution::guest_ephemeral`'s `_tmp_install`, driven from
-`crate::state::execution::python`'s runtime input), so a wrapper that records its arguments in a
-file leaves the handler reading nothing (observed: the check's argument record is `None`). The
-failure document the emulator answers is
+Emulator: FIXED for the first half — the `/tmp` of one execution environment is now held for
+every program that environment runs (`crate::state::execution::environment_ephemeral`): the
+program that starts the runtime and each external extension are seeded from it and harvested back
+into it, and its entries are put into the interpreter's own storage by `guest_ephemeral`'s
+`_tmp_seed` (and into the node runtime's filesystem module) both when the environment is built and
+when each invocation served in it begins. The SECOND half is still open and re-filed: the failure
+document the emulator answers is
 `{"errorType":"Runtime.InvalidEntrypoint","errorMessage":"RequestId: <id> Error: fork/exec <the
 path the variable named>: no such file or directory"}`, and the check's exact comparison of that
 pair still fails, so the recording words at least one of the two differently.
-Why: the documented way to pass something from a wrapper to the handler other than through the
-environment is a file in `/tmp`, and a client that asserts the failure's wording reads a message
-that is not AWS's.
-Fix: seed the environment's ephemeral storage with the files the initialization's own program left
-outside the read-only mounts — `_tmp_install` takes the entries beside the size it is given, and
-the node runtime's own `/tmp` needs the same — and take the recorded error document for the
+Fix: DONE for the first half; for the second, take the recorded error document for the
 missing-file leg as the wording.
-Traces: lambda.exec-wrapper-script-starts-the-runtime-with-its-environment-and-arguments,
-lambda.exec-wrapper-naming-a-missing-file-rejected-at-invoke.
+Traces: lambda.exec-wrapper-script-starts-the-runtime-with-its-environment-and-arguments (now
+passes), lambda.exec-wrapper-naming-a-missing-file-rejected-at-invoke (re-filed).
 
 ## Evidence
 Expected vs actual, from the replay taken after the exec-wrapper fix:

@@ -173,6 +173,8 @@ fn ran_on_release(
                     aws: None,
                     // Nothing reads these answers while they are being written.
                     live: None,
+                    // And no other program of this environment left anything in its `/tmp`.
+                    ephemeral_entries: &::std::collections::BTreeMap::new(),
                 },
                 &clock,
             );
@@ -1317,6 +1319,7 @@ fn the_engine_heap_is_the_narrower_of_the_two_ceilings() {
             heap_bytes: configured,
             aws: None,
             live: None,
+            ephemeral_entries: &::std::collections::BTreeMap::new(),
         };
         let given = engine_heap_bytes(&request);
         assert_eq!(

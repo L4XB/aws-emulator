@@ -78,7 +78,10 @@ pub(super) fn run(program: &Program, sandbox: &Sandbox, context: &Context) -> Ra
     let mut session = ShellSession::in_volume(
         context.environment.clone(),
         session_config(),
-        super::super::exec_wrapper::deployment_volume(&context.files),
+        super::super::exec_wrapper::deployment_volume(
+            &context.files,
+            &context.ephemeral.entries(),
+        ),
     )
     .in_directory(EXTENSIONS_ROOT)
     // The program is invoked under its own PATH, which is what `$0` is worth inside it — and
@@ -89,6 +92,10 @@ pub(super) fn run(program: &Program, sandbox: &Sandbox, context: &Context) -> Ra
         // The program is handed over in ONE piece, so the action it asked for on its own end is
         // performed when it ends ([`ShellSession::run_to_its_end`]).
         let status = session.run_to_its_end(&program.source);
+        // What it left in the one writable directory of the environment is the ENVIRONMENT's,
+        // so the handler — and the next invocation this environment serves — reads it
+        // ([`super::super::environment_ephemeral`]).
+        context.ephemeral.left_behind(session.volume());
         Ran {
             status: session.exit_status().unwrap_or(status),
             output: session.output().to_vec(),

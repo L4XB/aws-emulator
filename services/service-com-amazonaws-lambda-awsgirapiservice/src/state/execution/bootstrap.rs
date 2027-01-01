@@ -1550,6 +1550,7 @@ def _prepare(request, library):
         time.time(),
         request.get("storageRoot") or "",
         request.get("storageMounts") or (),
+        request.get("ephemeralEntries") or {},
     )
     # The NETWORK FILE SYSTEMS of the environment, mounted after both because their calls
     # dispatch to theirs ([`super::guest_file_system`]): each Amazon EFS access point the
@@ -2119,6 +2120,11 @@ def _bind(request):
     )
     _PREPARED.pop("event", None)
     _PREPARED.pop("context", None)
+    # What the OTHER programs of this execution environment have left under `/tmp` since the
+    # last invocation it served: the program its runtime was started through, and each external
+    # extension its layers ship. The directory is the ENVIRONMENT's, so what they wrote there
+    # is in the storage this invocation's handler reads ([`_tmp_seed`]).
+    _tmp_seed(request.get("ephemeralEntries") or {})
 
     event_text = prepared["event"]
     try:

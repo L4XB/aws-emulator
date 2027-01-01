@@ -59,6 +59,7 @@ use ::service_common::posix_shell_session::{
 };
 use ::service_common::posix_shell_volume::{resolved_path, ShellVolume, VolumeLimits};
 
+use super::environment_ephemeral::{EphemeralFiles, EPHEMERAL_ROOT};
 use super::outcome::Stop;
 use super::package::{holds_entry, text_entries_within, PackageFault, ReadBudget, MAX_PACKAGE_ENTRIES};
 use super::python::{LAYER_ROOT, TASK_ROOT};
@@ -130,9 +131,6 @@ const MAX_WRAPPER_STACK_BYTES: usize = 16 * 1024 * 1024;
 /// sandbox has.
 const NULL_DEVICE: &str = "/dev/null";
 
-/// The one WRITABLE directory a Lambda execution environment has, which is where a wrapper that
-/// keeps a file of its own puts it ([`super::guest_ephemeral`] serves it to the handler).
-const EPHEMERAL_ROOT: &str = "/tmp";
 
 /// What the INITIALIZATION of an execution environment came to, for a function that names a
 /// program its runtime is started through.
@@ -176,6 +174,7 @@ pub(super) fn start_the_runtime(
     zip_bytes: Option<&[u8]>,
     layer_zips: &[Arc<Vec<u8>>],
     request_id: &str,
+    ephemeral: &EphemeralFiles,
 ) -> Option<Started> {
     let named = environment
         .get(EXEC_WRAPPER_VARIABLE)
@@ -231,7 +230,7 @@ pub(super) fn start_the_runtime(
     let session = ShellSession::in_volume(
         environment.clone(),
         wrapper_session_config(),
-        deployment_volume(&files),
+        deployment_volume(&files, &ephemeral.entries()),
     )
     .in_directory(TASK_ROOT)
     .with_arguments(arguments)
@@ -240,7 +239,7 @@ pub(super) fn start_the_runtime(
     // not perform is NOT a function that names no wrapper — it named one, and nothing ran it —
     // so it is reported as the capability that failed rather than left to start the runtime
     // directly with an environment no wrapper composed.
-    let Some(status) = performed(session, &program) else {
+    let Some(status) = performed(session, &program, ephemeral) else {
         return Some(Started::Unperformable(format!(
             "the program {named} this function names as its exec wrapper could not be performed \
              by this emulator at all, so no runtime was started"
@@ -375,11 +374,19 @@ impl EnvironmentPrograms for ManagedRuntime {
 /// was constructed with ([`MAX_WRAPPER_STACK_BYTES`]), and inside
 /// [`::std::panic::catch_unwind`] on that thread, exactly as a child of the handler is
 /// performed ([`super::guest_child_process`]).
-fn performed(mut session: ShellSession, program: &str) -> Option<i32> {
+fn performed(
+    mut session: ShellSession,
+    program: &str,
+    ephemeral: &EphemeralFiles,
+) -> Option<i32> {
     let run = move || {
         // The wrapper is handed over in ONE piece, so the action it asked for on its own end is
         // performed when it ends ([`ShellSession::run_to_its_end`]).
         let status = session.run_to_its_end(program);
+        // Whatever it left in the one writable directory of the environment is the
+        // ENVIRONMENT's, so the handler the runtime goes on to run reads it
+        // ([`super::environment_ephemeral`]).
+        ephemeral.left_behind(session.volume());
         session.exit_status().unwrap_or(status)
     };
     let contained = move || ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(run)).ok();
@@ -462,9 +469,16 @@ pub(super) fn deployment_files(
 /// so a write under one fails the way it fails on the real runtime — beside the writable
 /// directory every environment has and its discarding device.
 ///
+/// `ephemeral` is what the OTHER programs of this execution environment have already left in
+/// that writable directory ([`super::environment_ephemeral`]): `/tmp` belongs to the
+/// environment, so a program of it starts out reading what the programs before it wrote there.
+///
 /// The entries are seeded FIRST and the roots sealed after, because seeding is the
 /// environment's own and not a program's write.
-pub(super) fn deployment_volume(files: &BTreeMap<String, String>) -> ShellVolume {
+pub(super) fn deployment_volume(
+    files: &BTreeMap<String, String>,
+    ephemeral: &BTreeMap<String, String>,
+) -> ShellVolume {
     let mut volume = ShellVolume::new(wrapper_volume_limits());
     volume.add_discarding_device(NULL_DEVICE);
     for directory in [TASK_ROOT, LAYER_ROOT, EPHEMERAL_ROOT] {
@@ -475,6 +489,15 @@ pub(super) fn deployment_volume(files: &BTreeMap<String, String>) -> ShellVolume
     }
     for root in [TASK_ROOT, LAYER_ROOT] {
         volume.seal_directory(root);
+    }
+    for (path, contents) in ephemeral {
+        // Each entry is put back under the directory it was written in, which the environment
+        // holds because the program that wrote it made it: a tree seeded without those
+        // directories refuses the write and would drop every entry below the root.
+        if let Some(above) = ::service_common::posix_shell_volume::parent_path(path) {
+            volume.make_directories(&above);
+        }
+        volume.write(path, contents, false);
     }
     volume
 }

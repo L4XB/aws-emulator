@@ -793,6 +793,17 @@ pub struct GuestEnvironment {
     /// FUNCTION, whose environment has the one writable directory Lambda gives it and no mount
     /// of its own.
     pub mounted_storage: Vec<MountedStorage>,
+    /// What the OTHER programs of this run's execution environment have already left in its
+    /// writable storage, by the absolute path each file is at.
+    ///
+    /// `/tmp` belongs to the execution ENVIRONMENT rather than to one program of it, and a
+    /// Lambda environment runs more programs than its handler: the program its runtime is
+    /// started through ([`super::exec_wrapper`]) and each external extension its layers ship
+    /// ([`super::external_extensions`]). What they left there is seeded into this run's own
+    /// storage ([`super::guest_ephemeral`]'s `_tmp_seed`). Empty for a run of a program whose
+    /// environment has no such other program — a machine's own, and a function whose layers
+    /// ship no extension and whose runtime is started by the initialization itself.
+    pub ephemeral: BTreeMap<String, String>,
 }
 
 /// ONE writable filesystem a caller mounted into a run's environment
@@ -817,6 +828,7 @@ impl ::std::fmt::Debug for GuestEnvironment {
             .field("console", &self.console.is_some())
             .field("network", &self.network.is_some())
             .field("mounted_storage", &self.mounted_storage)
+            .field("ephemeral", &self.ephemeral.len())
             .finish()
     }
 }
@@ -830,7 +842,16 @@ impl GuestEnvironment {
             console: None,
             network: None,
             mounted_storage: Vec::new(),
+            ephemeral: BTreeMap::new(),
         }
+    }
+
+    /// The same environment, holding what the OTHER programs of it have already left in its
+    /// writable storage ([`Self::ephemeral`]).
+    #[must_use]
+    pub fn holding(mut self, left_behind: BTreeMap<String, String>) -> Self {
+        self.ephemeral = left_behind;
+        self
     }
 
     /// The same environment, with the writable filesystems `mounted` mounted into it
@@ -969,7 +990,13 @@ impl Prepared {
         // What a CHILD PROCESS of this environment reports the machine it runs on to be, written
         // before any of the function's own code is read ([`Session::stands_on`]).
         session.stands_on(request);
-        let input = match runtime_input(request, &session, storage_root, &environment.mounted_storage)
+        let input = match runtime_input(
+            request,
+            &session,
+            storage_root,
+            &environment.mounted_storage,
+            &environment.ephemeral,
+        )
         {
             Ok(input) => input,
             Err(error) => {
@@ -1067,7 +1094,19 @@ impl Prepared {
 
     /// Serve ONE invocation in this environment: bind what the invocation brings, then run
     /// the handler's own phase.
-    pub(super) fn invoke(&self, request: &Run<'_>, clock: &Clock) -> Finished {
+    ///
+    /// `left_behind` is what the OTHER programs of this execution environment have put in its
+    /// `/tmp` by now ([`super::environment_ephemeral`]) — the program that started its runtime,
+    /// and an extension that ran beside the invocation before this one. The directory is the
+    /// ENVIRONMENT's, so it is read again for every invocation rather than once when the
+    /// environment was built.
+    pub(super) fn invoke(
+        &self,
+        request: &Run<'_>,
+        clock: &Clock,
+        left_behind: &BTreeMap<String, String>,
+    ) -> Finished {
+        self.session.left_in_ephemeral_storage(left_behind);
         let ran = self.ran(request, clock);
         let finished = settled(
             ran.completion,
@@ -1254,7 +1293,7 @@ impl Prepared {
                 (capture, bounds, true)
             }
         };
-        let input = match invocation_input(request) {
+        let input = match invocation_input(request, &self.session) {
             Ok(input) => input,
             Err(error) => {
                 return Ran {
@@ -1499,6 +1538,15 @@ pub(super) struct Session {
     /// ([`EntropyTape::restored`]). `None` for every other environment, which reads this
     /// host's own generator throughout.
     snapshot: Mutex<Option<Arc<EntropyTape>>>,
+    /// What the OTHER programs of this execution environment have left in its `/tmp`
+    /// ([`super::environment_ephemeral`]), which the storage of each run served here is seeded
+    /// with ([`super::guest_ephemeral`]'s `_tmp_seed`).
+    ///
+    /// It belongs to the ENVIRONMENT — the directory is the environment's — but what it holds
+    /// is read again for every invocation served here, because those programs go on writing
+    /// between one invocation and the next: an extension that ran beside the invocation before
+    /// this one wrote into this same storage.
+    ephemeral: Mutex<BTreeMap<String, String>>,
 }
 
 /// The invocation an environment is serving right now.
@@ -1543,6 +1591,7 @@ impl Session {
             console: Mutex::new(environment.console.clone()),
             network: Mutex::new(environment.network.clone()),
             snapshot: Mutex::new(None),
+            ephemeral: Mutex::new(environment.ephemeral.clone()),
         })
     }
 
@@ -1556,6 +1605,23 @@ impl Session {
     fn read_entropy_through(&self, phase: Option<SnapStartPhase<'_>>) {
         *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) =
             phase.map(SnapStartPhase::tape);
+    }
+
+    /// State what the OTHER programs of this execution environment have left in its `/tmp` by
+    /// now ([`super::environment_ephemeral`]), which the invocation about to be served reads.
+    fn left_in_ephemeral_storage(&self, left_behind: &BTreeMap<String, String>) {
+        self.ephemeral
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(left_behind);
+    }
+
+    /// What they left there, as the runtime's own storage is handed them.
+    fn ephemeral_left_behind(&self) -> BTreeMap<String, String> {
+        self.ephemeral
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// `wanted` bytes of entropy for the code running in this environment: the snapshot's own
@@ -2726,6 +2792,7 @@ fn runtime_input(
     session: &Session,
     storage_root: &str,
     storage_mounts: &[MountedStorage],
+    left_behind: &BTreeMap<String, String>,
 ) -> Result<String, String> {
     // The entries of the deployment package and the entries the function's LAYERS mount are
     // two MOUNTS of the execution environment, so they are handed over apart: each is
@@ -2857,6 +2924,10 @@ fn runtime_input(
             .budget
             .ephemeral_bytes
             .min(super::MAX_EPHEMERAL_HELD_BYTES),
+        // ... and what the environment's OTHER programs already left in it: `/tmp` belongs to
+        // the execution environment, so a file the program that started this runtime wrote
+        // there is a file the handler reads ([`super::environment_ephemeral`]).
+        "ephemeralEntries": ephemeral_entries(left_behind),
         // The NETWORK FILE SYSTEMS of the environment: where each Amazon EFS access point the
         // function's `FileSystemConfigs` name is mounted, the identity requests through it are
         // made as, and whether the function's role may write to it
@@ -2889,7 +2960,7 @@ fn runtime_input(
 /// The modules, the handler and this runtime's own libraries are the ENVIRONMENT's
 /// ([`runtime_input`]) and are not sent again: they are the same for every invocation one
 /// environment serves.
-fn invocation_input(request: &Run<'_>) -> Result<String, String> {
+fn invocation_input(request: &Run<'_>, session: &Session) -> Result<String, String> {
     let environment: ::serde_json::Map<String, ::serde_json::Value> = request
         .environment
         .iter()
@@ -2912,8 +2983,22 @@ fn invocation_input(request: &Run<'_>) -> Result<String, String> {
         "cognitoIdentity": crate::state::InvocationIdentity::runtime_member(
             request.cognito_identity,
         ),
+        // And what the environment's other programs have left in its `/tmp` since the last
+        // invocation it served: an extension that ran beside THAT invocation wrote into the
+        // environment's own storage, so this one's handler finds it
+        // ([`super::environment_ephemeral`]).
+        "ephemeralEntries": ephemeral_entries(&session.ephemeral_left_behind()),
     });
     ::serde_json::to_string(&document).map_err(|error| error.to_string())
+}
+
+/// The files the execution environment's other programs left in its `/tmp`, as the runtime's
+/// own filesystem is handed them ([`super::guest_ephemeral`]'s `_tmp_seed`).
+fn ephemeral_entries(entries: &BTreeMap<String, String>) -> ::serde_json::Map<String, ::serde_json::Value> {
+    entries
+        .iter()
+        .map(|(path, contents)| (path.clone(), ::serde_json::Value::String(contents.clone())))
+        .collect()
 }
 
 /// The modules this RUNTIME supplies on the handler's import path, beside the deployment

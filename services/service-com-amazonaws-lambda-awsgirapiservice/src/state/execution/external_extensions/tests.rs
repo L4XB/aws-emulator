@@ -34,6 +34,14 @@ fn environment() -> BTreeMap<String, String> {
 /// environment's own shell: the files it runs over are the program itself, at the path the
 /// environment holds it.
 fn context(program: &Program) -> Context {
+    context_with_storage(program, Arc::new(super::super::environment_ephemeral::EphemeralFiles::default()))
+}
+
+/// [`context`], against the `/tmp` of an execution environment the caller reads back.
+fn context_with_storage(
+    program: &Program,
+    ephemeral: Arc<super::super::environment_ephemeral::EphemeralFiles>,
+) -> Context {
     Context {
         environment: environment(),
         files: BTreeMap::from([(
@@ -54,6 +62,7 @@ fn context(program: &Program) -> Context {
             recursion_limit: 1_000,
         },
         aws: None,
+        ephemeral,
     }
 }
 
@@ -346,4 +355,72 @@ fn the_extension_the_documentation_writes_is_performed_by_this_environment() {
          {:?} said {:?}",
         ran.status, ran.output, ran.errors
     );
+}
+
+/// RULE: `/tmp` belongs to the EXECUTION ENVIRONMENT rather than to one program of it, so what
+/// an external extension writes there is kept for the environment's other programs — its
+/// handler among them — and a program of the environment starts out reading what the programs
+/// before it left there.
+///
+/// The rows differ along what the rule generalises over: where under the writable root the
+/// extension wrote, whether it had to make the directory first, and whether it read a file an
+/// earlier program of the environment had left.
+#[test]
+fn what_an_extension_writes_in_tmp_is_the_environments() {
+    // (case, what the extension's program does, the path it leaves, what that path then holds)
+    let rows: &[(&str, &str, &str, &str)] = &[
+        (
+            "a log of its own name",
+            "#!/bin/sh\necho started \"$(basename $0)\" > /tmp/agent.log\n",
+            "/tmp/agent.log",
+            "started probe\n",
+        ),
+        (
+            "a file in a directory it made",
+            "#!/bin/sh\nmkdir -p /tmp/agent\necho ready > /tmp/agent/state\n",
+            "/tmp/agent/state",
+            "ready\n",
+        ),
+        (
+            "a copy of what an earlier program of the environment left",
+            "#!/bin/sh\ncat /tmp/left-earlier > /tmp/copied\n",
+            "/tmp/copied",
+            "by the wrapper\n",
+        ),
+    ];
+    for (case, source, path, expected) in rows {
+        let program = Program {
+            name: "probe".to_string(),
+            source: (*source).to_string(),
+            engine: Engine::Shell,
+        };
+        let storage = Arc::new(super::super::environment_ephemeral::EphemeralFiles::default());
+        // What the program that started this environment's runtime left there before the
+        // extension ran, which the extension of the third row reads.
+        let mut earlier = ::service_common::posix_shell_volume::ShellVolume::new(
+            ::service_common::posix_shell_volume::VolumeLimits::default(),
+        );
+        earlier.make_directories(super::super::environment_ephemeral::EPHEMERAL_ROOT);
+        earlier.write("/tmp/left-earlier", "by the wrapper\n", false);
+        storage.left_behind(Some(&earlier));
+        let pump = Arc::new(Pump::holding(::std::slice::from_ref(&program.name)));
+        let sandbox = crate::state::execution::runtime_api::Sandbox::new(facts())
+            .with_events(Arc::clone(&pump) as Arc<dyn ExtensionEvents>);
+        let ran = shell_program::run(
+            &program,
+            &sandbox,
+            &context_with_storage(&program, Arc::clone(&storage)),
+        );
+        let held = storage.entries();
+        assert_eq!(
+            held.get(*path).map(String::as_str),
+            Some(*expected),
+            "case {case:?}: expected the environment to hold {expected:?} at {path}, got {:?} \
+             after status {} wrote {:?} said {:?}",
+            held.get(*path),
+            ran.status,
+            ran.output,
+            ran.errors
+        );
+    }
 }

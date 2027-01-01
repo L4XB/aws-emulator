@@ -178,7 +178,13 @@ impl Blank {
         // mounts the caller adopting this environment states. An environment an INVOCATION
         // adopts is a function's, which mounts no writable filesystem of its own beside its
         // ephemeral storage; one a MACHINE's program adopts is served at that machine's root.
-        let input = match runtime_input(request, &session, storage_root, &environment.mounted_storage)
+        let input = match runtime_input(
+            request,
+            &session,
+            storage_root,
+            &environment.mounted_storage,
+            &environment.ephemeral,
+        )
         {
             Ok(input) => input,
             Err(error) => {

@@ -176,6 +176,7 @@ fn served_in_one_environment(
                 prepared.invoke(
                     &invocation(&modules, &handler, &environment, Some(event), budget()),
                     &clock,
+                    &BTreeMap::new(),
                 )
             })
             .collect();

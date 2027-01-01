@@ -58,6 +58,7 @@ fn started_with_a_layer(
         Some(&archive(&[("index.py", "def handler(event, context):\n    return {}\n")])),
         &[Arc::new(archive(entries))],
         "11111111-2222-3333-4444-555555555555",
+        &EphemeralFiles::default(),
     )
 }
 
@@ -233,6 +234,7 @@ fn a_wrapper_the_package_ships_is_resolved_against_the_task_root() {
             ])),
             &[],
             "11111111-2222-3333-4444-555555555555",
+            &EphemeralFiles::default(),
         )
         .unwrap_or_else(|| panic!("case {named:?}: a wrapper is named"));
         let Started::Runtime(startup) = answered else {
@@ -262,6 +264,7 @@ fn a_node_environment_starts_its_own_runtime_through_the_wrapper() {
             "#!/bin/bash\nexport WRAPPED=set-by-wrapper\nexec \"$@\"\n",
         )]))],
         "11111111-2222-3333-4444-555555555555",
+        &EphemeralFiles::default(),
     )
     .expect("a wrapper is named");
     let Started::Runtime(startup) = answered else {
@@ -414,6 +417,7 @@ fn a_wrapper_this_emulator_cannot_perform_is_reported_as_that() {
         Some(&archive(&[("index.py", "def handler(event, context):\n    return {}\n")])),
         &[Arc::new(buffer.into_inner())],
         "11111111-2222-3333-4444-555555555555",
+        &EphemeralFiles::default(),
     )
     .expect("a wrapper is named");
     let Started::Unperformable(why) = answered else {
@@ -422,5 +426,122 @@ fn a_wrapper_this_emulator_cannot_perform_is_reported_as_that() {
     assert!(
         why.contains("/opt/native"),
         "the sentence must name the program, got {why:?}"
+    );
+}
+
+/// RULE: `/tmp` belongs to the EXECUTION ENVIRONMENT rather than to one program of it, so what
+/// the program that starts the runtime writes there is kept for the other programs of that
+/// environment — the handler among them — while everything else it could reach is a read-only
+/// mount it cannot write to at all.
+///
+/// The rows differ along what the rule generalises over: where under the writable root the
+/// program wrote, how it wrote it (a redirection, an append, a utility), and how many files it
+/// left.
+#[test]
+fn what_the_program_that_starts_the_runtime_leaves_in_tmp_is_the_environments() {
+    // (case, the wrapper's program, the files the environment keeps)
+    type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+    let rows: &[Row<'_>] = &[
+        (
+            "a record of its own arguments",
+            "#!/bin/sh\necho \"$@\" > /tmp/wrapper-argv\nexec \"$@\"\n",
+            &[("/tmp/wrapper-argv", "")],
+        ),
+        (
+            "one in a directory it made",
+            "#!/bin/sh\nmkdir -p /tmp/agent\necho ready > /tmp/agent/state\nexec \"$@\"\n",
+            &[("/tmp/agent/state", "ready\n")],
+        ),
+        (
+            "two files, one appended to",
+            "#!/bin/sh\necho one > /tmp/first\necho two >> /tmp/second\necho three >> \
+             /tmp/second\nexec \"$@\"\n",
+            &[("/tmp/first", "one\n"), ("/tmp/second", "two\nthree\n")],
+        ),
+        (
+            "nothing at all",
+            "#!/bin/sh\nexec \"$@\"\n",
+            &[],
+        ),
+    ];
+    for (case, program, kept) in rows {
+        let storage = EphemeralFiles::default();
+        let answered = start_the_runtime(
+            Engine::Python,
+            Some(PYTHON_RUNTIME),
+            &environment(Some("/opt/wrapper")),
+            Some(&archive(&[(
+                "index.py",
+                "def handler(event, context):\n    return {}\n",
+            )])),
+            &[Arc::new(archive(&[("wrapper", program)]))],
+            "11111111-2222-3333-4444-555555555555",
+            &storage,
+        )
+        .unwrap_or_else(|| panic!("case {case:?}: a wrapper is named"));
+        assert!(
+            matches!(answered, Started::Runtime(_)),
+            "case {case:?}: expected the wrapper to have started the runtime, got {answered:?}"
+        );
+        let held = storage.entries();
+        for (path, contents) in *kept {
+            let written = held.get(*path);
+            assert!(
+                written.is_some(),
+                "case {case:?}: expected the environment to keep {path}, got {held:?}"
+            );
+            if !contents.is_empty() {
+                assert_eq!(
+                    written.map(String::as_str),
+                    Some(*contents),
+                    "case {case:?}: expected {path} to hold {contents:?}, got {written:?}"
+                );
+            }
+        }
+        assert_eq!(
+            held.len(),
+            kept.len(),
+            "case {case:?}: expected exactly the files the program left, got {held:?}"
+        );
+    }
+}
+
+/// RULE: and a program of that environment STARTS OUT reading what the programs before it left
+/// there, because the directory is the environment's own.
+#[test]
+fn a_program_of_the_environment_reads_what_the_programs_before_it_left() {
+    let storage = EphemeralFiles::default();
+    let mut seeded = ShellVolume::new(wrapper_volume_limits());
+    seeded.make_directories(EPHEMERAL_ROOT);
+    assert!(
+        seeded.write("/tmp/left-earlier", "by an extension", false),
+        "the earlier program's own write did not happen"
+    );
+    storage.left_behind(Some(&seeded));
+    let answered = start_the_runtime(
+        Engine::Python,
+        Some(PYTHON_RUNTIME),
+        &environment(Some("/opt/wrapper")),
+        Some(&archive(&[(
+            "index.py",
+            "def handler(event, context):\n    return {}\n",
+        )])),
+        &[Arc::new(archive(&[(
+            "wrapper",
+            "#!/bin/sh\nexport CARRIED=\"$(cat /tmp/left-earlier)\"\nexec \"$@\"\n",
+        )]))],
+        "11111111-2222-3333-4444-555555555555",
+        &storage,
+    )
+    .expect("a wrapper is named");
+    let Started::Runtime(startup) = answered else {
+        panic!("expected the runtime to be started, got {answered:?}");
+    };
+    assert_eq!(
+        startup.environment.get("CARRIED").map(String::as_str),
+        Some("by an extension"),
+        "case \"a file an earlier program of the environment left\": expected the wrapper to \
+         have read it, got {:?}",
+        startup.environment.get("CARRIED")
     );
 }

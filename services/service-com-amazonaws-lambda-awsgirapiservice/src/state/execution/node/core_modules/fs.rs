@@ -817,6 +817,42 @@ for (var index = 0; index < names.length; index += 1) {
 promises.mkdtemp = promiseForm(exports.mkdtempSync);
 promises.constants = exports.constants;
 exports.promises = promises;
+
+// The files the OTHER programs of this execution environment left under `/tmp`: the program
+// its runtime was started through and each external extension its layers ship. That directory
+// belongs to the ENVIRONMENT rather than to one program of it, so what they wrote there is in
+// the tree the handler reads, at the paths they wrote it to and charged against the function's
+// own ephemeral storage exactly as a write of the handler's is. The hook is left on the global
+// for the runtime to call again when the next invocation of this environment begins, because
+// those programs go on writing between one invocation and the next.
+function seedEnvironmentFiles() {
+    var held;
+    try {
+        held = JSON.parse(host().ephemeralEntries());
+    } catch (error) {
+        return;
+    }
+    if (held === null || typeof held !== 'object') {
+        return;
+    }
+    var paths = Object.keys(held);
+    for (var seeded = 0; seeded < paths.length; seeded += 1) {
+        var path = normalize(paths[seeded]);
+        if (!inWritableRoot(path)) {
+            continue;
+        }
+        try {
+            makeDirectories(directoryOf(path));
+            store(path, Buffer.from(String(held[paths[seeded]]), 'utf8'));
+        } catch (error) {
+            // A file the storage has no room for is one it does not hold, exactly as a write
+            // of the handler's past that size is.
+            continue;
+        }
+    }
+}
+globalThis.__lambdaSeedEphemeral = seedEnvironmentFiles;
+seedEnvironmentFiles();
 "##;
 
 /// `fs/promises`: the promise form of the same tree, as its own module.

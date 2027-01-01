@@ -227,9 +227,15 @@
 //!   refused with `AccessDeniedException` (403) when that ARN is outside the caller's
 //!   own account, whatever is stored under it. The decision is read off the ARN's own
 //!   account field, so it is made before anything about the resource that ARN names —
-//!   including whether its resource id is one this service could have minted — is read:
-//!   [`screen_resource_arn`] is that order for the `ResourceArn` member, and
-//!   [`screen_identity_source_arn`] for the member that ADDRESSES an identity source.
+//!   including whether its resource id is one this service could have minted — is read.
+//!   That ORDER — the ARN grammar (400) before the account boundary (403) — is
+//!   [`addressed_arn::screen_addressed_arn`], the ONE implementation every ARN-addressed
+//!   member of this service is screened through, and its wrappers are the whole
+//!   membership: [`screen_resource_arn`] for the `ResourceArn` member,
+//!   [`addressed_arn::screen_approval_team_arn`] for the members that ADDRESS an approval
+//!   team, [`addressed_arn::screen_session_arn`] for those addressed by a session ARN,
+//!   and [`screen_identity_source_arn`] for the member that ADDRESSES an identity source,
+//!   which reads this service's own id namespace after the boundary.
 //! * [`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`] — an operation
 //!   addressed by a SESSION ARN is refused with `AccessDeniedException` (403) when that
 //!   ARN resolves to no session the caller can see, because this service does not
@@ -294,6 +300,7 @@
 //! value is held to that bound by [`bounded_message`].
 
 pub mod addressed_arn;
+mod clock;
 pub mod organization;
 
 use std::collections::BTreeMap;
@@ -2806,20 +2813,30 @@ pub enum IdentitySourceArnRefusal {
     Denied(AccessDeniedException),
 }
 
+/// The two classes the ordered screen decides ([`addressed_arn::screen_addressed_arn`]) are
+/// the first two of this refusal's, so the screen's own refusal is read as one of these
+/// rather than re-decided here.
+impl From<ResourceArnRefusal> for IdentitySourceArnRefusal {
+    fn from(refusal: ResourceArnRefusal) -> Self {
+        match refusal {
+            ResourceArnRefusal::Invalid(error) => Self::Invalid(error),
+            ResourceArnRefusal::Denied(error) => Self::Denied(error),
+        }
+    }
+}
+
 /// Whether an operation addressed by an identity source's ARN may act on `arn`, decided in
 /// the ONE order both such operations apply. `action` is the operation's name (`Self::NAME`
 /// in a handler), which an authorization refusal names as the IAM action
 /// `mpa:<action>`.
 ///
-/// 1. The ARN GRAMMAR ([`is_identity_source_arn`]) — a value that is not an ARN of this
-///    service's identity-source kind identifies no resource at all, so no owner can be
-///    read out of it. Every ARN-valued member of this service is judged by its own
-///    operation ([`addressed_arn`] says why), this one with the sentence that names the
-///    member ([`invalid_identity_source_arn`], 400).
-/// 2. The ACCOUNT BOUNDARY ([`authorize_resource_arn`]) — an identity-source ARN whose
-///    account field is not the caller's is an AUTHORIZATION decision, read off the ARN
-///    itself before anything about the resource it names is: `AccessDeniedException`
-///    (403).
+/// 1. and 2. The ARN GRAMMAR ([`is_identity_source_arn`]) and then the ACCOUNT BOUNDARY:
+///    the ordered screen every ARN-addressed member of this service is read through
+///    ([`addressed_arn::screen_addressed_arn`], which numbers those two steps). A value
+///    outside the grammar identifies no resource at all, so no owner can be read out of
+///    it; it is judged by this operation rather than at the framework's constraint
+///    boundary ([`addressed_arn`] says why), with the sentence that names the member
+///    ([`invalid_identity_source_arn`], 400).
 /// 3. Only then THIS SERVICE'S OWN ID NAMESPACE ([`is_identity_source_id`], through
 ///    [`addresses_identity_source`] — the grammar it re-reads has already held) — an
 ///    identity-source id is minted by this service, so whether a value is one this service
@@ -2830,12 +2847,12 @@ pub enum IdentitySourceArnRefusal {
 /// asking about another account's resource is told it may not, never that its request was
 /// malformed.
 pub fn screen_identity_source_arn(action: &str, arn: &str) -> Result<(), IdentitySourceArnRefusal> {
-    if !is_identity_source_arn(arn) {
-        return Err(IdentitySourceArnRefusal::Invalid(
-            invalid_identity_source_arn(),
-        ));
-    }
-    authorize_resource_arn(action, arn).map_err(IdentitySourceArnRefusal::Denied)?;
+    addressed_arn::screen_addressed_arn(
+        action,
+        arn,
+        is_identity_source_arn,
+        invalid_identity_source_arn,
+    )?;
     if !addresses_identity_source(arn) {
         return Err(IdentitySourceArnRefusal::Invalid(
             invalid_identity_source_arn(),
@@ -3472,347 +3489,6 @@ enum RecordedResourceKind {
 }
 
 impl ComAmazonawsMpaAwsfluffycoreserviceState {
-    /// The approvers' answer the clock owes at `now` in the session at `session_arn`, whose
-    /// answer is owed at `due` — the ONE place that decision is made, so the handshakes a
-    /// team's approvers are asked to answer in a session (a requested change, a requested
-    /// deletion) cannot drift apart in which session statuses count as still-outstanding,
-    /// in the instant an answer is stamped with, or in what a session in any other state
-    /// means. Each caller is left with only its own side of the handshake to record.
-    ///
-    /// The answer is stamped with the instant it was DUE, never with `now`, so a
-    /// materialised value does not move between reads. A session that already carries the
-    /// team's approval is only ever stamped that way too, so it is read back under the
-    /// same `due <= now` gate rather than on trust, and keeps the completion instant it
-    /// was recorded with.
-    fn owed_session_answer(
-        &mut self,
-        session_arn: &str,
-        due: SystemTime,
-        now: SystemTime,
-    ) -> OwedSessionAnswer {
-        let Some((status, completed)) = self
-            .sessions
-            .get(session_arn)
-            .map(|session| (session.status, session.completion_time))
-            .filter(|(status, _)| status.is_outstanding() || *status == SessionStatus::Approved)
-        else {
-            return OwedSessionAnswer::NeverApproved;
-        };
-        if due > now {
-            return OwedSessionAnswer::NothingYet;
-        }
-        let at = completed
-            .filter(|_| status == SessionStatus::Approved)
-            .unwrap_or(due);
-        let answered = self
-            .sessions
-            .get_mut(session_arn)
-            .map_or_else(Vec::new, |session| session.approve(due));
-        OwedSessionAnswer::Approved { at, answered }
-    }
-
-    /// Apply every change the clock already owes at `now`, so a caller that runs this pass
-    /// works on a store that is current. Idempotent, and a no-op when nothing is due. WHICH
-    /// callers run it is the module header's rule ("The clock, and who materialises it"),
-    /// stated there and not restated here.
-    ///
-    /// Only clock-owed changes happen here: an invitation response that has come due, the
-    /// approval and activation of a change a team was asked for, the approval of a
-    /// deletion it was asked for, and the removal an APPROVED deletion owes once its
-    /// pending window has run out. Nothing a caller has to ask for.
-    ///
-    /// Carrying out one of those actions is also what records its session's execution
-    /// ([`Session::record_execution`]), so a session reports the action it approves as
-    /// `EXECUTED` from the instant this store really applied it.
-    ///
-    /// What is owed is applied in the order the CLOCK made it due, not in the order this
-    /// function walks the store, so the outcome depends on `now` alone and not on when the
-    /// request that materialises it happens to arrive: where two changes bear on the same
-    /// record — the approvers' answer to a session and that session's expiration — the one
-    /// that fell due first is applied first, and the later one acts on its result.
-    ///
-    /// A removal the clock owes is carried out only while the rule that permits it still
-    /// holds at the instant it comes due, read out of the store here and not out of the
-    /// request that scheduled it: an identity source an approver record this store holds
-    /// authenticates through is in use, so it keeps its record and its owed removal
-    /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`]).
-    pub fn materialize_due(&mut self, now: SystemTime) {
-        for team in self.approval_teams.values_mut() {
-            // The approvers of the team AND of the change it has been asked to approve
-            // (`ApprovalTeam::approver_records_mut`): an approver that change ADDS is
-            // invited when the change is requested, so its response comes due while the
-            // change is still waiting.
-            for approver in team.approver_records_mut() {
-                if approver.primary_identity_status != ApproverIdentityStatus::Pending {
-                    continue;
-                }
-                let Some(due) = approver.invitation_response_due else {
-                    continue;
-                };
-                if due > now {
-                    continue;
-                }
-                // The response is stamped with the instant it was DUE, not with
-                // `now`, so a materialised value does not move between reads.
-                approver.primary_identity_status = ApproverIdentityStatus::Accepted;
-                approver.response_time = Some(due);
-                approver.last_activity = Some(ApproverLastActivity::RespondedToInvitation);
-                approver.last_activity_time = Some(due);
-                approver.invitation_response_due = None;
-            }
-
-            // A team is active once every approver has accepted their invitation. A team
-            // with NO approvers never activates: `Approvers` is `length(1..20)`, so such
-            // a team cannot be created, and a vacuous `all()` must not promote one. A team
-            // that is `PENDING` because a change is waiting on its approvers is not
-            // waiting on an invitation, so its activation is the change's, below.
-            if team.status == TeamStatus::Pending
-                && team.outstanding_update().is_none()
-                && !team.approvers.is_empty()
-                && team
-                    .approvers
-                    .iter()
-                    .all(|a| a.primary_identity_status == ApproverIdentityStatus::Accepted)
-            {
-                team.status = TeamStatus::Active;
-                team.status_code = None;
-            }
-        }
-
-        // A new identity source is ACTIVE once its activation comes due.
-        for source in self.identity_sources.values_mut() {
-            if source.status != IdentitySourceStatus::Creating {
-                continue;
-            }
-            let Some(due) = source.activation_due else {
-                continue;
-            };
-            if due > now {
-                continue;
-            }
-            source.activate();
-        }
-
-        // The instant the approvers' answer is owed at, per session the clock owes one in:
-        // a requested change's approval ([`PendingTeamUpdate::approval_due`]) and a
-        // requested deletion's ([`PendingTeamDeletion::approval_due`]). It is read BEFORE
-        // the endings below, because what the clock owes is owed in the order it fell due,
-        // not in the order this function happens to walk the store: an answer owed while
-        // the session was still open is the earlier change, so the session carries that
-        // answer (the loops below record it) instead of ending unanswered, however long
-        // after both instants the next request arrives.
-        let answers_owed: BTreeMap<&str, SystemTime> = self
-            .approval_teams
-            .values()
-            .flat_map(|team| {
-                let update = team.outstanding_update().and_then(|update| {
-                    update
-                        .approval_due
-                        .map(|due| (update.update_session_arn.as_str(), due))
-                });
-                let deletion = team.unapproved_deletion().and_then(|deletion| {
-                    deletion
-                        .approval_due
-                        .map(|due| (deletion.session_arn.as_str(), due))
-                });
-                update.into_iter().chain(deletion)
-            })
-            .collect();
-
-        for session in self.sessions.values_mut() {
-            // A new session is PENDING — waiting on its approvers — once its activation
-            // comes due.
-            if session.status == SessionStatus::Creating
-                && session.activation_due.is_some_and(|due| due <= now)
-            {
-                session.status = SessionStatus::Pending;
-                session.activation_due = None;
-            }
-
-            // A session no approver answered before its expiration is over: it FAILED,
-            // with the `EXPIRED` status code, and completed at the instant it expired.
-            // The completion is stamped with the DUE instant, not with `now`, so a
-            // materialised value does not move between reads. Nothing claims an approver
-            // answered: every response stays `NO_RESPONSE`.
-            //
-            // A session whose answer the clock owed BEFORE that expiration was answered
-            // while it was still open, so the expiration pre-empts nothing: it is left
-            // outstanding for the loops below to record the answer in, and only a session
-            // no answer was owed in before it ran out ends unanswered.
-            if session.status.is_outstanding()
-                && session.expiration_time <= now
-                && answers_owed
-                    .get(session.arn.as_str())
-                    .is_none_or(|due| *due >= session.expiration_time)
-            {
-                session.status = SessionStatus::Failed;
-                session.status_code = Some(SessionStatusCode::Expired);
-                session.completion_time = Some(session.expiration_time);
-                session.activation_due = None;
-            }
-        }
-
-        // The change a team's approvers were asked to approve: their approval comes due
-        // first, then the activation of the configuration it carries. A session that ended
-        // BEFORE that approval was owed — cancelled, or run out unanswered — is a change
-        // the team never approved, so the team keeps the configuration it has; a session
-        // whose expiration fell due only afterwards was left outstanding above, so the
-        // approval the clock owed first is recorded here.
-        let requested: Vec<String> = self
-            .approval_teams
-            .values()
-            .filter(|team| team.outstanding_update().is_some())
-            .map(|team| team.arn.clone())
-            .collect();
-        for team_arn in requested {
-            let Some((session_arn, approval_due)) = self
-                .approval_teams
-                .get(&team_arn)
-                .and_then(ApprovalTeam::outstanding_update)
-                .map(|update| (update.update_session_arn.clone(), update.approval_due))
-            else {
-                continue;
-            };
-            if let Some(due) = approval_due {
-                match self.owed_session_answer(&session_arn, due, now) {
-                    OwedSessionAnswer::Approved { at, answered } => {
-                        if let Some(team) = self.approval_teams.get_mut(&team_arn) {
-                            team.record_update_approval(at, &answered);
-                        }
-                    }
-                    OwedSessionAnswer::NothingYet => {}
-                    // The session ended before an approval was owed in it, or no longer
-                    // exists: the requested version is one this team will never move to.
-                    OwedSessionAnswer::NeverApproved => {
-                        if let Some(team) = self.approval_teams.get_mut(&team_arn) {
-                            team.record_update_failure();
-                        }
-                        continue;
-                    }
-                }
-            }
-
-            // The approved configuration becomes the live one once its activation is due.
-            // That activation IS the action the session approved being carried out — the
-            // requested description, strategy and approvers take effect and the requested
-            // version becomes the team's live one — so the session it was approved in
-            // records its execution at the same instant, and reports it as `EXECUTED`
-            // rather than as still waiting to run.
-            let activation_due = self
-                .approval_teams
-                .get(&team_arn)
-                .and_then(ApprovalTeam::outstanding_update)
-                .and_then(PendingTeamUpdate::activation_due);
-            if let Some(due) = activation_due.filter(|due| *due <= now) {
-                if let Some(team) = self.approval_teams.get_mut(&team_arn) {
-                    team.activate_pending_update(due);
-                }
-                if let Some(session) = self.sessions.get_mut(&session_arn) {
-                    session.record_execution();
-                }
-            }
-        }
-
-        // The deletion a team's approvers were asked to approve. Their approval is what
-        // STARTS the pending window, so it is recorded first and the removal below is owed
-        // only afterwards. A session that ended BEFORE that approval was owed — cancelled,
-        // or run out unanswered — is a deletion the team refused, so the team stays; a
-        // session whose expiration fell due only afterwards was left outstanding above, so
-        // the approval the clock owed first is recorded here and the deletion the caller
-        // was promised stands.
-        let requested_deletions: Vec<String> = self
-            .approval_teams
-            .values()
-            .filter(|team| team.unapproved_deletion().is_some())
-            .map(|team| team.arn.clone())
-            .collect();
-        for team_arn in requested_deletions {
-            let Some((session_arn, Some(due))) = self
-                .approval_teams
-                .get(&team_arn)
-                .and_then(ApprovalTeam::unapproved_deletion)
-                .map(|deletion| (deletion.session_arn.clone(), deletion.approval_due))
-            else {
-                continue;
-            };
-            match self.owed_session_answer(&session_arn, due, now) {
-                OwedSessionAnswer::Approved { at, answered } => {
-                    if let Some(team) = self.approval_teams.get_mut(&team_arn) {
-                        team.record_deletion_approval(at, &answered);
-                    }
-                }
-                OwedSessionAnswer::NothingYet => {}
-                // The session ended before an approval was owed in it, or no longer
-                // exists: this is a deletion the team did not approve, and an unapproved
-                // deletion deletes nothing.
-                OwedSessionAnswer::NeverApproved => {
-                    if let Some(team) = self.approval_teams.get_mut(&team_arn) {
-                        team.record_deletion_failure();
-                    }
-                }
-            }
-        }
-
-        // A team whose APPROVED deletion's pending window has elapsed is gone. The window
-        // runs from the approval ([`PendingTeamDeletion::removal_due`]), so a team that
-        // was asked to be deleted and never approved it is never removed here.
-        //
-        // This removal is the action the team's deletion session approved being carried
-        // out, and it takes that session with it: a session asks ONE team's approvers and
-        // cannot outlive that team
-        // ([`ComAmazonawsMpaAwsfluffycoreserviceState::remove_team`]), so there is no
-        // record left to report the execution on — the session's own answer from here is
-        // the one a session of a team this store no longer holds earns.
-        let elapsed: Vec<String> = self
-            .approval_teams
-            .values()
-            .filter(|team| {
-                team.pending_deletion
-                    .as_ref()
-                    .and_then(PendingTeamDeletion::removal_due)
-                    .is_some_and(|due| due <= now)
-            })
-            .map(|team| team.arn.clone())
-            .collect();
-        for arn in elapsed {
-            self.remove_team(&arn);
-        }
-
-        // An identity source whose deletion `DeleteIdentitySource` started is gone once
-        // that removal comes due: until then it is reported `DELETING`, afterwards
-        // `ListIdentitySources` omits it. The removal is carried out only while the
-        // condition that permits it still holds — a source an approver record this store
-        // holds authenticates through is IN USE and is not removed at all, whether that
-        // record belongs to a stored team or to one of its stored sessions — so the path
-        // that really drops the record consults the one resolver that decides it
-        // ([`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`])
-        // rather than trusting the request that scheduled the removal: a reference
-        // recorded after that request was accepted keeps the source, so no read ever
-        // reports an approver authenticated by a source this store no longer holds. The
-        // removal stays owed and is carried out at the first instant nothing stored names
-        // the source any more.
-        //
-        // It is the LAST thing this pass decides, after every other change the clock owes
-        // at `now`, because what is owed is owed in the order it fell due and not in the
-        // order this function walks the store: a change that drops the last reference to
-        // the source — the activation of an approver set that no longer names it, or the
-        // removal of the team holding it, which takes that team's sessions with it — is
-        // materialised above, so this decision reads the store as it stands at `now`.
-        let removable: Vec<String> = self
-            .identity_sources
-            .values()
-            .filter(|source| {
-                source.status == IdentitySourceStatus::Deleting
-                    && source.deletion_due.is_some_and(|due| due <= now)
-                    && self.team_arn_using_identity_source(&source.arn).is_none()
-            })
-            .map(|source| source.arn.clone())
-            .collect();
-        for arn in removable {
-            self.remove_identity_source(&arn);
-        }
-    }
-
     /// Drop a team and everything that indexes it.
     pub fn remove_team(&mut self, arn: &str) {
         if let Some(team) = self.approval_teams.remove(arn) {
@@ -4697,20 +4373,17 @@ pub enum ResourceArnRefusal {
 }
 
 /// Whether an operation that identifies its resource by `ResourceArn` may act on `arn`,
-/// decided in the ONE order every such operation applies. `action` is the operation's name
-/// (`Self::NAME` in a handler), which an authorization refusal names as the IAM action
-/// `mpa:<action>`.
+/// decided in the ONE order every ARN-addressed member of this service is read through
+/// ([`addressed_arn::screen_addressed_arn`], which numbers its two steps — the ARN grammar,
+/// then the account boundary). `action` is the operation's name (`Self::NAME` in a
+/// handler), which an authorization refusal names as the IAM action `mpa:<action>`.
 ///
-/// 1. The ARN GRAMMAR ([`is_well_formed_arn`]) — a value that is not an Amazon Resource
-///    Name identifies no resource at all, so no owner can be read out of it. `ResourceArn`
-///    is documented to carry an ARN and the model declares no grammar for it (`String`,
-///    `@length(max: 1000)`), so what counts as one here is that a value is an ARN at all;
-///    it is refused with the one sentence this service states for the malformed-ARN class
-///    ([`invalid_arn`], 400). [`addressed_arn`] is the same decision for the members whose
-///    grammar the model does declare.
-/// 2. The ACCOUNT BOUNDARY ([`authorize_resource_arn`]) — an ARN whose account field is
-///    not the caller's is an AUTHORIZATION decision, read off the ARN itself before
-///    anything about the resource it names is: `AccessDeniedException` (403).
+/// The GRAMMAR this member is screened with is [`is_well_formed_arn`]: `ResourceArn` is
+/// documented to carry an ARN and the model declares no grammar for it (`String`,
+/// `@length(max: 1000)`), so what counts as one here is that a value is an ARN at all; it
+/// is refused with the one sentence this service states for the malformed-ARN class
+/// ([`invalid_arn`], 400). [`addressed_arn`] is the same decision for the members whose
+/// grammar the model does declare.
 ///
 /// So both decisions precede every lookup, and in this order: a value that is not an ARN
 /// is told so, and a caller asking about another account's resource is told it may not,
@@ -4718,11 +4391,7 @@ pub enum ResourceArnRefusal {
 /// same ordered screen for the member that ADDRESSES an identity source, which adds this
 /// service's own id namespace to it.
 pub fn screen_resource_arn(action: &str, arn: &str) -> Result<(), ResourceArnRefusal> {
-    if !is_well_formed_arn(arn) {
-        return Err(ResourceArnRefusal::Invalid(invalid_arn()));
-    }
-    authorize_resource_arn(action, arn).map_err(ResourceArnRefusal::Denied)?;
-    Ok(())
+    addressed_arn::screen_addressed_arn(action, arn, is_well_formed_arn, invalid_arn)
 }
 
 /// The `AccessDeniedException` payload for a resource ARN outside the caller's

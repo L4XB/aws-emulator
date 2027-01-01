@@ -144,7 +144,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// `UpdateApprovalTeam`, `StartActiveApprovalTeamDeletion`, …) are deliberately NOT here:
 /// their authorization decision reads a value out of the request (the ARN's account
 /// field), so it belongs after the request is read — it is
-/// [`crate::state::authorize_resource_arn`], applied in each of those handlers.
+/// [`crate::state::authorize_resource_arn`], applied in each of those handlers through the
+/// ordered screen over it ([`crate::state::addressed_arn::screen_addressed_arn`]), whose
+/// whole membership the authorization census of [`crate::state`] names.
 fn management_account_gates<Eng: Send + Sync + 'static>(
 ) -> HashMap<&'static str, Box<dyn ErasedOperation>> {
     let mut gates: HashMap<&'static str, Box<dyn ErasedOperation>> = HashMap::new();

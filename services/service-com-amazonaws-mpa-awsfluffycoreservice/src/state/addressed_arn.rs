@@ -45,9 +45,12 @@
 //!
 //! A member whose ARN names one of this service's own account-owned resources is
 //! read through the ordered screen [`screen_addressed_arn`] fixes — the ARN grammar (400)
-//! before the account boundary (403) — the same order [`super::screen_resource_arn`]
-//! applies, so a value that is not an ARN at all is told so and a caller asking about
-//! another account's resource is never told whether it exists.
+//! before the account boundary (403) — so a value that is not an ARN at all is told so and
+//! a caller asking about another account's resource is never told whether it exists. That
+//! screen is the ONE implementation of the order for the whole service: every other screen
+//! of it is a wrapper over this one ([`screen_approval_team_arn`], [`screen_session_arn`],
+//! [`super::screen_resource_arn`], [`super::screen_identity_source_arn`]), and the whole
+//! membership is censused in [`super`].
 
 use super::*;
 
@@ -280,9 +283,9 @@ pub(super) fn idc_instance_partition(arn: &str) -> Option<&str> {
 ///    not the caller's is an AUTHORIZATION decision, read off the ARN itself before
 ///    anything about the resource it names is: `AccessDeniedException` (403).
 ///
-/// Both precede every lookup, and in this order — the same one
-/// [`super::screen_resource_arn`] fixes for `ResourceArn`, so the whole service decides
-/// these two classes alike.
+/// Both precede every lookup, and in this order, for every ARN-addressed member of this
+/// service: each of the screens the authorization census of [`super`] names is a wrapper
+/// over this function, so the whole service decides these two classes alike.
 pub fn screen_addressed_arn(
     action: &str,
     arn: &str,

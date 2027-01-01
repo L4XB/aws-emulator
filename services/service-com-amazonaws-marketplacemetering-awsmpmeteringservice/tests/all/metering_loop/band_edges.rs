@@ -11,6 +11,16 @@
 //! and refuses it. The rows below drive both bands from an hour inside to an hour past,
 //! through the second at each edge, so the one comparison the two operations share cannot
 //! drift onto one wording for both.
+//!
+//! A `BatchMeterUsage` record carries a SECOND documented bound beside the band: usage
+//! dated in a billing month that has ended is accepted only while that month's 6-hour
+//! grace period runs (`UsageRecord$Timestamp` — "At the end of each billing cycle, you
+//! have a 6-hour grace period to submit usage records for the previous billing month
+//! before 06:00 UTC on the first day of the next month"). An instant inside the band can
+//! therefore be refused for the cycle instead, whenever the call lands on the first day of
+//! a month past that grace — so each row's expectation is read off BOTH bounds
+//! ([`past_the_billing_grace`]) rather than off the band alone, which is what
+//! makes these rows answer the same on every day of the calendar.
 
 use serde_json::{json, Value};
 

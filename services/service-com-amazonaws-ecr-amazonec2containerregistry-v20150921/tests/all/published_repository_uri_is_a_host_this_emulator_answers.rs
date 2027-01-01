@@ -293,7 +293,7 @@ async fn the_sockets_own_address_is_served_beside_the_name_it_publishes() {
             &ok_in_region(&router, &case, region, "GetAuthorizationToken", &json!({})).await,
             "/authorizationData/0/authorizationToken",
         );
-        for addressed in [name.as_str(), socket.as_str()] {
+        for addressed in [name.as_str(), published.as_str()] {
             let (status, body) =
                 registry_connect_and_get(&engine, &case, addressed, "/v2/", &token, None).await;
             assert_eq!(

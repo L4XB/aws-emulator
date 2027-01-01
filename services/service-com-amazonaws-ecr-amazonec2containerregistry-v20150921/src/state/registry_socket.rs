@@ -35,7 +35,7 @@
 //!
 //! WHICH registry holds the repository is reported BESIDE the published value by
 //! the members modelled for that identity (`Repository$registryId` is the owning account and
-//! `Repository$repositoryArn` names the Region), off the same stored record; and the address
+//! `Repository$repositoryArn` names the Region), off the same stored record; the address
 //! itself serves ONE registry — one socket per Region ([`ensure_registry_socket`]) — so a request
 //! that arrives there is answered for that registry
 //! ([`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`](super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at),
@@ -207,14 +207,6 @@ impl RegistrySocket {
 /// tag or a digest to the value reaches the repository it names and the path this address is
 /// asked for is exactly that repository's name.
 ///
-/// WHICH registry holds the repository is recovered from the address, which serves that registry
-/// and no other
-/// ([`registry_region_served_at`],
-/// `super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`) — and it
-/// is reported beside the value as well, on the very response that carries it, by the members
-/// modelled for that identity (`Repository$registryId`, and `Repository$repositoryArn`, which
-/// names the Region).
-///
 /// The value is RECORDED for that registry the first time one is published
 /// ([`record_published_registry_authority`]) and READ BACK from that record by every later
 /// caller, so what a repository of this registry is reported at is the value it was PUBLISHED at
@@ -319,7 +311,9 @@ pub use ::service_common::data_plane_addressing::authority_names_a_bound_socket;
 /// resolver, which answers the names a zone reserves and not labels prepended to them — so a name
 /// composed here is reachable by the readers of this process and not by a client off it. The
 /// labels stand over the zone of an address this emulator answers on rather than a zone AWS
-/// serves its own registries in, where a name resolves at genuine Amazon ECR instead.
+/// serves its own registries in, where a name resolves at genuine Amazon ECR instead. What is
+/// PUBLISHED is the address itself ([`published_registry_authority`]), because a published value
+/// has to be reachable from a machine whose resolver answers no name of this emulator's own.
 ///
 /// The ONE composer of such a name, so the socket's own record and every reader of it cannot
 /// spell it two ways.
@@ -781,7 +775,7 @@ fn refused_before_dispatch(
     None
 }
 
-/// Whether `host` is a NAME this registry is PUBLISHED at: a registry authority of the account
+/// Whether `host` is a NAME this registry is SERVED at: a registry authority of the account
 /// this emulator serves ([`super::registry_host_parts`], held to [`super::registry_id`]) written
 /// over a zone that resolves to the interface the core binds its listeners on
 /// (`service_common::data_plane_addressing::names_the_loopback_interface`, which admits every

@@ -395,7 +395,9 @@ async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_se
         // repository, with AWS's registry host layout NOT prefixed to it — a label prepended to a
         // zone is resolved inside this process alone. The labels are spelled out
         // here rather than read through this service's own reader, so a value spelling them
-        // differently fails this row even where that reader were taught to accept it.
+        // differently fails this row even where that reader were taught to accept it, and the name
+        // is then put to this emulator — which registry does it answer that name for — rather than
+        // only composed.
         let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
         let registry_layout = format!(
             "{REGISTRY_ID}.{}.{}.{}.",
@@ -405,6 +407,21 @@ async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_se
             !host.starts_with(&registry_layout),
             "case {case:?}: expected the address serving this registry rather than \
              {registry_layout:?} prefixed to a zone ahead of {cached:?} in {uri:?}, got {host:?}"
+        );
+        let served_name =
+            service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::
+                published_registry_name(&authority, row.region);
+        assert!(
+            served_name.starts_with(&registry_layout),
+            "case {case:?}: expected the registry host layout {registry_layout:?} of the registry \
+             holding {cached:?} to be served beside the authority of {uri:?}, got {served_name:?}"
+        );
+        assert_eq!(
+            registry_region_served_at(&engine, &served_name).as_deref(),
+            Some(row.region),
+            "case {case:?}: expected {served_name:?} to be served for the registry of {:?} beside \
+             the published {authority:?}",
+            row.region
         );
         assert_published_registry_authority(&case, &authority);
         assert_eq!(

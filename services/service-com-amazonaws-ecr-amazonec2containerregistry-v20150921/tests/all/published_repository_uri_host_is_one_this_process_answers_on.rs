@@ -7,7 +7,7 @@
 //! ANSWERS ON — the interface the core binds its listeners on, with the port of the socket serving
 //! the registry HOLDING the repository and nothing prefixed to that host — and the path after
 //! the first `/` is exactly the repository's own name. The zone AWS serves its own registries in
-//! is never published.**
+//! is never published, and neither is a name this emulator minted.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -133,12 +133,29 @@ async fn every_published_repository_uri_carries_a_host_this_process_answers_on()
                 // Spelled out
                 // here rather than read through this service's own reader, so a value spelling
                 // those labels differently fails this row even where that reader were taught to
-                // accept it.
+                // accept it — and the name is then put to this emulator, which answers WHICH
+                // registry it serves it for.
                 let aws_layout = format!("{REGISTRY_ID}.dkr.ecr.{region}.");
+                let served_name =
+                    service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::
+                        published_registry_name(&authority, region);
                 assert!(
                     !host.starts_with(&aws_layout),
                     "case {case:?}: expected the serving address rather than {aws_layout:?} \
                      prefixed to a zone, got {uri:?}"
+                );
+                assert!(
+                    served_name.starts_with(&aws_layout),
+                    "case {case:?}: expected the registry host layout {aws_layout:?} of the \
+                     registry holding the repository beside {uri:?}, got {served_name:?}"
+                );
+                let by_name = service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::
+                    state::registry_region_served_at(&*engine, &served_name);
+                assert_eq!(
+                    by_name.as_deref(),
+                    Some(region),
+                    "case {case:?}: expected {served_name:?} to be served for the registry holding \
+                     the repository beside {authority:?}, got {by_name:?}"
                 );
 
                 // WHICH registry holds the repository is reported beside the address.

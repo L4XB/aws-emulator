@@ -37,6 +37,7 @@
 //! ```
 
 use serde_json::{json, Value};
+use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
 
 use crate::wire::{
     at, emulator_served_at_with_engine, emulator_with_engine, ok_in_region, registry_connect_and_get,
@@ -132,8 +133,8 @@ fn assert_published_address(
     // the port of the socket serving that registry — which is what makes the value one a consumer
     // opens a connection to as it stands.
     assert!(
-        service_common::data_plane_addressing::names_the_loopback_interface(host),
-        "case {case:?}: expected an address of the interface this emulator binds its listeners \
+        service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
+        "case {case:?}: expected a `host:port` of the interface this emulator binds its listeners \
          on in {uri:?}, got {authority:?}"
     );
     assert!(
@@ -142,6 +143,9 @@ fn assert_published_address(
         "case {case:?}: expected the port of the socket serving its registry in {uri:?}, got \
          {authority:?}"
     );
+    // The registry host layout AWS publishes, over the zone of that very address, is SERVED beside
+    // it — asserted in the rows below, which ask this emulator WHICH registry it answers that name
+    // for rather than composing it and reading the composition back.
 
     // The identity a consumer recovers BESIDE the value, off the members the same body reports:
     // the owning account, and the Region the ARN names.
@@ -228,6 +232,25 @@ async fn every_reported_repository_carries_an_address_this_emulator_answers() {
                 Some(region),
                 "case {case:?}: expected {published:?} to address the registry holding {name:?}, \
                  got {served:?}"
+            );
+
+            // And the registry host layout AWS publishes, over the zone of that very address, is
+            // SERVED beside it: this emulator answers that name for the registry holding the
+            // repository, which is what lets a consumer pointed at that spelling by hand reach it.
+            let registry_layout =
+                format!("{REGISTRY_ID}.{}.{}.{region}.", FIXED_LABELS[0], FIXED_LABELS[1]);
+            let served_name = ecr::state::published_registry_name(&published, region);
+            assert!(
+                served_name.starts_with(&registry_layout),
+                "case {case:?}: expected the registry host layout {registry_layout:?} of the \
+                 registry holding the repository beside {published:?}, got {served_name:?}"
+            );
+            let by_name = registry_region_served_at(&engine, &served_name);
+            assert_eq!(
+                by_name.as_deref(),
+                Some(region),
+                "case {case:?}: expected {served_name:?} to be served for the registry holding \
+                 {name:?}, got {by_name:?}"
             );
 
             let deleted = ok_in_region(

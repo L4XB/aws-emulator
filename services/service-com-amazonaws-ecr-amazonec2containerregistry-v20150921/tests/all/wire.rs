@@ -212,6 +212,14 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
              {authority:?}"
         );
     }
+    // It is an ADDRESS of this emulator: a `host:port` of the interface the core binds its
+    // listeners on, by the workspace's one reading of that question, carrying the port the core
+    // assigned the socket serving that registry.
+    assert!(
+        service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
+        "case {case:?}: a published authority is a `host:port` of the interface this emulator \
+         binds its listeners on, got {authority:?}"
+    );
     // It is the serving address ITSELF: nothing is prefixed to the host a client resolves, so a
     // published authority carries no registry labels of its own — a label prepended to a zone is
     // answered by this process's own readers and by no resolver a client off this process asks.

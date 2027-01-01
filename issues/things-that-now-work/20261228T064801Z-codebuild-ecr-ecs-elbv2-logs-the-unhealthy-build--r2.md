@@ -6,6 +6,7 @@ Issue-Key: codebuild__ecr__ecs__elbv2__logs.cicdchain-unhealthy-build-rollout-re
 Issue-Finder-Service: com.amazonaws.elasticloadbalancingv2#ElasticLoadBalancing_v10
 Issue-Trace-Services: com.amazonaws.cloudwatchlogs#Logs_20140328 com.amazonaws.codebuild#CodeBuild_20161006 com.amazonaws.ecr#AmazonEC2ContainerRegistry_V20150921 com.amazonaws.ecs#AmazonEC2ContainerServiceV20141113 com.amazonaws.elasticloadbalancingv2#ElasticLoadBalancing_v10
 Issue-Commit: c8361644a30e01c824f413d4f9e4bb903c738913
+Issue-Resolution: PARTIAL — the blocker that aborted this chain before its FIRST assertable observation is fixed: Amazon ECR published the push target `Repository$repositoryUri` on a minted host (`<registryId>.dkr.ecr.<region>.localhost:<port>`) that no resolver on a client's machine answers, so the check refused the value before sending a request; it is now the `host:port` of the core listener serving that registry. The replay key stays still_failing: with that refusal gone the check reaches the chain's polls and is then cut off by the harness's 60 s per-check cap (see "Resolution" below).
 
 # codebuild__ecr__ecs__elbv2__logs: the unhealthy-build circuit-breaker rollback chain still reaches no observable step — no SUCCEEDED build, no pushed digest, no placed task, no target health, no rolloutState and no served bytes
 
@@ -49,3 +50,36 @@ Message/requirement scoping: the requirement is the modelled vocabulary and the 
 8. Build and push a second image whose payload is written OFF the health-check path, register it in the same family and UpdateService onto it.
 9. Poll DescribeServices for that deployment's rolloutState == 'FAILED' with the circuit-breaker rolloutStateReason, then for the PRIMARY deployment to be the last good task definition with rolloutState == 'COMPLETED'; while polling, sample the ALB and assert every 200 still carries the previous build's body and none carries the broken build's id.
 10. Repair the build (payload back at the health-check path), UpdateService onto the repaired revision and poll until the ALB serves the repaired body and the PRIMARY deployment on it reports rolloutState 'COMPLETED'.
+
+## Resolution
+
+PARTIAL. One blocker on this chain is removed and the rest of the cause is still open.
+
+REMOVED — the published push target. Step 3's buildspec and step 7's task definition are both
+composed on `Repository$repositoryUri`, and the check asserts the published value is an address it
+may dial before it sends anything. Amazon ECR published the authority as a name this emulator
+minted, `<registryId>.dkr.ecr.<region>.localhost:<port>`: `localhost` itself is answered out of a
+machine's own hosts file and NO name below it is, so a container client — and the check — reaches
+nothing at it, and the replay ended at
+`assert not (p := ctx.published_url_mismatch(f"https://{repo_uri}")), p` with no request sent. The
+authority is now the `host:port` of the core listener this emulator answers that registry's
+registry API on
+(`services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/src/state/registry_socket.rs`),
+which a client dials with nothing to look up; the registry's own documented name over that same
+address is served beside it, so a reference written in AWS's spelling still resolves. The same
+change landed on the mainline in parallel with this one and is merged here; what this change adds
+beside the report is the test reading that let the defect through — a published host under the
+`.localhost` zone counted as dialable out of this process — and the rows that now put the served
+name to the service rather than composing it and reading the composition back. Pinned by
+`published_repository_uri_is_a_bound_socket.rs` in that crate, beside its sibling suites.
+
+STILL OPEN — the key `_poll_until#2|Timeout|time.sleep(interval_s)`. With that refusal gone the
+check reaches the chain's polls and is then cut off by the harness's 60 s per-check cap. The
+chain itself is produced: `core/router/tests/all/cicd_chain_rejected_build_leaves_the_served_bytes_alone.rs`
+drives this very scenario end to end on one engine — build, push, a revision pinned by digest, the
+circuit-breaker `FAILED` rollout with its reason, the rollback to the last `COMPLETED` revision and
+the previous bytes still served through the front door — and passes in about 26 s in process. What
+is left of the budget goes on waits this emulator honours as configured: the target group's own
+`HealthCheckIntervalSeconds` times the documented threshold count, once per rollout, for three
+rollouts, plus the chain's own transition spans. None of those was shortened, because a wait the
+caller asked for keeps the value the target group reports for it.

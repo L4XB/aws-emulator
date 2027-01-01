@@ -202,7 +202,7 @@ async fn every_published_repository_uri_names_the_registry_holding_it_and_is_dia
         // The ADDRESS: the host is the interface this emulator binds its listeners on, and the
         // authority carries the port serving that registry.
         assert!(
-            ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
+            ::service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
             "case {case:?}: expected an address of the interface this emulator binds its \
              listeners on in {uri:?}, got {host:?}"
         );

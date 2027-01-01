@@ -1957,10 +1957,10 @@ impl Repo {
     /// PUBLISHED this repository's own REGISTRY at, read off that registry's own record of it
     /// ([`registry_socket::published_registry_authority`]) rather than derived again per call —
     /// and this record's
-    /// name: a container client splits the value on the first `/`, READS the registry holding the
-    /// repository off its labels, DIALS it and asks it for the repository the path names, so the
-    /// authority carries the registry host layout AWS publishes over an ADDRESS this emulator
-    /// answers that registry at, and the path after it is EXACTLY the
+    /// name: a container client splits the value on the first `/`, DIALS what precedes it and
+    /// asks it for the repository the path names, so the
+    /// authority is an ADDRESS this emulator
+    /// answers that registry at rather than a name it minted, and the path after it is EXACTLY the
     /// repository's own name, which is the layout AWS publishes the member in
     /// (see [`registry_address`](crate::state::registry_address)). So a client appending a tag
     /// or a digest to the value reaches the repository it names, and this registry's `/v2` plane

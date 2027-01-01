@@ -66,6 +66,13 @@ mod magnitude_comparison;
 #[cfg(test)]
 mod one_reading_of_an_enum_value_set;
 
+/// Which rows a resumed page can select — the stored rows from its token's
+/// offset on and no others, whatever narrowing it carries — asserted on the one
+/// statement of that step ([`select_rows`]) and driven over the wire from both
+/// of its call sites.
+#[cfg(test)]
+mod stored_offset_selection;
+
 /// `AccountPlanType` values, from the model's enum of the same name
 /// (`shared_types::ACCOUNT_PLAN_TYPE_VALUES`).
 pub const PLAN_TYPE_FREE: &str = "FREE";
@@ -801,11 +808,23 @@ pub fn max_results_refusal(ceiling: i32, max_results: i32) -> Option<String> {
 /// hand-written in each paginated operation, because it is what makes the token
 /// `cut_page` issues an offset into the stored collection: the offset is skipped
 /// over the STORED rows and the position paired with a kept row is its stored
-/// one, so a page never resumes in the middle of the filtered view and changing
-/// the filter between pages cannot make a page skip or repeat a row. `selects`
-/// is the only part that differs between the listings — the statuses a request
-/// lists, the filter expression it carries — and a request expressing no
-/// narrowing selects every row.
+/// one, so changing the filter between pages cannot make a page resume in the
+/// middle of a row it already reported — which is the claim [`cut_page`] and
+/// both call sites state, and the whole of it.
+///
+/// It is NOT a claim that no row can be skipped. The offset is skipped over the
+/// stored rows BEFORE `selects` is asked about any of them, so the rows a
+/// resumed page can select are the stored rows from `offset` on and no others:
+/// a caller that WIDENS its narrowing when it replays a token is not served the
+/// rows the wider narrowing selects BELOW that offset — neither page reports
+/// them. That is what paging by a position in the stored collection costs, and
+/// it is the behaviour this crate pins, here on this function and over the wire
+/// from both call sites (`stored_offset_selection`, and
+/// `tests/all/stored_position_selection.rs`).
+///
+/// `selects` is the only part that differs between the listings — the statuses
+/// a request lists, the filter expression it carries — and a request expressing
+/// no narrowing selects every row.
 pub fn select_rows<T>(
     stored: &[T],
     offset: usize,

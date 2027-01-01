@@ -115,7 +115,12 @@ fn baseline(label: &str) -> Value {
         "actions": { "wait": { "actionId": "aws:fis:wait", "parameters": { "duration": "PT5M" } } },
         "experimentReportConfiguration": {
             "outputs": { "s3Configuration": { "bucketName": "fis-reports", "prefix": "windows" } },
-            "dataSources": { "cloudWatchDashboards": [{ "dashboardIdentifier": "fis-dash" }] },
+            "dataSources": {
+                "cloudWatchDashboards": [{
+                    // A data source is named by the ARN of the CloudWatch dashboard it is.
+                    "dashboardIdentifier": "arn:aws:cloudwatch::000000000000:dashboard/fis"
+                }]
+            },
             "preExperimentDuration": "PT1M",
             "postExperimentDuration": "PT1M"
         }
@@ -251,7 +256,12 @@ fn report_configuration(member: &str, value: &str) -> Value {
     json!({
         "experimentReportConfiguration": {
             "outputs": { "s3Configuration": { "bucketName": "fis-reports", "prefix": "windows" } },
-            "dataSources": { "cloudWatchDashboards": [{ "dashboardIdentifier": "fis-dash" }] },
+            "dataSources": {
+                "cloudWatchDashboards": [{
+                    // A data source is named by the ARN of the CloudWatch dashboard it is.
+                    "dashboardIdentifier": "arn:aws:cloudwatch::000000000000:dashboard/fis"
+                }]
+            },
             member: value
         }
     })

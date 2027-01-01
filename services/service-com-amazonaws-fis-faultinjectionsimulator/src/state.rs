@@ -199,6 +199,9 @@ pub mod resource_identifiers;
 pub mod stop_conditions;
 mod catalog;
 mod experiment_reports;
+/// What ONE ELEMENT of an experiment template has to be, and the sentence FIS refuses it
+/// with ([`template_element_rules`]).
+mod template_element_rules;
 mod template_validation;
 /// What an experiment's targets RESOLVE to, including the resources of other services a
 /// target identified by `resourceTags` describes ([`target_resolution`]).
@@ -207,6 +210,7 @@ pub use target_resolution::*;
 pub use action_execution::*;
 pub use action_progress::*;
 pub use api_fault_injection::*;
+pub use template_element_rules::*;
 pub use template_validation::*;
 pub use experiment_reports::*;
 pub use reported_time::*;
@@ -3325,9 +3329,27 @@ pub struct MapKeyBounds {
     pub min_length: usize,
     /// The longest key the target shape admits.
     pub max_length: usize,
-    /// Whether the target shape's `@pattern` admits whitespace: `^[\s\S]+$` does, and
-    /// `^[\S]+$` does not.
-    pub admits_whitespace: bool,
+    /// What the TEXT of such a key has to be, beyond its length.
+    pub form: MapKeyForm,
+}
+
+/// What the TEXT of one key of a map has to be.
+///
+/// The key target's own `@pattern` is one half of it; the other is what FIS requires of the
+/// NAME a template gives one of its elements, which no pattern states
+/// ([`is_element_name`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapKeyForm {
+    /// Any character at all: the key target's `@pattern ^[\s\S]+$`, which matches whitespace
+    /// like anything else.
+    AnyCharacter,
+    /// No whitespace: the key target's `@pattern ^[\S]+$`, and nothing more.
+    NoWhitespace,
+    /// The NAME a template gives one of its own elements — a target or an action — which FIS
+    /// requires to be written in its name format ([`is_element_name`]) and refuses with that
+    /// rule's own sentence ([`element_name_not_valid`]). Narrower than the key target's
+    /// `^[\S]+$`, which every such name also satisfies.
+    ElementName,
 }
 
 /// What `TagMap`'s key target `TagKey` admits: `@length(min: 0, max: 128)` with
@@ -3343,7 +3365,7 @@ pub const TAG_KEY_BOUNDS: MapKeyBounds = MapKeyBounds {
     min_length: TAG_KEY_MIN_LENGTH,
     max_length: TAG_KEY_MAX_LENGTH,
     // `^[\s\S]+$` matches whitespace like any other character.
-    admits_whitespace: true,
+    form: MapKeyForm::AnyCharacter,
 };
 
 /// What the key of a template's `targets` map, `ExperimentTemplateTargetName`, admits:
@@ -3354,7 +3376,9 @@ pub const TARGET_NAME_BOUNDS: MapKeyBounds = MapKeyBounds {
     noun: "a target name",
     min_length: 1,
     max_length: 64,
-    admits_whitespace: false,
+    // The key of the map is the NAME the template gives that target, which FIS holds to its
+    // name format.
+    form: MapKeyForm::ElementName,
 };
 
 /// What the key of a template's `actions` map, `ExperimentTemplateActionName`, admits —
@@ -3364,7 +3388,8 @@ pub const ACTION_NAME_BOUNDS: MapKeyBounds = MapKeyBounds {
     noun: "an action name",
     min_length: 1,
     max_length: 64,
-    admits_whitespace: false,
+    // As a target's: the key is the NAME the template gives that action.
+    form: MapKeyForm::ElementName,
 };
 
 /// What the key of a `parameters` map admits. `ExperimentTemplateTargetParameterName` and
@@ -3375,7 +3400,10 @@ pub const PARAMETER_NAME_BOUNDS: MapKeyBounds = MapKeyBounds {
     noun: "a parameter name",
     min_length: 1,
     max_length: 64,
-    admits_whitespace: false,
+    // A parameter name is not a name the caller gives an element of the template: it is a
+    // name the published contract of an action or a resource type already holds, so the key
+    // target's own pattern is the whole of what it is held to.
+    form: MapKeyForm::NoWhitespace,
 };
 
 /// Why `key` is not a key the map's key target admits — naming the member and the
@@ -3400,7 +3428,7 @@ pub fn map_key_refusal(
         noun,
         min_length,
         max_length,
-        admits_whitespace,
+        form,
     } = bounds;
     // The bound is on CHARACTERS, as a Smithy `@length` on a string is, so a key of
     // non-ASCII characters is judged by how many of them it carries and not by its bytes.
@@ -3417,10 +3445,24 @@ pub fn map_key_refusal(
              request carries one of {length}."
         )));
     }
-    if !admits_whitespace && key.chars().any(char::is_whitespace) {
-        return Some(invalid_input(format!(
-            "{member}: {noun} carries no whitespace; this request carries {key:?}."
-        )));
+    match form {
+        MapKeyForm::AnyCharacter => {}
+        MapKeyForm::NoWhitespace => {
+            if key.chars().any(char::is_whitespace) {
+                return Some(invalid_input(format!(
+                    "{member}: {noun} carries no whitespace; this request carries {key:?}."
+                )));
+            }
+        }
+        // The name a template gives one of its elements is refused by the rule FIS states
+        // for such a name, which names the offending name and the whole allowed character
+        // class — so a caller told its name is not in valid format learns what to send
+        // instead rather than only that the one character it used is out.
+        MapKeyForm::ElementName => {
+            if !is_element_name(key) {
+                return Some(element_name_not_valid(key));
+            }
+        }
     }
     None
 }
@@ -3543,16 +3585,23 @@ pub fn stop_conditions_refusal(
                 "Invalid source for Stop Condition: [{source}]."
             )));
         }
-        if source == STOP_CONDITION_SOURCE_ALARM
-            && condition
+        if source == STOP_CONDITION_SOURCE_ALARM {
+            if condition
                 .value
                 .as_deref()
                 .is_none_or(|value| value.trim().is_empty())
-        {
-            return Some(invalid_input(format!(
-                "stopConditions[{index}].value is required when source is \
-                 {STOP_CONDITION_SOURCE_ALARM}"
-            )));
+            {
+                return Some(invalid_input(format!(
+                    "stopConditions[{index}].value is required when source is \
+                     {STOP_CONDITION_SOURCE_ALARM}"
+                )));
+            }
+            // What that value has to BE: the alarm's ARN, naming an alarm CloudWatch can
+            // hold. A stop condition is an element of a LIST, a position the boundary
+            // validator does not reach at all, so this is where it is settled.
+            if let Some(refusal) = stop_condition_alarm_refusal(condition.value.as_deref()) {
+                return Some(refusal);
+            }
         }
     }
     None
@@ -3599,16 +3648,23 @@ pub fn report_configuration_refusal(
     configuration: Option<&ExperimentTemplateReportConfiguration>,
 ) -> Option<ValidationException> {
     let configuration = configuration?;
-    report_duration_refusal(
-        "preExperimentDuration",
-        configuration.pre_experiment_duration.as_deref(),
-    )
-    .or_else(|| {
-        report_duration_refusal(
-            "postExperimentDuration",
-            configuration.post_experiment_duration.as_deref(),
-        )
-    })
+    // The members are judged in the order the model declares them on the configuration
+    // (`outputs`, `dataSources`, then the two windows), so a configuration outside more than
+    // one of them always earns the same refusal.
+    report_outputs_refusal(configuration.outputs.as_ref())
+        .or_else(|| report_data_sources_refusal(configuration.data_sources.as_ref()))
+        .or_else(|| {
+            report_duration_refusal(
+                "preExperimentDuration",
+                configuration.pre_experiment_duration.as_deref(),
+            )
+        })
+        .or_else(|| {
+            report_duration_refusal(
+                "postExperimentDuration",
+                configuration.post_experiment_duration.as_deref(),
+            )
+        })
 }
 
 /// The refusal the report-window member `member` earns when what it carries is no duration;
@@ -3617,16 +3673,14 @@ pub fn report_configuration_refusal(
 /// The reading is [`iso8601_span`], this crate's one reading of a caller's duration: a
 /// report window selects a span of data around the experiment's run, so a value whose
 /// length depends on the calendar names no window any more than a value that is no duration
-/// at all does.
+/// at all does. The wording is the one sentence FIS words every member of a report
+/// configuration with ([`report_duration_message`]).
 fn report_duration_refusal(member: &str, value: Option<&str>) -> Option<ValidationException> {
     let value = value?;
     if iso8601_span(value).is_some() {
         return None;
     }
-    Some(invalid_input(format!(
-        "The {member} parameter value for the experimentReportConfiguration is invalid. \
-         Specify a valid duration value and try again."
-    )))
+    Some(invalid_input(report_duration_message(member)))
 }
 
 /// `None` when `value` is absent or is one of `admitted`; otherwise the
@@ -4725,6 +4779,8 @@ fn template_report_configuration(
     ExperimentTemplateReportConfiguration {
         outputs: input.outputs.as_ref().map(template_report_outputs),
         data_sources: input.data_sources.as_ref().map(template_report_data_sources),
+        // A window the request names none for is a window the template does not carry: the
+        // value is the caller's and nothing fills one in.
         pre_experiment_duration: input.pre_experiment_duration.clone(),
         post_experiment_duration: input.post_experiment_duration.clone(),
     }

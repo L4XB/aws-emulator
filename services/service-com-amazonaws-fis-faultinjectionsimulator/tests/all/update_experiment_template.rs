@@ -48,6 +48,11 @@ const OTHER_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/fis-update-suite-ot
 /// condition whose `source` is `aws:cloudwatch:alarm` carries the alarm's ARN in `value`.
 const ALARM_ARN: &str = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:fis-update-suite";
 
+/// A CloudWatch dashboard ARN, for the report-configuration rows: a report configuration's
+/// `dashboardIdentifier` is "the Amazon Resource Name (ARN) of the CloudWatch dashboard to
+/// include in the experiment report", so a value that is no such ARN names no data source.
+const DASHBOARD_ARN: &str = "arn:aws:cloudwatch::000000000000:dashboard/fis-update-suite";
+
 /// The published bounds of the `aws:fis:wait` action's `duration` parameter: the FIS
 /// action reference gives them as 1 to 720 minutes. Spelled out here rather than imported
 /// from the crate so a wrong bound in `src/state.rs` fails this suite.
@@ -463,7 +468,7 @@ fn update_cases() -> Vec<(&'static str, Value, Value)> {
                 "experimentReportConfiguration": {
                     "preExperimentDuration": "PT10M",
                     "dataSources": {
-                        "cloudWatchDashboards": [{ "dashboardIdentifier": "fis-dashboard" }]
+                        "cloudWatchDashboards": [{ "dashboardIdentifier": DASHBOARD_ARN }]
                     }
                 }
             }),
@@ -471,7 +476,7 @@ fn update_cases() -> Vec<(&'static str, Value, Value)> {
                 "experimentReportConfiguration": {
                     "preExperimentDuration": "PT10M",
                     "dataSources": {
-                        "cloudWatchDashboards": [{ "dashboardIdentifier": "fis-dashboard" }]
+                        "cloudWatchDashboards": [{ "dashboardIdentifier": DASHBOARD_ARN }]
                     }
                 }
             }),

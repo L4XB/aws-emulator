@@ -60,10 +60,11 @@ pub fn targets_refusal(
         // of it.
         let entry = target_resource_type_catalog_entry(resource_type);
         if entry.is_none() && !action_catalog_targets_resource_type(resource_type) {
-            return Some(invalid_input(format!(
-                "targets.{name}.resourceType must be a resource type FIS supports, \
-                 got {resource_type:?}"
-            )));
+            // The SAME sentence the catalog's own reader answers a miss with
+            // ([`target_resource_type_not_found`]): the lookup that failed is the lookup
+            // `GetTargetResourceType` makes, so a caller is told the same thing about the
+            // same id whichever call asked for it.
+            return Some(target_resource_type_not_found(resource_type));
         }
         let names_arns = target.resource_arns.as_ref().is_some_and(|arns| !arns.is_empty());
         let names_tags = target

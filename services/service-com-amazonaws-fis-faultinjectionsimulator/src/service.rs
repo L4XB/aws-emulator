@@ -45,6 +45,13 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// How this service refuses an experiment-template write whose `actionId` names no action FIS
+/// publishes ([`template_action_reference`]).
+mod template_action_reference;
+/// How this service words the refusal of a value an experiment-template write carries that a
+/// modelled constraint rejected ([`template_input_wording`]).
+mod template_input_wording;
+
 /// The error code FIS answers a refused request with: its model declares
 /// `ValidationException` on every operation that takes caller input, and that is the code
 /// a client branches on.
@@ -104,8 +111,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        //
+        // ONE request is served from here: an experiment-template write whose `actionId` is
+        // a value the member's own modelled constraints reject. FIS resolves that id against
+        // its published action catalog BEFORE those constraints are reported, and answers the
+        // 404 of a reference that resolves to nothing — a status the refusal seam below
+        // cannot state, because the status and the envelope stay with the protocol. See
+        // [`template_action_reference`].
+        template_action_reference::refuses(self.definition(), req)
+            .then_some(&template_action_reference::UNRESOLVED_ACTION_REFERENCE as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -113,16 +127,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this service
         // reword it.
         //
-        // Four classes FIS words itself:
+        // Five classes FIS words itself:
         //
+        // * a value an EXPERIMENT TEMPLATE write carries at a position FIS words after the
+        //   element of the template it belongs to — the action whose description is too long,
+        //   the member of the report configuration whose value it cannot use — which is
+        //   stated before the per-member length class below, because it is the sentence FIS
+        //   words that element with; see [`template_input_wording`];
+        // * a `resourceType`, wherever it is carried, which FIS does not report as a broken
+        //   constraint at all: it RESOLVES the value against its published catalog, so a
+        //   value no entry can match is refused as the type that was not found — see
+        //   [`crate::state::target_resource_type_not_found`]. Stated before the length class
+        //   too, for the same reason;
         // * a value longer than its member's `@length` maximum, stated as
         //   "Maximum length exceeded: <member>" — see [`max_length_message`];
         // * a `maxResults` outside the `@range` its member declares, stated as the member
         //   and BOTH bounds — see [`crate::state::max_results_out_of_range`];
-        // * a `resourceType` outside `TargetResourceTypeId`'s `@pattern`, which FIS does
-        //   not report as a pattern violation at all: it judges the value against its
-        //   published catalog, so a value no entry can match is refused as the type that
-        //   was not found — see [`crate::state::target_resource_type_not_found`];
         // * a safety-lever state naming a status the input enum does not admit, stated as
         //   "Invalid status: <value>" — see
         //   [`crate::state::invalid_safety_lever_status_message`].
@@ -134,19 +154,24 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         };
         // The FIRST violation among them that FIS words itself, wherever it is reported: a
         // refusal that carries one behind another class is still that refusal to the
-        // caller. Length comes first, because it is the one rule that holds of every
-        // member rather than of one.
+        // caller. The element-scoped sentences come first, because a position FIS words
+        // after the element it belongs to is worded that way whichever constraint the value
+        // broke; length follows, because it is the one rule that holds of every member
+        // rather than of one.
         let message = violations
             .iter()
-            .find_map(|violation| {
-                matches!(
-                    violation.kind,
-                    smithy_server_runtime::ViolationKind::MaxLength(_)
-                )
-                .then(|| max_length_message(&violation.path))
+            .find_map(template_input_wording::template_element_message)
+            .or_else(|| violations.iter().find_map(unmatchable_resource_type))
+            .or_else(|| {
+                violations.iter().find_map(|violation| {
+                    matches!(
+                        violation.kind,
+                        smithy_server_runtime::ViolationKind::MaxLength(_)
+                    )
+                    .then(|| max_length_message(&violation.path))
+                })
             })
             .or_else(|| violations.iter().find_map(max_results_out_of_range))
-            .or_else(|| violations.iter().find_map(unmatchable_resource_type))
             .or_else(|| violations.iter().find_map(invalid_safety_lever_status))?;
         Some(Refused {
             code: VALIDATION_EXCEPTION.to_string(),
@@ -194,12 +219,18 @@ const SAFETY_LEVER_STATUS_PATH: &str = "state.status";
 /// (`@range(min: 1, max: 100)` on each list's own `maxResults` target).
 const MAX_RESULTS_PATH: &str = "maxResults";
 
-/// The member `GetTargetResourceType` names a resource type with
-/// (`GetTargetResourceTypeRequest.resourceType`, targeting `TargetResourceTypeId`:
-/// `@length(min: 0, max: 128)`, `pattern ^[\S]+$`). A `resourceType` nested inside a
-/// template's `targets` map is reported at a path with that map in front of it, so this
-/// bare path names the catalog lookup's own member and nothing else.
-const RESOURCE_TYPE_PATH: &str = "resourceType";
+/// The member this service names a target resource type with, wherever it is carried: the
+/// one `GetTargetResourceType` resolves (`GetTargetResourceTypeRequest.resourceType`,
+/// targeting `TargetResourceTypeId`: `@length(min: 0, max: 128)`, `pattern ^[\S]+$`) and the
+/// one each entry of a template's `targets` map declares, which the validating walk reports
+/// at a path with that map in front of it. Both are resolved against the one published
+/// catalog, so both are refused alike — and they are the ONLY two positions the model declares
+/// such a member at, so they are named rather than matched by member name alone.
+const RESOURCE_TYPE_MEMBER: &str = "resourceType";
+
+/// The member a template carries its targets in, with the `.` that opens the path of one entry
+/// of that map; the other position [`RESOURCE_TYPE_MEMBER`] is resolved at.
+const TARGETS_PREFIX: &str = "targets.";
 
 /// `Some(message)` when `violation` is a `maxResults` outside the `@range` its member
 /// declares, worded as FIS words it ([`crate::state::max_results_out_of_range`]); `None`
@@ -217,24 +248,27 @@ fn max_results_out_of_range(violation: &smithy_server_runtime::Violation) -> Opt
     .then(crate::state::max_results_out_of_range)
 }
 
-/// `Some(message)` when `violation` is a `GetTargetResourceType` `resourceType` outside
-/// `TargetResourceTypeId`'s `@pattern`; `None` for every other violation.
+/// `Some(message)` when `violation` is a value carried at a member this service RESOLVES
+/// against its published target-resource-type catalog; `None` for every other violation.
 ///
-/// FIS judges that member against its published catalog rather than reporting the pattern:
-/// a value the pattern refuses matches no catalogued entry either, so the caller is told
-/// the type was not found ([`crate::state::target_resource_type_not_found`]) — the same
-/// refusal, in the same words, as any other id the catalog holds no entry for.
+/// FIS judges such a member against that catalog rather than reporting the constraint the
+/// value broke: no id the catalog holds is outside the member's own `@length` or `@pattern`,
+/// so a value outside them matches no catalogued entry either and the caller is told the type
+/// was not found ([`crate::state::target_resource_type_not_found`]) — the same refusal, in the
+/// same words, as any other id the catalog holds no entry for, whether the lookup was asked
+/// for by `GetTargetResourceType` or by a target of a template being written.
 fn unmatchable_resource_type(violation: &smithy_server_runtime::Violation) -> Option<String> {
-    if violation.path != RESOURCE_TYPE_PATH
-        || !matches!(
-            violation.kind,
-            smithy_server_runtime::ViolationKind::Pattern(_)
-        )
-    {
+    let path = violation.path.as_str();
+    let resolved = path == RESOURCE_TYPE_MEMBER
+        || template_input_wording::map_entry_member(path, TARGETS_PREFIX, RESOURCE_TYPE_MEMBER)
+            .is_some();
+    if !resolved {
         return None;
     }
-    crate::state::target_resource_type_not_found(violation.value.as_deref().unwrap_or_default())
-        .message
+    // The value the request carried is what the lookup was made with, so a violation that
+    // carries none — an absent member — is no lookup miss and keeps its own wording.
+    let resource_type = violation.value.as_deref()?;
+    crate::state::target_resource_type_not_found(resource_type).message
 }
 
 /// `Some(message)` when `violation` is a safety-lever state naming a status outside the

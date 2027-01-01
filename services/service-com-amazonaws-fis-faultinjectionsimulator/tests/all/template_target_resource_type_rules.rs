@@ -403,6 +403,13 @@ const UNPUBLISHED: &[(&str, &str)] = &[
     ("an empty-ish id", "-"),
 ];
 
+/// The sentence FIS refuses an id its published target-resource-type catalog holds no entry
+/// for with — the same sentence `GetTargetResourceType` answers the same miss with, because
+/// it is the same lookup.
+fn unpublished_refusal(resource_type: &str) -> String {
+    format!("TargetResourceType with ID {resource_type} not found.")
+}
+
 /// RULE: `resourceType` names a target resource type the service supports — one its published
 /// type listing enumerates or one a published action targets — so an id neither of them names
 /// is refused when the template is created instead of being stored as a target no resolution
@@ -420,7 +427,7 @@ async fn a_resource_type_the_service_publishes_no_entry_for_is_refused() {
             &router,
             case,
             body(case, targets(resource_type, None)),
-            Some(&["targets.underTest.resourceType", resource_type]),
+            Some(&[&unpublished_refusal(resource_type)]),
         )
         .await;
 
@@ -434,7 +441,7 @@ async fn a_resource_type_the_service_publishes_no_entry_for_is_refused() {
                 &case,
                 targets(resource_type, Some(parameter_map(&["cluster", "service"]))),
             ),
-            Some(&["targets.underTest.resourceType", resource_type]),
+            Some(&[&unpublished_refusal(resource_type)]),
         )
         .await;
 

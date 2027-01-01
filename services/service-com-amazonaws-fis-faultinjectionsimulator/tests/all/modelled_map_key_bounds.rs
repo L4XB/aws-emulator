@@ -26,7 +26,8 @@
 //!
 //! Whether a row is admitted is COMPUTED from the published bounds of the map's key target
 //! rather than written down per row ([`Site::max_length`], [`Site::admits_whitespace`],
-//! [`admits`]), so one row's expectation cannot drift from the rule the others assert.
+//! [`Site::is_element_name_key`], [`admits`]), so one row's expectation cannot drift from
+//! the rule the others assert.
 
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -114,6 +115,19 @@ impl Site {
     /// any character, while every name key is `^[\S]+$` and carries none.
     fn admits_whitespace(self) -> bool {
         self.max_length() == TAG_KEY_CEILING
+    }
+
+    /// Whether this map's key is the NAME a template gives one of its own ELEMENTS — a
+    /// target or an action — which FIS holds to its name format ("only alphanumeric
+    /// characters, hyphen, and underscore are allowed, and it must start with a letter"),
+    /// narrower than the key target's own `^[\S]+$`. A parameter name is a name the
+    /// published contract of an action or a resource type already holds rather than one the
+    /// caller gives an element, so it is held to that pattern alone.
+    fn is_element_name_key(self) -> bool {
+        matches!(
+            self,
+            Self::TargetName | Self::ActionName | Self::UpdatedActionName
+        )
     }
 
     /// The member a refusal has to name, so a caller can tell WHICH map it was about.
@@ -211,11 +225,23 @@ fn shapes() -> Vec<Shape> {
 }
 
 /// The rule itself: `key` is admissible in `site`'s map exactly when it is within that
-/// map's key target's published `@length` and satisfies its published pattern.
+/// map's key target's published `@length`, satisfies its published pattern, and — where the
+/// key is the name of one of the template's own elements — is written in FIS's name format.
 fn admits(site: Site, key: &str) -> bool {
     let length = key.chars().count();
     (1..=site.max_length()).contains(&length)
         && (site.admits_whitespace() || !key.chars().any(char::is_whitespace))
+        && (!site.is_element_name_key() || is_element_name(key))
+}
+
+/// FIS's name format, as the refusal itself states it: "only alphanumeric characters,
+/// hyphen, and underscore are allowed, and it must start with a letter".
+fn is_element_name(key: &str) -> bool {
+    let mut characters = key.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && characters.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// A one-entry JSON object, built without the `json!` macro so the key can be any string.
@@ -369,9 +395,11 @@ fn minted_id(case: &str, answer: &Answer, member: &str) -> String {
         .to_string()
 }
 
-/// Assert `answer` is the 400 `ValidationException` an out-of-bounds key earns, naming the
-/// map it was carried in.
-fn assert_refused(site: Site, case: &str, answer: &Answer) {
+/// Assert `answer` is the 400 `ValidationException` an out-of-bounds key earns: FIS's
+/// name-format sentence, naming the rejected name, for a name of one of the template's own
+/// elements that is within the key target's `@length` and outside that format; otherwise a
+/// refusal naming the map the key was carried in.
+fn assert_refused(site: Site, case: &str, key: &str, answer: &Answer) {
     assert_eq!(
         answer.status, 400,
         "case {case:?}: expected HTTP 400 for a key outside {}'s bounds, got {} with {:?}",
@@ -386,6 +414,18 @@ fn assert_refused(site: Site, case: &str, answer: &Answer) {
         answer.body
     );
     let message = answer.body["message"].as_str().unwrap_or_default();
+    let within_length = (1..=site.max_length()).contains(&key.chars().count());
+    if site.is_element_name_key() && within_length {
+        assert_eq!(
+            message,
+            format!(
+                "The name \"{key}\" is not in valid format, only alphanumeric characters, \
+                 hyphen, and underscore are allowed, and it must start with a letter."
+            ),
+            "case {case:?}: expected FIS's name-format sentence, got {message:?}"
+        );
+        return;
+    }
     assert!(
         message.contains(site.member_names()),
         "case {case:?}: expected the refusal to name {:?}, got {message:?}",
@@ -427,7 +467,7 @@ async fn run(site: Site, case: &str, key: &str) {
         | Site::ActionParameterName => {
             let answer = create_template(&router, create_body(site, case, key)).await;
             if !admitted {
-                assert_refused(site, case, &answer);
+                assert_refused(site, case, key, &answer);
                 assert_eq!(
                     listed(&router, case, "/experimentTemplates", "experimentTemplates").await,
                     0,
@@ -460,7 +500,7 @@ async fn run(site: Site, case: &str, key: &str) {
             )
             .await;
             if !admitted {
-                assert_refused(site, case, &answer);
+                assert_refused(site, case, key, &answer);
                 assert_eq!(
                     listed(&router, case, "/experiments", "experiments").await,
                     0,
@@ -495,7 +535,7 @@ async fn run(site: Site, case: &str, key: &str) {
             .await;
             let stored = read_template(&router, case, &id).await;
             if !admitted {
-                assert_refused(site, case, &answer);
+                assert_refused(site, case, key, &answer);
                 assert_eq!(
                     stored["tags"],
                     json!({ "Suite": "map-key-bounds" }),
@@ -526,7 +566,7 @@ async fn run(site: Site, case: &str, key: &str) {
             .await;
             let after = read_template(&router, case, &id).await;
             if !admitted {
-                assert_refused(site, case, &answer);
+                assert_refused(site, case, key, &answer);
                 assert_eq!(
                     after, before,
                     "case {case:?}: a refused update must change nothing, got {after:?}"

@@ -70,6 +70,25 @@ service-com-amazonaws-paymentcryptography-paymentcryptographycontrolplane = { wo
 # Declares every `tests/all/<name>.rs` suite from `tests/all/main.rs`, so a new suite is
 # a new file and nothing lists it.
 automod = { workspace = true }
+# The COUNTERPARTY side of an ECDH key exchange, which the `ecdh_pin_translation` suite
+# performs itself: its own P-256 key pairs and the agreement it runs against the public key
+# the emulator certifies — through a DIFFERENT library than the one the emulator agrees
+# with, so the key each case checks the answer against is derived independently of the code
+# under test. Exactly the feature set the KMS crate already resolves for this curve, so the
+# suite adds no code to any other binary.
+p256 = { version = "0.14", default-features = false, features = [
+    "arithmetic",
+    "ecdh",
+    "pkcs8",
+    "std",
+] }
+# The X.509 certificates that suite signs with those key pairs (the signatures themselves
+# are `aws-lc-rs`'s, as in `src/`), encoded by the same maintained crate the control plane
+# encodes its own with; `pem` is its PEM framing.
+x509-cert = { version = "0.2", features = ["pem"] }
+# The ECDSA signature over each of those certificates, and the PKCS#8 reading of the
+# counterparty's own key: the same library the key store signs and agrees with.
+aws-lc-rs = "1"
 
 [lints]
 workspace = true

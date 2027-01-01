@@ -238,7 +238,7 @@ impl KeyStore {
 /// `CertificateType` members' own documentation), so the member is decoded from base64 and
 /// then from PEM by `x509-cert`'s own decoder. A member that is neither is refused naming
 /// nothing about this service's own state.
-fn parse_certificate(value: &str) -> Result<Certificate, ImportRejection> {
+pub(super) fn parse_certificate(value: &str) -> Result<Certificate, ImportRejection> {
     let pem = ::aws_smithy_types::base64::decode(value)
         .map_err(|_| ImportRejection::Invalid(CERTIFICATE_INVALID.to_string()))?;
     let pem = String::from_utf8(pem)
@@ -253,13 +253,13 @@ const CERTIFICATE_INVALID: &str =
     "PublicKeyCertificate is not an X.509 certificate in PEM format (base64 encoded).";
 
 /// The `SubjectPublicKeyInfo` the DER `spki` encodes.
-fn public_key_info(spki: &[u8]) -> Option<SubjectPublicKeyInfoOwned> {
+pub(super) fn public_key_info(spki: &[u8]) -> Option<SubjectPublicKeyInfoOwned> {
     SubjectPublicKeyInfoOwned::from_der(spki).ok()
 }
 
 /// What checking a certificate against the key an authority publishes answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SignatureCheck {
+pub(super) enum SignatureCheck {
     /// The authority's key made the signature over this certificate's own body.
     Verified,
     /// The scheme the certificate names is one this service verifies, and the signature is
@@ -276,7 +276,10 @@ enum SignatureCheck {
 /// `TBSCertificate` — the very bytes the signature covers (RFC 5280 section 4.1.1.3) —
 /// under the issuer's public key and the scheme the certificate names, so a certificate
 /// some other key signed, or one whose body was altered after signing, does not verify.
-fn signature_check(certificate: &Certificate, issuer: &SubjectPublicKeyInfoOwned) -> SignatureCheck {
+pub(super) fn signature_check(
+    certificate: &Certificate,
+    issuer: &SubjectPublicKeyInfoOwned,
+) -> SignatureCheck {
     let (Ok(signed), Some(signature), Ok(key)) = (
         certificate.tbs_certificate.to_der(),
         certificate.signature.as_bytes(),
@@ -392,7 +395,7 @@ fn rsa_key_algorithm(public_key: &SubjectPublicKeyInfoOwned) -> Option<&'static 
 /// The modelled `KeyAlgorithm` of the NIST curve `public_key` names in its algorithm
 /// parameters (RFC 5480 section 2.1.1), or `None` when it is not an elliptic curve key on
 /// one of them.
-fn named_curve(public_key: &SubjectPublicKeyInfoOwned) -> Option<&'static str> {
+pub(super) fn named_curve(public_key: &SubjectPublicKeyInfoOwned) -> Option<&'static str> {
     if public_key.algorithm.oid != EC_PUBLIC_KEY {
         return None;
     }

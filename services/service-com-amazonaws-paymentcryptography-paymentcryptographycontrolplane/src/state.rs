@@ -77,12 +77,16 @@ mod asymmetric_encryption;
 mod public_key_certificate;
 /// One protected operation's Multi-Party Approval team association.
 mod mpa_association;
+/// The ECDH agreement an asymmetric key pair performs with a counterparty, and the
+/// counterparty certificate it runs against.
+mod key_agreement;
 
 pub use resource_policy::{
     attachable_policy, PolicyRejection, NO_POLICY_DOCUMENT, PUBLIC_POLICY_MESSAGE,
 };
 
 pub use key_pair::{AsymmetricKeyPair, CertificateRequestRejection};
+pub use key_agreement::{CertificateChainRejection, KeyAgreementRefusal};
 pub use asymmetric_encryption::{RsaEncryptionScheme, RsaRefusal};
 /// The initial DUKPT key a base derivation key and a key serial number derive, which
 /// both planes of this service compute: `ExportKey` hands one to a caller, and the data

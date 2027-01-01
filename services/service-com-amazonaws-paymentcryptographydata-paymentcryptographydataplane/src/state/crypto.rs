@@ -50,6 +50,9 @@ use sha2::{Sha224, Sha256, Sha384, Sha512};
 pub mod as2805;
 pub mod card;
 pub mod dukpt;
+/// The key derivation an ECDH key agreement ends in, which is the step both parties
+/// perform identically for the derived key to be shared.
+pub mod ecdh;
 pub mod emv;
 pub mod pin;
 pub mod zka;

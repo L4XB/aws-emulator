@@ -122,7 +122,7 @@ const CONTROL_TARGET_PREFIX: &str = "PaymentCryptographyControlPlane";
 
 /// One emulator: the production router with BOTH Payment Cryptography services
 /// mounted on one shared engine, exactly as `build_router` mounts them.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Signatures are the emulator core's business, not this service's.
@@ -141,7 +141,11 @@ fn authorization() -> String {
 }
 
 /// Call one CONTROL plane operation (`awsJson1_0`, `POST /` with `X-Amz-Target`).
-async fn control(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn control(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -157,7 +161,7 @@ async fn control(router: &MultiServiceRouter, operation: &str, body: &Value) -> 
 }
 
 /// Call one DATA plane operation (`restJson1`, `POST` to the operation's own URI).
-async fn data(router: &MultiServiceRouter, uri: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn data(router: &MultiServiceRouter, uri: &str, body: &Value) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri(uri)
@@ -194,7 +198,7 @@ async fn dispatch(
 }
 
 /// Succeed-or-explain for a data plane call.
-async fn ok_data(router: &MultiServiceRouter, uri: &str, body: &Value) -> Value {
+pub(crate) async fn ok_data(router: &MultiServiceRouter, uri: &str, body: &Value) -> Value {
     let (status, parsed) = data(router, uri, body).await;
     assert_eq!(
         status, 200,
@@ -204,7 +208,7 @@ async fn ok_data(router: &MultiServiceRouter, uri: &str, body: &Value) -> Value 
 }
 
 /// `__type` as the error envelope carries it, with any `shapeId#` prefix dropped.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or("<no __type>")
@@ -215,7 +219,7 @@ fn error_code(body: &Value) -> String {
 }
 
 /// A string member that must be present.
-fn string<'a>(value: &'a Value, member: &str) -> &'a str {
+pub(crate) fn string<'a>(value: &'a Value, member: &str) -> &'a str {
     value
         .get(member)
         .and_then(Value::as_str)
@@ -231,14 +235,14 @@ fn encoded(identifier: &str) -> String {
 /// One key this suite works with: the identifiers it answers to, and the check value
 /// the control plane computed for it.
 #[derive(Debug, Clone)]
-struct Key {
-    arn: String,
-    key_check_value: String,
+pub(crate) struct Key {
+    pub(crate) arn: String,
+    pub(crate) key_check_value: String,
 }
 
 /// Mint a key through the control plane's own `CreateKey` and read its ARN and check
 /// value back out of the response.
-async fn create_key(
+pub(crate) async fn create_key(
     router: &MultiServiceRouter,
     key_algorithm: &str,
     key_usage: &str,
@@ -284,7 +288,7 @@ async fn create_key_of_class(
 }
 
 /// Modes of use for a data encryption key, and for a key that generates and verifies.
-fn encrypt_decrypt() -> Value {
+pub(crate) fn encrypt_decrypt() -> Value {
     json!({"Encrypt": true, "Decrypt": true})
 }
 fn generate_verify() -> Value {
@@ -2296,12 +2300,12 @@ const VERIFY_PIN_DATA_URI: &str = "/pindata/verify";
 /// The `KeyUsage` values the PIN data cases create keys under, from the control plane's
 /// modelled `KeyUsage`: the PIN encryption key a PIN block travels under, and the two
 /// PIN verification keys the modelled attribute families are defined for.
-const USAGE_PIN_ENCRYPTION: &str = "TR31_P0_PIN_ENCRYPTION_KEY";
+pub(crate) const USAGE_PIN_ENCRYPTION: &str = "TR31_P0_PIN_ENCRYPTION_KEY";
 const USAGE_VISA_PIN_VERIFICATION: &str = "TR31_V2_VISA_PIN_VERIFICATION_KEY";
 const USAGE_IBM3624_PIN_VERIFICATION: &str = "TR31_V1_IBM3624_PIN_VERIFICATION_KEY";
 
 /// The account number the PIN data cases work with, within `PrimaryAccountNumberType`.
-const PIN_DATA_PAN: &str = "4111111111111111";
+pub(crate) const PIN_DATA_PAN: &str = "4111111111111111";
 
 /// The decimalization table the IBM 3624 cases supply, within the modelled
 /// `DecimalizationTableType` (sixteen decimal digits).
@@ -3194,7 +3198,7 @@ fn reencrypt_uri(identifier: &str) -> String {
 }
 
 /// The `message` a refusal states.
-fn error_message(body: &Value) -> &str {
+pub(crate) fn error_message(body: &Value) -> &str {
     body.get("message")
         .or_else(|| body.get("Message"))
         .and_then(Value::as_str)
@@ -4200,7 +4204,7 @@ async fn a_derived_key_request_the_scheme_does_not_admit_is_refused_as_invalid()
 }
 
 /// `POST /pindata/translate`, the URI the model binds `TranslatePinData` to.
-const TRANSLATE_PIN_DATA_URI: &str = "/pindata/translate";
+pub(crate) const TRANSLATE_PIN_DATA_URI: &str = "/pindata/translate";
 
 /// The `TranslationIsoFormats` member that names each ISO 9564 format, with the
 /// `PinBlockFormatForPinData` value the PIN data operations name that same format by and

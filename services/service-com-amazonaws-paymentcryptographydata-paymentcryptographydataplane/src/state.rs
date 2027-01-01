@@ -26,6 +26,9 @@ pub mod crypto;
 /// The one reading of a data-encryption attribute set: the key each attribute set
 /// computes under, and the cipher it runs.
 pub mod data_encryption;
+/// The one reading of an ECDH established key: the symmetric key the named key pair and a
+/// counterparty's certificate derive.
+pub mod ecdh;
 /// The one reading of a DK (ZKA) attribute set: the session key the named master key and
 /// the request's random value derive.
 pub mod zka;
@@ -260,6 +263,18 @@ const VALID_KEYS_DOCUMENTATION: &str =
 #[must_use]
 pub fn invalid_key_usage(key_arn: &str) -> String {
     format!("KeyUsage of the input key {key_arn} is invalid for the operation.")
+}
+
+/// How this service states that a key pair cannot be used because of the `DeriveKeyUsage`
+/// it was created with — "the cryptographic usage of the derived symmetric key"
+/// (`CreateKey$DeriveKeyUsage`), which is what the key a derivation produces may be used
+/// for and is therefore a fact about the key rather than about the request.
+///
+/// The same shape as [`invalid_key_usage`], about the other usage a key carries, so the
+/// two refusals a caller may read of one key are worded alike.
+#[must_use]
+pub fn invalid_derive_key_usage(key_arn: &str) -> String {
+    format!("DeriveKeyUsage of the input key {key_arn} is invalid for the operation.")
 }
 
 /// The name of the mode of use an operation that ENCRYPTS data needs, as the control

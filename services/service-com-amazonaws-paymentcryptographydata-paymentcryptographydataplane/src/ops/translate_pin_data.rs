@@ -26,17 +26,31 @@
 //!   translated to a format (format 1) that does not require a PAN for generation"
 //!   (this operation's own documentation) — which is the modelled `ValidationException`;
 //! * a DUKPT derived PIN encryption key, the AS2805 derived one, and a key presented as
-//!   a `WrappedKeyBlock` by the dynamic-key or ECDH flows are keys this slice does not
+//!   a TR-31 `WrappedKeyBlock` by the dynamic-key flow are keys this slice does not
 //!   derive, so a request naming one answers 501 rather than a PIN block protected by a
 //!   key nothing derived.
 //!
-//! One derived key IS served: a DK (ZKA) key, on whichever leg names
-//! `IncomingZkaAttributes` or `OutgoingZkaAttributes`. That leg's block is computed under
-//! the session key the named master key and one random value derive
-//! ([`crate::state::zka`]) rather than under the named key itself, which is why the
-//! outgoing leg answers the random value it used and why the rules its own documentation
-//! states — one side only, that side in ISO 9564 format 0, and never beside
-//! `IncomingAs2805Attributes` — are each refused as the modelled `ValidationException`.
+//! Two derived keys ARE served, each on whichever leg names it:
+//!
+//! * a DK (ZKA) key, on a leg naming `IncomingZkaAttributes` or `OutgoingZkaAttributes`.
+//!   That leg's block is computed under the session key the named master key and one
+//!   random value derive ([`crate::state::zka`]) rather than under the named key itself,
+//!   which is why the outgoing leg answers the random value it used and why the rules its
+//!   own documentation states — one side only, that side in ISO 9564 format 0, and never
+//!   beside `IncomingAs2805Attributes` — are each refused as the modelled
+//!   `ValidationException`;
+//! * an ECDH established key, on a leg whose `WrappedKey` carries
+//!   `DiffieHellmanSymmetricKey`. "Using ECDH key exchange, you can receive cardholder
+//!   selectable PINs into Amazon Web Services Payment Cryptography" and "you can also use
+//!   ECDH for reveal PIN, wherein the service translates the PIN block from PEK to a ECDH
+//!   derived encryption key" (this operation's own documentation), which is the two legs:
+//!   that leg's `KeyIdentifier` names the ECC key pair, not the PIN encryption key, and
+//!   the block is read or written under the symmetric key that pair and the counterparty's
+//!   certificate derive ([`crate::state::ecdh`]). So the two legs can be established
+//!   differently — the derivation binds its key to the `SharedInformation`, the
+//!   `KeyDerivationFunction` and the hash the leg named — and the check value the answer
+//!   reports for such a leg is the DERIVED key's, which is the value the counterparty can
+//!   compare against the key it derived itself.
 //!
 //! ## Shape of an operation
 //!
@@ -250,12 +264,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // IAM decides ahead of the service, so this is asked before anything about the
-        // request is read, and for BOTH keys the call uses: a caller whose policies do
-        // not allow this action on either of them learns nothing about either key.
-        for identifier in [
-            &input.incoming_key_identifier,
-            &input.outgoing_key_identifier,
-        ] {
+        // request is read, and for EVERY key the call uses — the two the translation runs
+        // under and the certificate authority an ECDH established leg reads: a caller whose
+        // policies do not allow this action on any of them learns nothing about that key.
+        for identifier in key_identifiers(&input) {
             crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, identifier)
                 .map_err(denied)?;
         }
@@ -290,15 +302,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "A DK (ZKA) key cannot be used in a translation that specifies \
                  IncomingAs2805Attributes."
                     .to_string(),
-            ));
-        }
-        // A key presented as a TR-31 `WrappedKeyBlock` — the dynamic-key flow, and the
-        // ECDH flow whose derived key protects the block — is established outside this
-        // service's key store, which this slice does not serve.
-        if input.incoming_wrapped_key.is_some() || input.outgoing_wrapped_key.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "TranslatePinData with a WrappedKey carrying a dynamic or ECDH established PIN \
-                 encryption key",
             ));
         }
         if input.incoming_dukpt_attributes.is_some() || input.outgoing_dukpt_attributes.is_some() {
@@ -347,23 +350,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // encrypted" (`IncomingKeyIdentifier`): with no derivation attributes naming
         // another key, that is the PEK the block is READ under, which is the key's
         // Decrypt mode.
-        let incoming_key =
-            crate::state::resolve_key(&*self.engine, &input.incoming_key_identifier)
-                .map_err(refused)?;
-        let incoming_pek = pin_encryption_key(
-            &incoming_key,
+        let incoming_pek = leg_key(
+            &*self.engine,
             Leg::Incoming,
+            &input.incoming_key_identifier,
+            input.incoming_wrapped_key.as_ref(),
             zka_incoming.map(|set| Some(set.random_value.as_str())),
         )?;
         // "The keyARN of the encryption key for encrypting outgoing PIN block data"
         // (`OutgoingKeyIdentifier`): the PEK the translated block is written under, which
         // is that key's Encrypt mode.
-        let outgoing_key =
-            crate::state::resolve_key(&*self.engine, &input.outgoing_key_identifier)
-                .map_err(refused)?;
-        let outgoing_pek = pin_encryption_key(
-            &outgoing_key,
+        let outgoing_pek = leg_key(
+            &*self.engine,
             Leg::Outgoing,
+            &input.outgoing_key_identifier,
+            input.outgoing_wrapped_key.as_ref(),
             // The outgoing leg's random value is never the caller's (refused above), so
             // the derivation draws one for it.
             zka_outgoing.map(|_| None),
@@ -390,10 +391,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             pin_block,
             // "The keyARN of the encryption key that Amazon Web Services Payment
             // Cryptography uses to encrypt outgoing PIN block data after translation"
-            // (`KeyArn`), and that key's own check value: the OUTGOING key, whatever
-            // identifier named it.
-            key_arn: outgoing_key.key_arn,
-            key_check_value: outgoing_key.key_check_value,
+            // (`KeyArn`), and the check value of the key the block was written under: the
+            // OUTGOING leg's, whatever identifier named it — and for an ECDH established
+            // leg that is the ARN of the key pair the derivation ran under beside the
+            // DERIVED key's own check value, since the derived key has no ARN.
+            key_arn: outgoing_pek.key_arn,
+            key_check_value: outgoing_pek.key_check_value,
             // "This is the random value used to derive the outgoing PIN block session
             // key. Amazon Web Services Payment Cryptography returns it only when the
             // outgoing key is a DK (ZKA) key" (`TranslatePinDataOutput$RandomValue`) —
@@ -484,17 +487,111 @@ fn translation<'a>(
     })
 }
 
-/// The key one leg's PIN block is computed under: the PEK the request named, or the DK
-/// (ZKA) session key that key derives for the leg that names DK (ZKA) attributes.
+/// The key one leg's PIN block is computed under: the PEK the request named, the DK (ZKA)
+/// session key that key derives for a leg that names DK (ZKA) attributes, or the symmetric
+/// key an ECDH established leg derives from the key pair it named.
 struct Pek {
+    /// The canonical `KeyArn` the control plane holds the key the leg NAMED under — the
+    /// PEK itself, the DK (ZKA) master key, or the ECC key pair an ECDH leg derived from.
+    key_arn: String,
+    /// The check value the answer reports for this leg: the named key's own, or the
+    /// DERIVED key's for a leg whose key this service established by ECDH.
+    key_check_value: String,
     /// The modelled `KeyAlgorithm` of the key the block is computed under — the named
-    /// key's own, or the derived session key's.
+    /// key's own, or the derived key's.
     key_algorithm: String,
     /// That key's bytes.
     material: Vec<u8>,
     /// The random value a derived session key came from, which the OUTGOING leg answers
     /// with; `None` for a leg that derives nothing.
     random_value: Option<String>,
+}
+
+/// Every key identifier this request addresses, in the order the IAM decision is taken
+/// about them: the two keys the translation runs under, and the certificate authority
+/// public key each ECDH established leg reads the counterparty's certificate under.
+fn key_identifiers(input: &TranslatePinDataInput) -> Vec<&str> {
+    let mut identifiers = vec![
+        input.incoming_key_identifier.as_str(),
+        input.outgoing_key_identifier.as_str(),
+    ];
+    for wrapped in [
+        input.incoming_wrapped_key.as_ref(),
+        input.outgoing_wrapped_key.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let WrappedKeyMaterial::DiffieHellmanSymmetricKey(set) = &wrapped.wrapped_key_material {
+            identifiers.push(set.certificate_authority_public_key_identifier.as_str());
+        }
+    }
+    identifiers
+}
+
+/// The key one leg of the translation computes its block under.
+///
+/// `wrapped` is that leg's own `WrappedKey`, which names a key established OUTSIDE this
+/// service's key store rather than one of its records: the ECDH member is derived here
+/// ([`crate::state::ecdh`]) and the TR-31 key block member is the dynamic-key flow, whose
+/// wrapped PEK nothing here unwraps. `zka` is the leg's DK (ZKA) reading, as
+/// [`pin_encryption_key`] takes it.
+fn leg_key<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    leg: Leg,
+    identifier: &str,
+    wrapped: Option<&WrappedKey>,
+    zka: Option<Option<&str>>,
+) -> Result<Pek, TranslatePinDataError> {
+    let Some(wrapped) = wrapped else {
+        let key = crate::state::resolve_key(engine, identifier).map_err(refused)?;
+        return pin_encryption_key(&key, leg, zka);
+    };
+    // Both members name the key THIS leg's block is computed under, so a leg carrying the
+    // two says two different things about one key rather than naming a key this operation
+    // could serve.
+    if zka.is_some() {
+        return Err(invalid(format!(
+            "{prefix}WrappedKey and {prefix}ZkaAttributes both name the PIN encryption key of \
+             the same side of the translation.",
+            prefix = leg.member_prefix()
+        )));
+    }
+    match &wrapped.wrapped_key_material {
+        // The dynamic-key flow: "To translate PIN block using dynamic keys, the keyARN is
+        // the Key Encryption Key (KEK) of the TR-31 wrapped PEK" (this operation's own
+        // documentation) — a key block this slice does not unwrap, so it answers 501 rather
+        // than a PIN block protected by a key nothing unwrapped.
+        WrappedKeyMaterial::Tr31KeyBlock(_) => {
+            Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                "TranslatePinData with {}WrappedKey carrying a dynamic PIN encryption key as a \
+                 TR-31 key block",
+                leg.member_prefix()
+            )))
+        }
+        WrappedKeyMaterial::DiffieHellmanSymmetricKey(set) => {
+            // What the derived key is FOR on either leg is protecting a PIN block, which is
+            // the PIN encryption key usage — so a key pair bound to deriving anything else
+            // establishes no key for this operation.
+            let derived = crate::state::ecdh::derived_key(
+                engine,
+                identifier,
+                set,
+                wrapped.key_check_value_algorithm.as_deref(),
+                crate::state::KEY_USAGE_PIN_ENCRYPTION,
+            )
+            .map_err(refused)?;
+            Ok(Pek {
+                key_arn: derived.key_arn.clone(),
+                key_check_value: derived.key_check_value.clone(),
+                key_algorithm: derived.key_algorithm.clone(),
+                material: derived.material().to_vec(),
+                // An ECDH established key is derived from the two key pairs and the
+                // request's own parameters, none of them a random value this service drew.
+                random_value: None,
+            })
+        }
+    }
 }
 
 /// Judge one leg's key and answer the key its PIN block is computed under.
@@ -520,6 +617,8 @@ fn pin_encryption_key(
         let session = crate::state::zka::session_key(key, random_value).map_err(refused)?;
         let material = session.material().to_vec();
         return Ok(Pek {
+            key_arn: key.key_arn.clone(),
+            key_check_value: key.key_check_value.clone(),
             key_algorithm: crate::state::crypto::zka::SESSION_KEY_ALGORITHM.to_string(),
             material,
             random_value: Some(session.random_value),
@@ -532,6 +631,8 @@ fn pin_encryption_key(
         return Err(invalid(crate::state::missing_mode(&key.key_arn)));
     }
     Ok(Pek {
+        key_arn: key.key_arn.clone(),
+        key_check_value: key.key_check_value.clone(),
         key_algorithm: key.key_algorithm.clone(),
         material: key.material().to_vec(),
         random_value: None,

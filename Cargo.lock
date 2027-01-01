@@ -22332,6 +22332,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-lc-rs",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
@@ -22341,6 +22342,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http",
+ "p256",
  "rand 0.9.5",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
@@ -22351,6 +22353,7 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "tracing",
+ "x509-cert",
 ]
 
 [[package]]

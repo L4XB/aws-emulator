@@ -31,11 +31,20 @@
 //! the request left out) and reached through more than one operation and both kinds of call,
 //! closed by the modelled faults whose record carries the very code the caller read.
 //!
+//! The two surfaces are held apart per row: the CALLER reads the legacy code and the sentence
+//! that names what it asked for, built from the very request it sent, while the RECORD of that
+//! same call names the fault and — for a framework fault — carries the fixed text. The record's
+//! own shape is held to the rest of the rule beside the two names: a refused call reports the
+//! parameters it was dispatched with under CloudTrail's lower-first-letter spelling and answered
+//! nothing, so its record carries no `responseElements`.
+//!
 //! Every call goes over the wire through the shared harness exactly as a client's would, and
 //! the records are read back out of the SHARED log in the engine the service was mounted on:
 //! the one store CloudTrail's `LookupEvents` reports.
 
-use serde_json::Value;
+use std::collections::BTreeSet;
+
+use serde_json::{json, Value};
 use service_common::management_events::{ManagementEvent, ManagementEventLog};
 
 use crate::harness::{Emulator, TEST_REGION};
@@ -67,6 +76,13 @@ struct Refused {
     /// framework, which is no shape of this API, and `None` where it is the caller's own
     /// sentence.
     recorded_message: Option<&'static str>,
+    /// The sentence the CALLER is answered with, where the row states it: the fixed text of that
+    /// refusal class with the value the request itself carried filled in. `None` where the row
+    /// leaves the caller's own wording to the suite that owns it.
+    answered_message: Option<String>,
+    /// `(pointer, value)` pairs the record's `requestParameters` must hold — the members the
+    /// refused call was dispatched with; empty where the request carried no member at all.
+    parameters: Vec<(&'static str, Value)>,
 }
 
 /// One row's parameters, owned so a table can mix literals with values built per run.
@@ -75,6 +91,12 @@ fn owned(params: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
         .iter()
         .map(|(name, value)| (*name, (*value).to_string()))
         .collect()
+}
+
+/// The sentence this service answers a request that names an environment the account does not
+/// hold with: fixed text, with the name the REQUEST carried inside the quotes.
+fn no_such_environment(name: &str) -> String {
+    format!("No Environment found for EnvironmentName = '{name}'.")
 }
 
 /// The ARN of an Elastic Beanstalk resource of this account and Region, as a caller submits
@@ -106,11 +128,41 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
         Refused {
             case: "a write naming an environment the account does not hold",
             action: "UpdateEnvironment",
+            params: owned(&[
+                ("EnvironmentName", GHOST_ENVIRONMENT),
+                ("Description", "never applied"),
+            ]),
+            read_only: false,
+            answered_code: "InvalidParameterValue",
+            answered_message: Some(no_such_environment(GHOST_ENVIRONMENT)),
+            recorded_code: "InvalidParameterValueException",
+            recorded_message: Some(UNREPORTED),
+            parameters: vec![
+                ("/environmentName", json!(GHOST_ENVIRONMENT)),
+                ("/description", json!("never applied")),
+            ],
+        },
+        Refused {
+            case: "a termination naming an environment the account does not hold",
+            action: "TerminateEnvironment",
             params: owned(&[("EnvironmentName", GHOST_ENVIRONMENT)]),
             read_only: false,
             answered_code: "InvalidParameterValue",
+            answered_message: Some(no_such_environment(GHOST_ENVIRONMENT)),
             recorded_code: "InvalidParameterValueException",
             recorded_message: Some(UNREPORTED),
+            parameters: vec![("/environmentName", json!(GHOST_ENVIRONMENT))],
+        },
+        Refused {
+            case: "a read of the health of an environment the account does not hold",
+            action: "DescribeEnvironmentHealth",
+            params: owned(&[("EnvironmentName", GHOST_ENVIRONMENT)]),
+            read_only: true,
+            answered_code: "InvalidParameterValue",
+            answered_message: Some(no_such_environment(GHOST_ENVIRONMENT)),
+            recorded_code: "InvalidParameterValueException",
+            recorded_message: Some(UNREPORTED),
+            parameters: vec![("/environmentName", json!(GHOST_ENVIRONMENT))],
         },
         Refused {
             case: "a write naming a release and a configuration in one call",
@@ -122,8 +174,14 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
             ]),
             read_only: false,
             answered_code: "InvalidParameterCombination",
+            answered_message: None,
             recorded_code: "InvalidParameterCombinationException",
             recorded_message: Some(UNREPORTED),
+            parameters: vec![
+                ("/environmentName", json!(GHOST_ENVIRONMENT)),
+                ("/versionLabel", json!("v1")),
+                ("/templateName", json!("a-template")),
+            ],
         },
         Refused {
             case: "a write naming neither environment selector",
@@ -131,8 +189,10 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
             params: Vec::new(),
             read_only: false,
             answered_code: "MissingRequiredParameter",
+            answered_message: None,
             recorded_code: "MissingRequiredParameterException",
             recorded_message: Some(UNREPORTED),
+            parameters: Vec::new(),
         },
         Refused {
             case: "a read naming neither environment selector",
@@ -140,8 +200,10 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
             params: Vec::new(),
             read_only: true,
             answered_code: "MissingParameter",
+            answered_message: None,
             recorded_code: "MissingRequiredParameterException",
             recorded_message: Some(UNREPORTED),
+            parameters: Vec::new(),
         },
         Refused {
             case: "a read of the tags of an application nothing resolves",
@@ -149,9 +211,17 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
             params: vec![("ResourceArn", beanstalk_arn("application/never-created"))],
             read_only: true,
             answered_code: "ResourceNotFoundException",
+            answered_message: Some(format!(
+                "Resource not found for ARN '{}'.",
+                beanstalk_arn("application/never-created")
+            )),
             recorded_code: "ResourceNotFoundException",
             // A fault this model declares: the record carries the sentence the caller read.
             recorded_message: None,
+            parameters: vec![(
+                "/resourceArn",
+                json!(beanstalk_arn("application/never-created")),
+            )],
         },
         Refused {
             case: "a read of the tags of a resource type this service does not tag",
@@ -162,8 +232,18 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
             )],
             read_only: true,
             answered_code: "ResourceTypeNotSupportedException",
+            answered_message: Some(format!(
+                "Tags aren't supported for the resource type of the ARN '{}'.",
+                beanstalk_arn("solutionstack/64bit Amazon Linux 2 v5.8.0 running Node.js 18")
+            )),
             recorded_code: "ResourceTypeNotSupportedException",
             recorded_message: None,
+            parameters: vec![(
+                "/resourceArn",
+                json!(beanstalk_arn(
+                    "solutionstack/64bit Amazon Linux 2 v5.8.0 running Node.js 18"
+                )),
+            )],
         },
     ];
 
@@ -188,6 +268,14 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
             row.answered_code,
             answer.body
         );
+        if let Some(stated) = &row.answered_message {
+            let answered_message = answer.error_message();
+            assert_eq!(
+                &answered_message, stated,
+                "case {case:?}: expected the caller to read the sentence {stated:?}, got \
+                 {answered_message:?}"
+            );
+        }
 
         let after = recorded(&aws);
         assert_eq!(
@@ -226,6 +314,39 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
             record["errorMessage"],
             Value::String(expected_message.clone()),
             "case {case:?}: expected errorMessage {expected_message:?}, got {record}"
+        );
+        // The parameters the refused call was DISPATCHED with, which the record reports under
+        // CloudTrail's lower-first-letter spelling of the model — the reader of event history
+        // sees what was asked for, whatever the refusal then said about it.
+        for (pointer, expected) in &row.parameters {
+            let found = record["requestParameters"].pointer(pointer);
+            assert_eq!(
+                found,
+                Some(expected),
+                "case {case:?}: expected requestParameters{pointer} {expected}, got {record}"
+            );
+        }
+        // Those members and no others, so a row whose request carried nothing is held to a
+        // record that reports nothing rather than to no assertion at all.
+        let reported: BTreeSet<&str> = record["requestParameters"]
+            .as_object()
+            .map(|members| members.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        let submitted: BTreeSet<&str> = row
+            .parameters
+            .iter()
+            .map(|(pointer, _)| pointer.trim_start_matches('/'))
+            .collect();
+        assert_eq!(
+            reported, submitted,
+            "case {case:?}: expected requestParameters to name exactly {submitted:?}, got \
+             {record}"
+        );
+        // A refused call answered nothing, so its record carries no `responseElements`.
+        let answered = record.get("responseElements").unwrap_or(&Value::Null);
+        assert!(
+            answered.is_null(),
+            "case {case:?}: expected no responseElements on a refused call, got {record}"
         );
     }
 }

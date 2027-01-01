@@ -58,16 +58,45 @@ pub struct ExtensionVersion {
 }
 
 impl Extension {
-    /// The latest released version: "The extension's latest released version, whether or
-    /// not the entry's version policy selects it."
+    /// The newest release this extension published, whatever any entry tracks.
     ///
-    /// The releases are held in ascending order, so this is the last of them. An
-    /// extension with no release at all has none, which is why this answers an `Option`
-    /// rather than asserting one.
+    /// The highest version the catalog holds for it, compared numerically rather than by
+    /// the order the records are held in. An extension with no release at all has none,
+    /// which is why this answers an `Option` rather than asserting one.
     pub fn latest(&self) -> Option<&ExtensionVersion> {
         self.versions
             .iter()
             .max_by_key(|release| semantic_version(&release.version))
+    }
+
+    /// The version policy the SERVICE applies to an entry whose create states none of its
+    /// own, or `None` for an extension with no release at all — there is then no line for
+    /// such an entry to be placed on.
+    ///
+    /// `versionPolicy` "Controls which extension version this entry tracks and how it adopts
+    /// new releases", and an entry is always tracking something, so a request that states no
+    /// policy is served one: automatic updates ("Automatically update to newer versions that
+    /// match the versionSelector", `UpdateStrategy$AUTOMATIC`) bounded to the LOWEST major
+    /// line this extension publishes. An entry that asked for nothing is therefore placed on
+    /// the extension's earliest published line — the conservative one, whose configuration
+    /// schema and capability set are the ones the binding was written against — and adopts
+    /// every later release inside it, rather than being moved onto a major line the deployer
+    /// never named.
+    pub fn default_version_policy(&self) -> Option<VersionPolicy> {
+        Some(VersionPolicy {
+            update_strategy: Some(super::UPDATE_STRATEGY_AUTOMATIC.to_string()),
+            version_selector: Some(major_selector(self.lowest_published_major()?)),
+        })
+    }
+
+    /// The lowest major line this extension publishes a release in, or `None` when it
+    /// publishes no release whose version is readable at all.
+    fn lowest_published_major(&self) -> Option<u64> {
+        self.versions
+            .iter()
+            .filter_map(|release| semantic_version(&release.version))
+            .map(|version| version.major)
+            .min()
     }
 
     /// The release carrying exactly `version`, or `None` when this extension never
@@ -311,19 +340,17 @@ fn semantic_version(version: &str) -> Option<::semver::Version> {
     ::semver::Version::parse(version).ok()
 }
 
-/// The `SemanticVersionSelector` that pins the MAJOR of `version` and leaves its minor and
-/// patch open — `1.x.x` for `1.0.0` — or `None` for text that is no semantic version at all.
+/// The `SemanticVersionSelector` that pins the major line `major` and leaves its minor and
+/// patch open — `1.x.x` for major 1.
 ///
-/// The selector a profile entry created under no policy of its own is given: under the
-/// `AUTOMATIC` strategy a selector names the releases that are "eligible"
-/// (`VersionPolicy$versionSelector`), and the major of the release the entry resolved is the
-/// prefix that keeps it tracking every later release of that major. A selector is a version
+/// The selector a profile entry created under no policy of its own is given
+/// ([`Extension::default_version_policy`]): under the `AUTOMATIC` strategy a selector names
+/// the releases that are "eligible" (`VersionPolicy$versionSelector`), and a major line's
+/// prefix keeps the entry tracking every release inside that line. A selector is a version
 /// PREFIX, with every segment it leaves open spelled as the wildcard its own expression admits
 /// ([`VersionPrefix`]).
-#[must_use]
-pub fn major_version_selector(version: &str) -> Option<String> {
-    let version = semantic_version(version)?;
-    Some(format!("{}.x.x", version.major))
+fn major_selector(major: u64) -> String {
+    format!("{major}.x.x")
 }
 
 /// A `SemanticVersionSelector` as the version prefix it is: the segments it pins, with
@@ -1058,6 +1085,98 @@ mod tests {
                 release.unapproved_required_capabilities(&approved),
                 missing,
                 "case {case:?}: approved {approved:?}"
+            );
+        }
+    }
+
+    /// An extension publishing exactly `versions`, in the order given, with none of the
+    /// content a version rule does not read.
+    ///
+    /// Built here rather than taken from the seeded catalog, because the rule below holds
+    /// for any release history, whatever the catalog happens to publish today.
+    fn extension_publishing(versions: &[&str]) -> Extension {
+        Extension {
+            id: "test:extension".to_string(),
+            display_name: "Extension".to_string(),
+            description: None,
+            versions: versions
+                .iter()
+                .map(|version| ExtensionVersion {
+                    version: (*version).to_string(),
+                    overview: None,
+                    documentation_link: None,
+                    release_notes: None,
+                    released_at_millis: RELEASED_2026_01_15,
+                    configuration: None,
+                })
+                .collect(),
+        }
+    }
+
+    /// The policy the service applies to an entry that states none is automatic updates
+    /// inside the extension's LOWEST published major line, and the release it then selects is
+    /// the newest one inside that line.
+    ///
+    /// The rows differ along the number of published lines, the number of releases inside the
+    /// lowest one, whether the lowest line is a pre-1.0 one, whether the line numbers run
+    /// consecutively, and the order the records are held in — and an extension publishing
+    /// nothing has no line to track at all.
+    #[test]
+    fn the_service_default_policy_tracks_the_lowest_published_major_line() {
+        for (case, published, selector, selected) in [
+            ("one release", vec!["1.0.0"], Some("1.x.x"), Some("1.0.0")),
+            (
+                "a later major line published beside the first",
+                vec!["1.0.0", "2.1.0"],
+                Some("1.x.x"),
+                Some("1.0.0"),
+            ),
+            (
+                "several releases inside the lowest line, ordered numerically",
+                vec!["1.0.0", "1.2.0", "1.10.1", "2.0.0"],
+                Some("1.x.x"),
+                Some("1.10.1"),
+            ),
+            (
+                "a pre-1.0 line is the lowest one",
+                vec!["0.9.0", "0.11.0", "1.0.0"],
+                Some("0.x.x"),
+                Some("0.11.0"),
+            ),
+            (
+                "lines that do not run consecutively, held newest first",
+                vec!["7.0.0", "3.10.0", "3.4.5"],
+                Some("3.x.x"),
+                Some("3.10.0"),
+            ),
+            ("no release at all", vec![], None, None),
+        ] {
+            let extension = extension_publishing(&published);
+            let policy = extension.default_version_policy();
+            assert_eq!(
+                policy
+                    .as_ref()
+                    .and_then(|policy| policy.version_selector.as_deref()),
+                selector,
+                "case {case:?}: published {published:?}"
+            );
+            assert_eq!(
+                policy
+                    .as_ref()
+                    .and_then(|policy| policy.update_strategy.as_deref()),
+                selector.map(|_| super::super::UPDATE_STRATEGY_AUTOMATIC),
+                "case {case:?}: an entry that asked for nothing adopts new releases \
+                 automatically, published {published:?}"
+            );
+            assert_eq!(
+                policy
+                    .as_ref()
+                    .and_then(|policy| policy.version_selector.as_deref())
+                    .and_then(|selector| extension.highest_matching(selector))
+                    .map(|release| release.version.as_str()),
+                selected,
+                "case {case:?}: the release the default policy selects, published \
+                 {published:?}"
             );
         }
     }

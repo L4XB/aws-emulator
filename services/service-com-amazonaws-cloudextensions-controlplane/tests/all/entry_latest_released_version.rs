@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a profile entry is told about the EXTENSION's releases, as against the release it
-//! itself runs.
+//! What a profile entry is told about the releases it HAS, as against the release it runs.
 //!
 //! The rules under test, both asserted over every extension the catalog publishes:
 //!
-//! * `latestVersion` is "The extension's latest released version, whether or not the entry's
-//!   version policy selects it"
-//!   (`smithy_query(query="doc",shape="CreateProfileEntryOutput",member="latestVersion")`),
-//!   so an entry pinned to an older release is still told the newest release the catalog
-//!   publishes;
-//! * an entry whose create states no `versionPolicy` constrains nothing — the member
-//!   "Controls which extension version this entry tracks and how it adopts new releases"
-//!   (`smithy_query(query="doc",shape="CreateProfileEntryInput",member="versionPolicy")`) —
-//!   so it holds no policy and runs that same newest release.
+//! * the `latestVersion` an entry reports is the newest release its version policy leaves
+//!   eligible — the top of the line the entry tracks — so an entry whose selector names an
+//!   older line is told that line's newest release and not the catalog's;
+//! * an entry whose create states no `versionPolicy` is given the service's own: automatic
+//!   updates inside the extension's EARLIEST published major line, whose newest release it
+//!   then runs and reports.
 //!
 //! Every expectation is read off the catalog over the wire (`GetExtension`,
 //! `ListExtensionVersions`) rather than restated here, so the cases are the extensions the
@@ -23,8 +19,8 @@
 use serde_json::json;
 
 use crate::harness::{
-    call, create_entry, create_profile, emulator, id_of, published_extension_ids,
-    released_versions, uri_label,
+    call, create_entry, create_profile, default_version_binding, emulator, id_of,
+    published_extension_ids, released_versions, uri_label,
 };
 
 /// The version `GetExtension` reports for `extension` — the extension's own latest released
@@ -63,18 +59,18 @@ async fn published_releases(
         .collect()
 }
 
-/// RULE: an entry reports the extension's newest published release as its `latestVersion`
-/// whatever its version policy selects, and an entry that states no policy is created under
-/// the service's own — automatic updates within the MAJOR of the release it resolved — and runs
-/// that newest release.
+/// RULE: an entry reports as its `latestVersion` the newest release its version policy leaves
+/// eligible, and an entry that states no policy is created under the service's own —
+/// automatic updates inside the extension's earliest published major line — and runs that
+/// line's newest release.
 ///
 /// Two rows per extension — one entry pinned by an exact selector to the OLDEST release the
 /// extension published, one stating no policy at all — so the cases differ along the number
-/// of releases published (one, two, four), the distance between the pinned release and the
+/// of releases published (one, three, four), the distance between the pinned release and the
 /// newest one (none, one major, three releases), and the form of the policy (an exact
 /// selector, and none).
 #[tokio::test]
-async fn an_entry_is_told_the_extensions_latest_release_whatever_it_runs() {
+async fn an_entry_is_told_the_newest_release_its_policy_leaves_eligible() {
     let router = emulator();
     let published_ids = published_extension_ids(&router).await;
     assert!(
@@ -100,8 +96,8 @@ async fn an_entry_is_told_the_extensions_latest_release_whatever_it_runs() {
             "case {extension:?}: the catalog's read publishes its newest release"
         );
 
-        // An entry pinned to the oldest release: it runs that release, and is still told
-        // the newest one the extension has.
+        // An entry pinned to the oldest release: it runs that release, and that release is
+        // also the newest one its selector leaves eligible.
         let pinned_profile = format!("pinned-{row:02}");
         create_profile(&router, &pinned_profile).await;
         let (status, pinned) = create_entry(
@@ -124,13 +120,21 @@ async fn an_entry_is_told_the_extensions_latest_release_whatever_it_runs() {
         );
         assert_eq!(
             pinned["latestVersion"],
-            json!(newest),
-            "case {extension:?}: the extension's latest released version, whether or not \
-             the policy selects it, got {pinned}"
+            json!(oldest),
+            "case {extension:?}: an exact selector leaves one release eligible, so that is \
+             the latest the entry has, got {pinned}"
         );
+        if oldest != newest {
+            assert_ne!(
+                pinned["latestVersion"],
+                json!(newest),
+                "case {extension:?}: a release the entry's policy excludes is not the latest \
+                 it has, got {pinned}"
+            );
+        }
 
         // An entry that constrains nothing: it is created under the service's own policy and
-        // runs the newest release.
+        // runs the newest release of the line that policy puts it on.
         let open_profile = format!("unconstrained-{row:02}");
         create_profile(&router, &open_profile).await;
         let (status, open) = create_entry(&router, &open_profile, extension, json!({})).await;
@@ -138,23 +142,22 @@ async fn an_entry_is_told_the_extensions_latest_release_whatever_it_runs() {
             status, 201,
             "case {extension:?}: an entry that states no policy, got {status} {open}"
         );
+        let (default_policy, running) = default_version_binding(&router, extension).await;
         assert_eq!(
-            open["versionPolicy"],
-            json!({
-                "updateStrategy": "AUTOMATIC",
-                "versionSelector": format!(
-                    "{}.x.x",
-                    newest.split('.').next().unwrap_or_default()
-                ),
-            }),
+            open["versionPolicy"], default_policy,
             "case {extension:?}: an entry that states no policy is created under the \
              service's own, got {open}"
         );
         assert_eq!(
             (&open["resolvedVersion"], &open["latestVersion"]),
-            (&json!(newest), &json!(newest)),
-            "case {extension:?}: an unconstrained entry runs the newest release and is \
-             told it is the latest, got {open}"
+            (&json!(running), &json!(running)),
+            "case {extension:?}: an unconstrained entry runs the newest release of the line \
+             it was put on and is told that is the latest it has, got {open}"
+        );
+        assert!(
+            releases.contains(&running),
+            "case {extension:?}: the release the entry runs is one the catalog publishes, \
+             got {running} against {releases:?}"
         );
 
         // Both entries read back exactly as they were reported.

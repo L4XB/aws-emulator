@@ -201,14 +201,14 @@ async fn a_listing_reports_every_entry_as_a_read_reports_it() {
     );
     assert_eq!(
         pinned["latestVersion"],
-        json!("2.0.0"),
-        "a summary reports the extension's latest released version, whether or not the \
-         entry's exact selector admits it, got {pinned}"
+        json!("1.2.0"),
+        "a summary reports the newest release the entry's exact selector leaves eligible, \
+         got {pinned}"
     );
 
     // The entry that sets nothing of its own is the row that proves an unconstrained entry
-    // tracks the newest release and is created under the service's own policy: automatic
-    // updates with nothing constraining which.
+    // is created under the service's own policy: automatic updates inside the extension's
+    // earliest published major line, whose newest release it runs.
     let defaulted = listed["items"]
         .as_array()
         .and_then(|items| {
@@ -226,13 +226,13 @@ async fn a_listing_reports_every_entry_as_a_read_reports_it() {
     assert_eq!(
         defaulted["resolvedVersion"],
         json!("1.0.0"),
-        "an entry that constrains nothing runs the extension's newest release, got \
-         {defaulted}"
+        "an entry that states no policy runs the newest release of the line the service \
+         put it on, got {defaulted}"
     );
     assert_eq!(
         defaulted["latestVersion"],
         json!("1.0.0"),
-        "a summary reports the extension's latest released version, got {defaulted}"
+        "a summary reports the newest release that line has, got {defaulted}"
     );
 }
 

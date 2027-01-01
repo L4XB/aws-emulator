@@ -126,13 +126,13 @@ async fn every_published_extension_can_be_bound_to_a_profile() {
         assert_eq!(
             entry["resolvedVersion"],
             json!(running),
-            "case {id:?}: an entry that constrains nothing runs the extension's newest \
-             release, got {entry}"
+            "case {id:?}: an entry that constrains nothing runs the newest release of the \
+             line the service put it on, got {entry}"
         );
         assert_eq!(
             entry["latestVersion"],
             json!(running),
-            "case {id:?}: the extension's latest released version, got {entry}"
+            "case {id:?}: the latest release the line the entry tracks has, got {entry}"
         );
         assert_eq!(
             entry["name"],

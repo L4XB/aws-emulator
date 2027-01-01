@@ -184,10 +184,13 @@ pub async fn released_versions(router: &MultiServiceRouter, extension: &str) -> 
 }
 
 /// What the service applies to an entry that states no version policy of its own, and the
-/// release the entry then runs — both derived from the extension's published release
-/// history (`ListExtensionVersions`) rather than listed in a suite: the service's own
-/// policy, which tracks new releases automatically within the MAJOR of the release the entry
-/// resolved, and the extension's NEWEST release as the one the entry tracks.
+/// release the entry then runs — both derived from the extension's published release history
+/// (`ListExtensionVersions`) rather than listed in a suite: the service's own policy, which
+/// tracks new releases automatically inside the extension's EARLIEST published major line,
+/// and the newest release of that line as the one the entry runs.
+///
+/// That release is also the `latestVersion` such an entry reports, since the line it tracks
+/// is the only one its selector leaves eligible.
 ///
 /// Here rather than in a suite because more than one suite creates an entry that states no
 /// version policy and has to say what the service then applies.
@@ -201,15 +204,21 @@ pub async fn default_version_binding(
         .filter_map(|item| item["version"].as_str().map(str::to_string))
         .filter_map(|version| ::semver::Version::parse(&version).ok())
         .collect();
+    let earliest_line = released
+        .iter()
+        .map(|version| version.major)
+        .min()
+        .unwrap_or_else(|| panic!("case {extension:?}: the catalog publishes no release"));
     let running = released
         .iter()
+        .filter(|version| version.major == earliest_line)
         .max()
         .unwrap_or_else(|| panic!("case {extension:?}: the catalog publishes no release"))
         .clone();
     (
         ::serde_json::json!({
             "updateStrategy": "AUTOMATIC",
-            "versionSelector": format!("{}.x.x", running.major),
+            "versionSelector": format!("{earliest_line}.x.x"),
         }),
         running.to_string(),
     )

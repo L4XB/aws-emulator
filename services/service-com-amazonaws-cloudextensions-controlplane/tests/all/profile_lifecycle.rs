@@ -142,7 +142,8 @@ async fn the_profile_lifecycle_is_served_from_the_persisted_profile() {
     );
     assert_eq!(
         entry["latestVersion"], entry["resolvedVersion"],
-        "create entry: an entry with no version policy tracks the latest release, got {entry}"
+        "create entry: an entry with no version policy runs the newest release of the line \
+         the service put it on, got {entry}"
     );
     assert_eq!(
         entry["effectiveSettings"]["cacheTtlSeconds"],

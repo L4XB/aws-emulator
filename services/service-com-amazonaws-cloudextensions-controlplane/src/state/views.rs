@@ -4,7 +4,7 @@
 //! profile rather than copied into the entry when it was created.
 //!
 //! Several members a read reports about an entry are not the entry's own data: its
-//! extension's display name, the `latestVersion` the catalog publishes for it, the
+//! extension's display name, the `latestVersion` its policy leaves eligible, the
 //! `resolvedVersion` that policy selects, the `inherited` defaults in force for it, the
 //! `effectiveSettings` that result from its settings and the extension's declared defaults,
 //! and the `interfaces` the extension serves with the base path the service assigns each.
@@ -106,9 +106,8 @@ pub struct ProfileEntryView {
     /// "The extension version the entry's version policy selects, which the Cloud
     /// Extensions Runtime runs."
     pub resolved_version: Option<String>,
-    /// "The extension's latest released version, whether or not the entry's version policy
-    /// selects it": the newest release the CATALOG publishes for the extension
-    /// ([`Extension::latest`]), which is what that member is about.
+    /// The latest release this ENTRY has: the newest release its version policy admits
+    /// ([`latest_eligible_version`]), which is the top of the line the entry tracks.
     pub latest_version: Option<String>,
     /// When the entry was created.
     pub created_at: ::aws_smithy_types::DateTime,
@@ -166,7 +165,7 @@ pub fn entry_view(
     entry: &ProfileEntry,
     extension: Option<&Extension>,
 ) -> ProfileEntryView {
-    let latest = extension.and_then(Extension::latest);
+    let latest = extension.and_then(|extension| latest_eligible_version(extension, entry));
     let resolved = extension.and_then(|extension| resolved_version(extension, entry));
     let inherited = profile.extension_defaults.clone();
     ProfileEntryView {
@@ -292,11 +291,38 @@ fn served_interface(entry: &ProfileEntry, id: &str) -> InterfaceOptions {
     })
 }
 
+/// The newest release of `extension` that `entry`'s version policy ADMITS, or `None` when
+/// it admits no released version.
+///
+/// The top of the line the entry tracks, which is what an entry reports as its latest
+/// version: a policy's selector "constrains which versions are eligible", so the newest
+/// release an entry HAS is the newest eligible one, and a policy that constrains nothing
+/// leaves the whole catalog eligible.
+///
+/// Distinct from [`resolved_version`] in one case only: an entry pinned to a release it does
+/// not move off ([`ProfileEntry::pinned_version`]) constrains which release it RUNS and not
+/// which are eligible, so such an entry runs its pin while the latest it has is the newest
+/// release the catalog publishes.
+pub fn latest_eligible_version<'catalog>(
+    extension: &'catalog Extension,
+    entry: &ProfileEntry,
+) -> Option<&'catalog ExtensionVersion> {
+    match entry
+        .version_policy
+        .as_ref()
+        .and_then(|policy| policy.version_selector.as_deref())
+    {
+        Some(selector) => extension.highest_matching(selector),
+        None => extension.latest(),
+    }
+}
+
 /// The release `entry`'s version policy selects out of `extension`, or `None` when the
 /// policy selects no released version.
 ///
-/// * no policy, or a policy with no selector and no pinned release: the latest release,
-///   which is what an entry that constrains nothing tracks.
+/// * a policy with no selector and no pinned release: the latest release, which is what an
+///   entry whose policy constrains nothing tracks (a create that states no policy at all is
+///   given one, [`Extension::default_version_policy`], so it is not this case).
 /// * a pinned release (recorded when the entry was created under the `MANUAL` strategy
 ///   with no selector): exactly that release, so the entry does not adopt a later one.
 /// * a selector: the highest release the selector admits — "If the strategy is AUTOMATIC,
@@ -527,3 +553,134 @@ pub fn unknown_setting(
 
 /// The dotted path of the `settings` member, as a refusal names it.
 pub const SETTINGS_FIELD: &str = "settings";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An extension publishing `versions`, with none of the content a version rule reads.
+    ///
+    /// Built here rather than taken from the seeded catalog, because the two derivations
+    /// below hold for any release history, whatever the catalog publishes today — including
+    /// the histories that make the two members differ.
+    fn extension_publishing(versions: &[&str]) -> Extension {
+        Extension {
+            id: "test:extension".to_string(),
+            display_name: "Extension".to_string(),
+            description: None,
+            versions: versions
+                .iter()
+                .map(|version| ExtensionVersion {
+                    version: (*version).to_string(),
+                    overview: None,
+                    documentation_link: None,
+                    release_notes: None,
+                    released_at_millis: 0,
+                    configuration: None,
+                })
+                .collect(),
+        }
+    }
+
+    /// An entry whose policy carries `selector` and that is pinned to `pinned`, with nothing
+    /// else a version rule reads.
+    fn entry_tracking(selector: Option<&str>, pinned: Option<&str>) -> ProfileEntry {
+        ProfileEntry {
+            id: "01a2d0586d3800000001".to_string(),
+            name: "extension".to_string(),
+            arn: String::new(),
+            profile_id: "01a2d0586d3800000002".to_string(),
+            extension_id: "test:extension".to_string(),
+            version_policy: Some(VersionPolicy {
+                update_strategy: None,
+                version_selector: selector.map(str::to_string),
+            }),
+            pinned_version: pinned.map(str::to_string),
+            settings: None,
+            interfaces: ::std::collections::BTreeMap::new(),
+            execution_role: None,
+            approved: BTreeSet::new(),
+            description: None,
+            tags: ::std::collections::BTreeMap::new(),
+            created_at_millis: 0,
+            updated_at_millis: 0,
+        }
+    }
+
+    /// The release an entry RUNS is the one its policy selects, and the latest release it HAS
+    /// is the newest its policy leaves eligible — which is the newest of the line a selector
+    /// names, and the newest the catalog publishes where the policy names no selector at all.
+    ///
+    /// The rows differ along the form of the selector, along how many releases sit above the
+    /// one selected, and along the pin an entry that adopts no new release holds — including
+    /// the row the two members differ on, which a static catalog cannot produce through the
+    /// API: a pin below the catalog's newest release.
+    #[test]
+    fn an_entry_runs_what_its_policy_selects_and_has_what_that_policy_leaves_eligible() {
+        let extension = extension_publishing(&["1.0.0", "1.2.0", "1.10.1", "2.0.0"]);
+        for (case, selector, pinned, resolved, latest) in [
+            (
+                "a major line with later minors above the one selected",
+                Some("1"),
+                None,
+                Some("1.10.1"),
+                Some("1.10.1"),
+            ),
+            (
+                "a minor line inside a major that has later minors",
+                Some("1.2"),
+                None,
+                Some("1.2.0"),
+                Some("1.2.0"),
+            ),
+            (
+                "an exact selector leaves one release eligible",
+                Some("1.0.0"),
+                None,
+                Some("1.0.0"),
+                Some("1.0.0"),
+            ),
+            (
+                "a selector naming the newest line",
+                Some("2.x.x"),
+                None,
+                Some("2.0.0"),
+                Some("2.0.0"),
+            ),
+            (
+                "a selector no release satisfies",
+                Some("3.x.x"),
+                None,
+                None,
+                None,
+            ),
+            (
+                "no selector at all leaves every release eligible",
+                None,
+                None,
+                Some("2.0.0"),
+                Some("2.0.0"),
+            ),
+            (
+                "a pin below the newest release: the entry runs the pin and has the newest",
+                None,
+                Some("1.2.0"),
+                Some("1.2.0"),
+                Some("2.0.0"),
+            ),
+        ] {
+            let entry = entry_tracking(selector, pinned);
+            assert_eq!(
+                resolved_version(&extension, &entry).map(|release| release.version.as_str()),
+                resolved,
+                "case {case:?}: the release the entry runs"
+            );
+            assert_eq!(
+                latest_eligible_version(&extension, &entry)
+                    .map(|release| release.version.as_str()),
+                latest,
+                "case {case:?}: the newest release the entry's policy leaves eligible"
+            );
+        }
+    }
+}

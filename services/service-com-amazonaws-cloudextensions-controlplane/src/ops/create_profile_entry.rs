@@ -332,11 +332,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| crate::state::extension_name(&extension.id).to_string());
 
-        // The release the entry's policy selects, and the release it is pinned to when the
+        // The version policy in FORCE for this entry: the one the request states, and the
+        // service's own where the request states none — `versionPolicy` "Controls which
+        // extension version this entry tracks and how it adopts new releases", and an entry is
+        // always tracking something, so one the request left unstated is created under the
+        // policy the service applies to it
+        // ([`crate::state::Extension::default_version_policy`]). Stored as the policy in
+        // force, so every later read of the entry reports the policy its release is selected
+        // by, and a client that reads `versionPolicy` back learns what the entry tracks.
+        let version_policy = input
+            .version_policy
+            .clone()
+            .or_else(|| extension.default_version_policy());
+
+        // The release that policy selects, and the release the entry is pinned to when the
         // policy names no selector to re-select from — the same selection an update of the
         // entry's policy makes (`crate::state::selected_release`).
         let (resolved_version, pinned_version) =
-            match crate::state::selected_release(extension, input.version_policy.as_ref()) {
+            match crate::state::selected_release(extension, version_policy.as_ref()) {
                 Ok(selection) => selection,
                 Err(crate::state::PolicyRefusal::Field(refusal)) => {
                     return Err(CreateProfileEntryErrorModeled::ValidationException(refusal).into())
@@ -354,22 +367,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-        // The version policy in FORCE for this entry: the one the request states, and the
-        // service's own default where the request states none — `versionPolicy` "Controls
-        // which extension version this entry tracks and how it adopts new releases", and an
-        // entry is always created under a policy, so one the request left unstated is created
-        // under the default the service applies: automatic updates ("Automatically update to
-        // newer versions that match the versionSelector", `UpdateStrategy$AUTOMATIC`) limited
-        // to the releases that selector names as "eligible"
-        // (`VersionPolicy$versionSelector`), which is the MAJOR of the release the entry
-        // resolved ([`crate::state::major_version_selector`]), so an entry that stated nothing
-        // keeps tracking the newest release of the major it was created against. Stored as the
-        // policy in force, so every later read of the entry reports the policy its release is
-        // selected by.
-        let version_policy = Some(input.version_policy.clone().unwrap_or_else(|| VersionPolicy {
-            update_strategy: Some(crate::state::UPDATE_STRATEGY_AUTOMATIC.to_string()),
-            version_selector: crate::state::major_version_selector(&resolved_version),
-        }));
         let Some(release) = extension.version(&resolved_version) else {
             return Err(CreateProfileEntryErrorModeled::InternalServerException(
                 crate::state::store_unavailable(),

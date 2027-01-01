@@ -3432,7 +3432,8 @@ pub fn domain_with_name_could_not_be_found_stopped(domain_name: &str) -> String 
 
 /// The `ResourceNotFoundException` message for an absent domain as the paths that name the
 /// domain "with name" and end plainly "not found" word it — the event-stream surface
-/// ([`event_stream_domain_not_found`]) and the stop of an upload job
+/// ([`event_stream_domain_not_found`]), the LISTING of a domain's upload jobs
+/// ([`list_upload_jobs_domain_not_found`]) and the stop of one
 /// ([`stop_upload_job_domain_not_found`]). Its ONLY variable part is the `DomainName` the
 /// request's URI label carried.
 pub fn domain_with_name_not_found(domain_name: &str) -> String {
@@ -3443,16 +3444,27 @@ pub fn domain_with_name_not_found(domain_name: &str) -> String {
 /// upload job word an absent domain with: the service reports that absence from those
 /// paths in the "could not be found" sentence
 /// ([`domain_with_name_could_not_be_found`]), whose only variable part is the `DomainName`
-/// the request's URI label carried. The STOP of a job is the one upload-job path that
-/// words it otherwise ([`stop_upload_job_domain_not_found`]).
+/// the request's URI label carried. The LISTING of a domain's jobs
+/// ([`list_upload_jobs_domain_not_found`]) and the STOP of one
+/// ([`stop_upload_job_domain_not_found`]) are the upload-job paths that word it otherwise.
 pub fn upload_job_domain_not_found(domain_name: &str) -> String {
     domain_with_name_could_not_be_found(domain_name)
 }
 
+/// The `ResourceNotFoundException` message `ListUploadJobs` words an absent domain with: the
+/// listing path reports that absence in the plain "not found" sentence
+/// ([`domain_with_name_not_found`]) — the one the stop of a job also uses
+/// ([`stop_upload_job_domain_not_found`]) — rather than the one the create, read and start of
+/// a job use ([`upload_job_domain_not_found`]), with the `DomainName` the request's URI label
+/// carried as its only variable part.
+pub fn list_upload_jobs_domain_not_found(domain_name: &str) -> String {
+    domain_with_name_not_found(domain_name)
+}
+
 /// The `ResourceNotFoundException` message `StopUploadJob` words an absent domain with:
 /// the stop path reports that absence in the plain "not found" sentence
-/// ([`domain_with_name_not_found`]) rather than the one the rest of the upload-job surface
-/// uses ([`upload_job_domain_not_found`]), with the `DomainName` the request's URI label
+/// ([`domain_with_name_not_found`]) rather than the one the create, read and start of a job
+/// use ([`upload_job_domain_not_found`]), with the `DomainName` the request's URI label
 /// carried as its only variable part.
 pub fn stop_upload_job_domain_not_found(domain_name: &str) -> String {
     domain_with_name_not_found(domain_name)

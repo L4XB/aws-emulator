@@ -467,7 +467,9 @@ async fn a_listing_follows_the_creates_that_change_what_a_domain_holds() {
 }
 
 /// RULE: a listing of a domain that is not stored is `ResourceNotFoundException` (404),
-/// worded as the operations that create, read and start an upload job word an absent domain.
+/// worded as the service words an absent domain on the LISTING path — the plain "not found"
+/// sentence, the one the stop of a job also carries, rather than the "could not be found"
+/// sentence the create, read and start of a job carry.
 #[tokio::test]
 async fn listing_an_absent_domain_is_not_found() {
     let emulator = Emulator::new();
@@ -488,7 +490,7 @@ async fn listing_an_absent_domain_is_not_found() {
             "ResourceNotFoundException",
             "case {case:?}: expected ResourceNotFoundException, got {refused:?}"
         );
-        let expected = format!("Domain with name {domain} could not be found");
+        let expected = format!("Domain with name {domain} not found");
         assert_eq!(
             error_message(&refused),
             expected,

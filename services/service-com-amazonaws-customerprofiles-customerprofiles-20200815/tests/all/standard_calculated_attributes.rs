@@ -302,6 +302,24 @@ async fn each_provided_definition_is_readable_by_name() {
             "{_webAnalytics.Page}",
             "LAST_OCCURRENCE",
         ),
+        // The lifetime-value entries answer from the customer's TOTAL ORDER VALUE, so they
+        // total the order's own value over the orders.
+        ("_lifetime_value_high", "{_order.TotalPrice}", "SUM"),
+        ("_lifetime_value_low", "{_order.TotalPrice}", "SUM"),
+        // The entries naming the MAXIMUM of a reading aggregate it as the modelled statistic
+        // of that name.
+        (
+            "_max_scroll_percentage",
+            "{_webAnalytics.ScrollPercentage}",
+            "MAXIMUM",
+        ),
+        (
+            "_max_session_duration",
+            "{_webAnalytics.SessionDuration}",
+            "MAXIMUM",
+        ),
+        ("_maximum_hold_time", "{CTR.HoldTime}", "MAXIMUM"),
+        ("_most_frequent_channel", "{CTR.Channel}", "MAX_OCCURRENCE"),
     ];
     assert_eq!(
         rows.len(),
@@ -635,6 +653,45 @@ async fn the_provided_definitions_report_the_display_metadata_of_the_service() {
             "Last visited web page",
             Some("Returns the last visited web page by the customer."),
         ),
+        (
+            "_lifetime_value_high",
+            "High lifetime value",
+            Some(
+                "Returns true if a customer's total order value exceeds the high lifetime \
+                 value threshold.",
+            ),
+        ),
+        (
+            "_lifetime_value_low",
+            "Low lifetime value",
+            Some(
+                "Returns true if a customer's total order value is below the low lifetime \
+                 value threshold.",
+            ),
+        ),
+        (
+            "_max_scroll_percentage",
+            "Maximum scroll depth percentage",
+            Some("Returns the maximum scroll depth percentage for the customer."),
+        ),
+        (
+            "_max_session_duration",
+            "Maximum session duration",
+            Some("Returns the maximum session duration of the customer."),
+        ),
+        (
+            "_maximum_hold_time",
+            "Customer's maximum hold time",
+            Some("Returns customer's maximum hold time for voice calls in the past month."),
+        ),
+        (
+            "_most_frequent_channel",
+            "Most frequent channel",
+            Some(
+                "Returns customer's frequently used communication channel. Channels include \
+                 voice, chat, task.",
+            ),
+        ),
     ];
     assert_eq!(
         rows.len(),
@@ -776,6 +833,12 @@ async fn a_provided_name_is_taken_in_every_domain() {
         "_last_interacted_item_title",
         "_last_used_device_type",
         "_last_visited_page",
+        "_lifetime_value_high",
+        "_lifetime_value_low",
+        "_max_scroll_percentage",
+        "_max_session_duration",
+        "_maximum_hold_time",
+        "_most_frequent_channel",
     ] {
         let (label, sentence) = provided_metadata(case);
 

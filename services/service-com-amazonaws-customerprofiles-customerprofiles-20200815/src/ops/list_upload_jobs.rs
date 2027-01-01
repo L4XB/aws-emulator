@@ -166,7 +166,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (items, next_token) = {
             let store = state.lock();
             let domain = store.domain(&region, &input.domain_name).ok_or_else(|| {
-                not_found(crate::state::upload_job_domain_not_found(&input.domain_name))
+                not_found(crate::state::list_upload_jobs_domain_not_found(
+                    &input.domain_name,
+                ))
             })?;
             let listed = domain
                 .upload_jobs

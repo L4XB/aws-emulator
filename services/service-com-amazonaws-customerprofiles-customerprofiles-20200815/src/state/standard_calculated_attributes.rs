@@ -85,7 +85,10 @@
 //! states it reports the FREQUENT value of something aggregates it as the modelled statistic
 //! of that reading, `MAX_OCCURRENCE` — the value seen most often over the objects covered —
 //! except where the entry's own sentence says the answer follows from HOW MANY objects there
-//! are, which is a count of them.
+//! are, which is a count of them. An entry whose name or sentence states the MAXIMUM reading
+//! of something aggregates it as the modelled statistic of that reading, `MAXIMUM`, and one
+//! whose sentence says the answer follows from the customer's TOTAL ORDER VALUE totals the
+//! order's own value over the orders, which is a `SUM` of it.
 //! Unlike the name, the label and the sentence, an entry's `AttributeDetails` is DERIVED
 //! that way rather than observed: no observation of the service states the expression of any
 //! entry here, so what the readers report for it is this emulator's reading of the entry's
@@ -221,6 +224,26 @@ const ATTRIBUTE_PAGE: &str = "Page";
 /// entries whose names state the query run most often and the one run last.
 const ATTRIBUTE_SEARCH_QUERY: &str = "SearchQuery";
 
+/// The order attribute recording what the order came to — the value a customer's orders are
+/// totalled over by the entries whose sentence states the customer's TOTAL ORDER VALUE.
+const ATTRIBUTE_TOTAL_PRICE: &str = "TotalPrice";
+
+/// The contact record's attribute recording how long a customer was held for on a call, read
+/// by the entries whose names state the average hold time and the longest one.
+const ATTRIBUTE_HOLD_TIME: &str = "HoldTime";
+
+/// The contact record's attribute recording the channel a contact reached the customer over,
+/// read by the entries whose names state the channel last used and the one used most often.
+const ATTRIBUTE_CHANNEL: &str = "Channel";
+
+/// The browsing event's attribute recording how far down a page the customer scrolled, read
+/// by the entry whose name states the maximum scroll percentage.
+const ATTRIBUTE_SCROLL_PERCENTAGE: &str = "ScrollPercentage";
+
+/// The browsing event's attribute recording how long the session it belongs to lasted, read
+/// by the entry whose name states the maximum session duration.
+const ATTRIBUTE_SESSION_DURATION: &str = "SessionDuration";
+
 /// `Statistic` reporting the first of the objects covered.
 const FIRST_OCCURRENCE: &str = "FIRST_OCCURRENCE";
 /// `Statistic` reporting the most recent of the objects covered.
@@ -233,6 +256,8 @@ const AVERAGE: &str = "AVERAGE";
 const SUM: &str = "SUM";
 /// `Statistic` reporting the value occurring most often over the objects covered.
 const MAX_OCCURRENCE: &str = "MAX_OCCURRENCE";
+/// `Statistic` reporting the largest of the readings over the objects covered.
+const MAXIMUM: &str = "MAXIMUM";
 
 /// One catalog entry, as the table below states it.
 struct StandardSpec {
@@ -403,7 +428,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         description: Some("Returns customer's average hold time for voice calls."),
         statistic: AVERAGE,
         object_type: OBJECT_TYPE_CONTACT_RECORD,
-        attribute: "HoldTime",
+        attribute: ATTRIBUTE_HOLD_TIME,
     },
     StandardSpec {
         name: "_call_count",
@@ -596,7 +621,7 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         ),
         statistic: LAST_OCCURRENCE,
         object_type: OBJECT_TYPE_CONTACT_RECORD,
-        attribute: "Channel",
+        attribute: ATTRIBUTE_CHANNEL,
     },
     StandardSpec {
         name: "_last_error_faced",
@@ -653,6 +678,67 @@ const STANDARD_CATALOG: &[StandardSpec] = &[
         statistic: LAST_OCCURRENCE,
         object_type: OBJECT_TYPE_WEB_ANALYTICS,
         attribute: ATTRIBUTE_PAGE,
+    },
+    StandardSpec {
+        name: "_lifetime_value_high",
+        display_name: "High lifetime value",
+        description: Some(
+            "Returns true if a customer's total order value exceeds the high lifetime value \
+             threshold.",
+        ),
+        // The sentence says the answer follows from the customer's TOTAL ORDER VALUE, so the
+        // entry totals the value of the orders themselves.
+        statistic: SUM,
+        object_type: OBJECT_TYPE_ORDER,
+        attribute: ATTRIBUTE_TOTAL_PRICE,
+    },
+    StandardSpec {
+        name: "_lifetime_value_low",
+        display_name: "Low lifetime value",
+        description: Some(
+            "Returns true if a customer's total order value is below the low lifetime value \
+             threshold.",
+        ),
+        statistic: SUM,
+        object_type: OBJECT_TYPE_ORDER,
+        attribute: ATTRIBUTE_TOTAL_PRICE,
+    },
+    StandardSpec {
+        name: "_max_scroll_percentage",
+        display_name: "Maximum scroll depth percentage",
+        description: Some("Returns the maximum scroll depth percentage for the customer."),
+        statistic: MAXIMUM,
+        object_type: OBJECT_TYPE_WEB_ANALYTICS,
+        attribute: ATTRIBUTE_SCROLL_PERCENTAGE,
+    },
+    StandardSpec {
+        name: "_max_session_duration",
+        display_name: "Maximum session duration",
+        description: Some("Returns the maximum session duration of the customer."),
+        statistic: MAXIMUM,
+        object_type: OBJECT_TYPE_WEB_ANALYTICS,
+        attribute: ATTRIBUTE_SESSION_DURATION,
+    },
+    StandardSpec {
+        name: "_maximum_hold_time",
+        display_name: "Customer's maximum hold time",
+        description: Some(
+            "Returns customer's maximum hold time for voice calls in the past month.",
+        ),
+        statistic: MAXIMUM,
+        object_type: OBJECT_TYPE_CONTACT_RECORD,
+        attribute: ATTRIBUTE_HOLD_TIME,
+    },
+    StandardSpec {
+        name: "_most_frequent_channel",
+        display_name: "Most frequent channel",
+        description: Some(
+            "Returns customer's frequently used communication channel. Channels include \
+             voice, chat, task.",
+        ),
+        statistic: MAX_OCCURRENCE,
+        object_type: OBJECT_TYPE_CONTACT_RECORD,
+        attribute: ATTRIBUTE_CHANNEL,
     },
 ];
 
@@ -938,6 +1024,45 @@ mod tests {
                 "Last visited web page",
                 Some("Returns the last visited web page by the customer."),
             ),
+            (
+                "_lifetime_value_high",
+                "High lifetime value",
+                Some(
+                    "Returns true if a customer's total order value exceeds the high lifetime \
+                     value threshold.",
+                ),
+            ),
+            (
+                "_lifetime_value_low",
+                "Low lifetime value",
+                Some(
+                    "Returns true if a customer's total order value is below the low lifetime \
+                     value threshold.",
+                ),
+            ),
+            (
+                "_max_scroll_percentage",
+                "Maximum scroll depth percentage",
+                Some("Returns the maximum scroll depth percentage for the customer."),
+            ),
+            (
+                "_max_session_duration",
+                "Maximum session duration",
+                Some("Returns the maximum session duration of the customer."),
+            ),
+            (
+                "_maximum_hold_time",
+                "Customer's maximum hold time",
+                Some("Returns customer's maximum hold time for voice calls in the past month."),
+            ),
+            (
+                "_most_frequent_channel",
+                "Most frequent channel",
+                Some(
+                    "Returns customer's frequently used communication channel. Channels \
+                     include voice, chat, task.",
+                ),
+            ),
         ] {
             assert_eq!(
                 standard_calculated_attribute_metadata(name),
@@ -1100,6 +1225,20 @@ mod tests {
                 "{_webAnalytics.Page}",
                 "LAST_OCCURRENCE",
             ),
+            ("_lifetime_value_high", "{_order.TotalPrice}", "SUM"),
+            ("_lifetime_value_low", "{_order.TotalPrice}", "SUM"),
+            (
+                "_max_scroll_percentage",
+                "{_webAnalytics.ScrollPercentage}",
+                "MAXIMUM",
+            ),
+            (
+                "_max_session_duration",
+                "{_webAnalytics.SessionDuration}",
+                "MAXIMUM",
+            ),
+            ("_maximum_hold_time", "{CTR.HoldTime}", "MAXIMUM"),
+            ("_most_frequent_channel", "{CTR.Channel}", "MAX_OCCURRENCE"),
         ] {
             let definition = seeded
                 .get(name)

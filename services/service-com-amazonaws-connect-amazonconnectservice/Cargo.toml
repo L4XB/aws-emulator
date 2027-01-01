@@ -89,6 +89,11 @@ tokio = { workspace = true, features = ["time"] }
 # Percent-encoding: a suite that puts a tag key carrying reserved punctuation into a
 # request's query string encodes it with this rather than hand-rolling the escaping.
 percent-encoding = "2.3"
+# The emulator's own Amazon Connect Customer Profiles, mounted beside Connect by
+# `tests/all/contact_flow_customer_profiles_blocks.rs`: a flow's Customer Profiles blocks act
+# in the domain the instance is integrated with, so the domain, the integration and the
+# profiles the blocks write are read through the service that OWNS them.
+service-com-amazonaws-customerprofiles-customerprofiles-20200815 = { workspace = true }
 
 [lints]
 workspace = true

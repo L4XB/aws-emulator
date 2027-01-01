@@ -13,10 +13,10 @@
 //!    — "The summary of results for the upload job, including the number of updated,
 //!    created, and failed records") is therefore an object on every read of a stored job,
 //!    carrying no counter until the job has processed records.
-//! 2. Each operation family reports an absent domain in the wording the service uses on
-//!    that path; the upload-job operations word it "Domain with name <DomainName> could
-//!    not be found", whose only variable part is the `DomainName` the request's URI label
-//!    carried.
+//!
+//! How each upload-job path words an absent domain is read over the WHOLE surface, in one
+//! table, by `tests/all/upload_job_absent_domain_wording.rs`; this suite drove the create
+//! and the read of a job through the same rows and no longer repeats them.
 //!
 //! Every case goes through the real router, so what is asserted is the wire behaviour a
 //! client sees. The HTTP plumbing and the create helpers are this crate's one test
@@ -24,7 +24,7 @@
 
 use serde_json::{json, Value};
 
-use crate::domain_profile_lifecycle::{error_code, error_message, upload_job_fields, Emulator};
+use crate::domain_profile_lifecycle::{upload_job_fields, Emulator};
 
 /// The three `ResultsSummary` members, from `smithy_query(query="shape",
 /// shape="ResultsSummary")`: `UpdatedRecords`, `CreatedRecords`, `FailedRecords`, each
@@ -127,69 +127,3 @@ async fn a_read_of_a_stored_job_always_reports_the_results_summary() {
     }
 }
 
-/// Both implemented upload-job operations report an absent domain with the wording the
-/// service uses on that path, with the request's `DomainName` interpolated — over a table
-/// of names spanning the modelled `name` shape (len 1..64, pattern ^[a-zA-Z0-9_-]+$).
-#[tokio::test]
-async fn the_upload_job_operations_word_an_absent_domain_as_aws_does() {
-    let emulator = Emulator::new();
-    // One stored domain, so the refusals below are about the name, not an empty store.
-    emulator.create_domain("storeddom", 30).await;
-
-    let valid = json!({
-        "DisplayName": "absent-domain.csv",
-        "Fields": upload_job_fields("email", "EMAIL_ADDRESS", "_profile.EmailAddress"),
-        "UniqueKey": "email",
-    });
-    // A well-formed JobId (32 lowercase hex characters) no create minted.
-    let absent_job_id = "0".repeat(32);
-
-    let names: Vec<(&str, String)> = vec![
-        ("a name at the modelled minimum length", "a".to_string()),
-        ("a plain name", "nosuchdomain".to_string()),
-        (
-            "a name carrying the dash and underscore the pattern allows",
-            "probe-cp_missing-01".to_string(),
-        ),
-        ("a name of digits only", "0123456789".to_string()),
-        ("a name at the modelled maximum length", "d".repeat(64)),
-        (
-            "a name differing from a stored one only in case",
-            "STOREDDOM".to_string(),
-        ),
-    ];
-
-    for (case, name) in names {
-        let expected = format!("Domain with name {name} could not be found");
-
-        let (status, body) = emulator.create_upload_job(&name, valid.clone()).await;
-        assert_eq!(
-            (status, error_code(&body), error_message(&body)),
-            (404, "ResourceNotFoundException", expected.as_str()),
-            "case {case:?}: expected CreateUploadJob to refuse {name:?} with 404 \
-             ResourceNotFoundException {expected:?}, got {status} {body:?}"
-        );
-
-        let (status, body) = emulator.get_upload_job(&name, &absent_job_id).await;
-        assert_eq!(
-            (status, error_code(&body), error_message(&body)),
-            (404, "ResourceNotFoundException", expected.as_str()),
-            "case {case:?}: expected GetUploadJob to refuse {name:?} with 404 \
-             ResourceNotFoundException {expected:?}, got {status} {body:?}"
-        );
-    }
-
-    // A stored domain that holds no such job is a different absence: the job is what is
-    // missing, so the domain sentence must not be the answer.
-    let (status, body) = emulator.get_upload_job("storeddom", &absent_job_id).await;
-    assert_eq!(
-        (status, error_code(&body)),
-        (404, "ResourceNotFoundException"),
-        "case \"a job the stored domain does not hold\": expected 404, got {status} {body:?}"
-    );
-    assert!(
-        !error_message(&body).starts_with("Domain with name "),
-        "case \"a job the stored domain does not hold\": the absent resource is the job, \
-         not the domain, got {body:?}"
-    );
-}

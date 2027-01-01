@@ -15660,6 +15660,7 @@ dependencies = [
  "serde_json",
  "service-com-amazonaws-appintegrations-amazonappintegrationservice",
  "service-com-amazonaws-connectparticipant-amazonconnectparticipantservicelambda",
+ "service-com-amazonaws-customerprofiles-customerprofiles-20200815",
  "service-com-amazonaws-s3-amazons3",
  "service-common",
  "sha2 0.10.9",

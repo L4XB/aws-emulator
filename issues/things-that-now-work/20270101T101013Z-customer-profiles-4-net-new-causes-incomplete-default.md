@@ -21,6 +21,22 @@ Issue-Commit: 2013aa8dc5129bd9efcbb05fec2b949e887eab8a
 
 > _Note: this issue was identified against the code base at commit `2013aa8dc5129bd9efcbb05fec2b949e887eab8a`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> **Resolution status.** Causes 2, 3 and 4 are fixed: `ListUploadJobs` now words an absent
+> domain as the service does on that path, and the `DeadLetterQueueUrl` both domain
+> operations report is on an authority the emulator answers on (the shared SQS queue-URL
+> builder was repaired in the meantime). Cause 1 is only PARTIALLY fixed: the catalog of
+> service-provided calculated attribute definitions was extended by the six entries this
+> report establishes by name, label and sentence — `_lifetime_value_high`,
+> `_lifetime_value_low`, `_max_scroll_percentage`, `_max_session_duration`,
+> `_maximum_hold_time` and `_most_frequent_channel` — so the listing runs through index 43
+> instead of stopping at index 37, and `$.Items[44]` onward still diverge. The names and
+> labels of those remaining entries are established by no observation available in this
+> checkout, and the catalog
+> (`services/service-com-amazonaws-customerprofiles-customerprofiles-20200815/src/state/standard_calculated_attributes.rs`)
+> holds an entry only where the service's own name AND label for it are known, so they are
+> left out rather than invented. A further observation of
+> `ListCalculatedAttributeDefinitions` on a fresh domain is what extends the table again.
+
 ## Operation
 ListCalculatedAttributeDefinitions
 

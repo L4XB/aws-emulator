@@ -1946,20 +1946,11 @@ impl SpriteFileKind {
     /// or JSON offset file (image/png or application/json, depending on input)"
     /// (`smithy_query(query="doc", shape="GetSpritesResponse", member="Blob")`),
     /// so the `FileName` that chose this kind chose which of those two documents
-    /// the body is — and with it the media type the response announces, which is
-    /// that document's own ([`Self::media_type`]).
+    /// the BODY is. What the response ANNOUNCES is a separate fact: both files
+    /// are stored objects of the asset store, delivered under
+    /// [`crate::state::STORED_ASSET_MEDIA_TYPE`].
     pub fn is_sheet(self) -> bool {
         matches!(self, Self::Sheet)
-    }
-
-    /// The media type of the document this file is: "image/png or
-    /// application/json, depending on input", as `GetSpritesResponse$Blob`
-    /// states.
-    pub fn media_type(self) -> &'static str {
-        match self {
-            Self::Sheet => crate::state::PNG_MEDIA_TYPE,
-            Self::Index => crate::state::JSON_MEDIA_TYPE,
-        }
     }
 }
 
@@ -1996,9 +1987,9 @@ pub fn sprite_file(file_name: &str) -> Option<SpriteFile> {
 
 /// The `.pbf` bytes of one glyph range of one font stack.
 ///
-/// A range is handed back as the protocol-buffer document it is, so it is
-/// delivered under the glyph protobuf media type
-/// ([`crate::state::GLYPH_MEDIA_TYPE`]).
+/// A range's BYTES are a protocol-buffer document, while the media type it is
+/// delivered under is the one every stored asset is served as
+/// ([`crate::state::STORED_ASSET_MEDIA_TYPE`]).
 pub fn glyph_range_bytes(font: &FontRecord, stack: &str, start: u32, end: u32) -> Vec<u8> {
     super::glyph_pbf::glyph_range(font, stack, start, end).encode_to_vec()
 }

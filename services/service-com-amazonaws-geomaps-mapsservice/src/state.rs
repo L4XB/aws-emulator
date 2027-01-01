@@ -631,12 +631,16 @@ pub struct FontRecord {
     pub cache_control: String,
 }
 
-/// The media type a glyph range is delivered under.
+/// The media type every STORED asset of this service is delivered under.
 ///
-/// A range is a protocol-buffer document (the `.pbf` a style's `{range}`
-/// template expands to), and the media type announced for it is that document's
-/// own — the glyph protobuf — not a generic object type.
-pub const GLYPH_MEDIA_TYPE: &str = "application/protobuf";
+/// A glyph range and either of a sprite sheet's two paired files are objects of
+/// the asset store this endpoint serves its static content from, handed back as
+/// opaque binary objects: what the response announces is the generic binary
+/// type, not the format of the document the body carries — a glyph range is a
+/// protocol-buffer document and a sheet is a PNG, and both are announced the
+/// same way. The documents this service COMPUTES from the request — a style
+/// descriptor, a tile, a static map — announce their own format instead.
+pub const STORED_ASSET_MEDIA_TYPE: &str = "binary/octet-stream";
 
 /// The media type of a PNG document: a raster tile whose pixels must survive
 /// the round trip losslessly, the sheet image of a sprite pair, and a map drawn
@@ -674,12 +678,11 @@ pub const ASSET_CACHE_CONTROL: &str = "max-age=86400,must-revalidate";
 /// the responses this service computes from the request — a style descriptor, a
 /// tile, a static map — carry none of that.
 ///
-/// The MEDIA TYPE is NOT part of this record: every response of this service —
-/// stored object or computed document alike — announces the media type of the
-/// document its body carries ([`GLYPH_MEDIA_TYPE`] for a glyph range,
-/// [`PNG_MEDIA_TYPE`]/[`JSON_MEDIA_TYPE`] for the two paired sprite files, and
-/// each computed body's own rendering), so there is no single store-wide type
-/// to hold here.
+/// The MEDIA TYPE is NOT part of this record: every response of this service
+/// announces the media type its own asset is delivered under
+/// ([`STORED_ASSET_MEDIA_TYPE`] for a glyph range and for either sprite file,
+/// and each computed body's own rendering), so there is no single store-wide
+/// type to hold here.
 #[derive(Debug, Clone)]
 pub struct AssetDeliveryRecord {
     /// The server-side-encryption algorithm the asset bucket reports.

@@ -179,12 +179,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(input_arn_refused(refusal));
         }
         if let Some(user_arn) = input.app_instance_user_arn.as_deref() {
-            // The identity this listing is SCOPED to is the subject of an access decision
-            // rather than a value the request had to get right: a value the service cannot
-            // read as an identity's ARN is refused as forbidden
-            // ([`crate::state::scoped_identity_refusal`]).
-            if let Some(message) = crate::state::scoped_identity_refusal(user_arn) {
-                return Err(forbidden(message));
+            // The identity this listing is scoped to arrives in an ARN-typed member like
+            // every other, so a value that cannot name an app instance identity is a defect
+            // in the REQUEST ([`crate::state::input_arn_refusal`]).
+            if let Some(refusal) =
+                crate::state::input_arn_refusal(&[crate::state::ArnMember::Identity(user_arn)])
+            {
+                return Err(input_arn_refused(refusal));
             }
         }
 

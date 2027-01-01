@@ -126,9 +126,10 @@ pub enum ChallengeSessionRefusal {
     UserOfAnotherPool,
     /// It was issued for another app client of the SAME pool, and the challenge it
     /// is waiting on is answered against the authentication state of the sign-in
-    /// that app client started — a one-time code this service checks
-    /// ([`super::mfa_code_response_key`]) — which this response is not part of
-    /// ([`super::INVALID_CHALLENGE_STATE_MESSAGE`]).
+    /// that app client started — every challenge about the user's MFA factors
+    /// ([`super::answered_against_the_starting_sign_in`]) — which this response is
+    /// not part of, so the session is one this request may not answer with
+    /// ([`super::SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]).
     AnotherClientsAuthState,
     /// It was issued for a user that may no longer sign in with it: one the pool
     /// has DEACTIVATED, and one it no longer holds whose challenge is answered by
@@ -408,16 +409,121 @@ pub fn resolve_challenge_session(
     // A sibling app client of the pool answers the challenges whose state the POOL
     // holds — a device exchange, a password the response sets — but not the ones
     // answered against the authentication state of the sign-in that started them:
-    // the one-time code of an MFA challenge is checked against THAT sign-in's own
-    // state ([`super::mfa_code_response_key`] names those challenges), which this
-    // response is not part of.
+    // every challenge about the user's MFA factors is checked against THAT sign-in's
+    // own state ([`super::answered_against_the_starting_sign_in`] names them), which
+    // this response is not part of.
     if session.client_id != client_id
-        && super::mfa_code_response_key(&session.challenge_name).is_some()
+        && super::answered_against_the_starting_sign_in(&session.challenge_name)
     {
         return Err(ChallengeSessionRefusal::AnotherClientsAuthState);
     }
     match state {
         Some(refusal) => Err(refusal),
         None => Ok(session),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// A live session of `challenge_name`, issued in `POOL` for `ISSUING_CLIENT`.
+    fn issued_for(challenge_name: &str) -> SessionLookup {
+        SessionLookup::Found(AuthSession {
+            user_pool_id: POOL.to_string(),
+            client_id: ISSUING_CLIENT.to_string(),
+            username: "alice".to_string(),
+            challenge_name: challenge_name.to_string(),
+            expires_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+            code: None,
+            spent: false,
+            issued_by: SessionIssuer::SignIn,
+            web_authn_challenge: None,
+        })
+    }
+
+    const POOL: &str = "us-east-1_sessionscope";
+    const ISSUING_CLIENT: &str = "1exampleclientthatopened";
+    const SIBLING_CLIENT: &str = "2exampleclientofthesamepool";
+
+    /// RULE: a challenge answered against the AUTHENTICATION STATE of the sign-in
+    /// that served it — every challenge about the user's MFA factors: the one-time
+    /// code challenges, the factor SETUP challenge and the factor SELECTION
+    /// challenge — is answerable only through the app client that started that
+    /// sign-in, while a challenge answered against state the POOL holds for the user
+    /// is answered through any app client of that pool.
+    ///
+    /// The rows are every value of the model's own `ChallengeNameType`
+    /// (`smithy_query(query="shape",shape="ChallengeNameType")`), so the catalogue
+    /// spans the whole class rather than the two challenges a recording happened to
+    /// name, and each is driven twice: once through the app client that opened it and
+    /// once through a sibling of the same pool.
+    #[test]
+    fn only_the_issuing_app_client_answers_a_challenge_of_its_own_sign_in() {
+        // (the challenge, whether a SIBLING app client of the pool may answer it)
+        let rows: &[(&str, bool)] = &[
+            ("SMS_MFA", false),
+            ("EMAIL_OTP", false),
+            ("SOFTWARE_TOKEN_MFA", false),
+            ("SMS_OTP", false),
+            ("SELECT_MFA_TYPE", false),
+            ("MFA_SETUP", false),
+            ("PASSWORD_VERIFIER", true),
+            ("CUSTOM_CHALLENGE", true),
+            ("SELECT_CHALLENGE", true),
+            ("DEVICE_SRP_AUTH", true),
+            ("DEVICE_PASSWORD_VERIFIER", true),
+            ("ADMIN_NO_SRP_AUTH", true),
+            ("NEW_PASSWORD_REQUIRED", true),
+            ("PASSWORD", true),
+            ("WEB_AUTHN", true),
+            ("PASSWORD_SRP", true),
+        ];
+        for (challenge, sibling_may_answer) in rows {
+            let own = resolve_challenge_session(issued_for(challenge), POOL, ISSUING_CLIENT, false);
+            assert!(
+                own.is_ok(),
+                "case {challenge:?}: the app client that opened the challenge answers it, got \
+                 {own:?}"
+            );
+            let sibling =
+                resolve_challenge_session(issued_for(challenge), POOL, SIBLING_CLIENT, false);
+            let answered = sibling.is_ok();
+            assert_eq!(
+                answered, *sibling_may_answer,
+                "case {challenge:?}: expected a sibling app client to answer it = \
+                 {sibling_may_answer}, got {sibling:?}"
+            );
+            if !sibling_may_answer {
+                assert_eq!(
+                    sibling.as_ref().err(),
+                    Some(&ChallengeSessionRefusal::AnotherClientsAuthState),
+                    "case {challenge:?}: a challenge of the starting sign-in's own state is \
+                     refused for that state, got {sibling:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the app client a session was issued for is weighed only INSIDE its own
+    /// pool — a response made through an app client of another pool names a user that
+    /// pool does not hold, whichever challenge the session is waiting on.
+    #[test]
+    fn an_app_client_of_another_pool_names_a_user_that_pool_does_not_hold() {
+        for challenge in ["MFA_SETUP", "SELECT_MFA_TYPE", "NEW_PASSWORD_REQUIRED"] {
+            let refused = resolve_challenge_session(
+                issued_for(challenge),
+                "us-east-1_anotherpool",
+                SIBLING_CLIENT,
+                false,
+            );
+            assert_eq!(
+                refused.as_ref().err(),
+                Some(&ChallengeSessionRefusal::UserOfAnotherPool),
+                "case {challenge:?}: expected the user of another pool, got {refused:?}"
+            );
+        }
     }
 }

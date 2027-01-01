@@ -4166,9 +4166,6 @@ mod answer_kinds;
 /// form a JSON document carries one in.
 mod blob_members;
 use blob_members::*;
-/// How a task's result names the arms of the union Amazon DynamoDB describes an attribute's
-/// value with, and WHERE each of that service's answers carries one.
-mod attribute_values;
 mod instants;
 mod answers;
 pub use answers::*;

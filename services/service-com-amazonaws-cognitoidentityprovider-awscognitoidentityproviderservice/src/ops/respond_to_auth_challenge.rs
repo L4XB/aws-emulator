@@ -2203,8 +2203,8 @@ fn invalid_session() -> RespondToAuthChallengeError {
 }
 
 /// The refusal for a `Session` this operation DID issue that this request may not answer
-/// with: one issued for another app client, one issued for another user than the response
-/// names, or one whose user may no longer sign in at all.
+/// with: one issued for another app client of the pool, one issued for another user than the
+/// response names, or one whose user may no longer sign in at all.
 ///
 /// Such a session maintains the state of a sign-in this request is not part of, so it is
 /// refused as a session that is not this request's — `NotAuthorizedException` carrying
@@ -2234,9 +2234,10 @@ fn challenge_session_refused(
     use crate::state::ChallengeSessionRefusal as Refusal;
     match refusal {
         Refusal::NeverIssued => invalid_session(),
-        Refusal::BoundElsewhere | Refusal::UserCannotSignIn => session_not_for_this_request(),
+        Refusal::BoundElsewhere
+        | Refusal::UserCannotSignIn
+        | Refusal::AnotherClientsAuthState => session_not_for_this_request(),
         Refusal::UserOfAnotherPool => user_not_found(),
-        Refusal::AnotherClientsAuthState => invalid_challenge_state(),
         Refusal::AuthStateUnresolvable => invalid_challenge_state(),
         Refusal::AlreadyAnswered => session_already_used(),
         Refusal::Superseded => session_superseded(),

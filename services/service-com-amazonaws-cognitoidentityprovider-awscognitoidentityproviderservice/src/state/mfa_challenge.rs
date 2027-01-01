@@ -161,6 +161,32 @@ pub fn mfa_code_response_key(challenge_name: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether the challenge `challenge_name` is answered against the AUTHENTICATION
+/// STATE of the sign-in that served it, rather than against state the POOL holds
+/// for the user.
+///
+/// Three groups, every one of them about the user's MFA factors:
+///
+/// * the one-time code challenges, whose answer is the code this service issued
+///   for THAT sign-in and holds nowhere else ([`mfa_code_response_key`]);
+/// * [`MFA_SETUP_CHALLENGE`], whose answer is the session a
+///   `VerifySoftwareToken` of that sign-in's own exchange handed out — "the
+///   session ID from `VerifySoftwareToken`" (`ChallengeResponses` in this
+///   service's model), which no other sign-in holds;
+/// * [`SELECT_MFA_TYPE_CHALLENGE`], whose answer names which of the user's
+///   factors that sign-in presents next and so continues that sign-in's own
+///   challenge chain.
+///
+/// A challenge answered against state the POOL holds instead — a password the
+/// response sets, a password claim checked against the pool's own credential, a
+/// device exchange — is not one of these.
+#[must_use]
+pub fn answered_against_the_starting_sign_in(challenge_name: &str) -> bool {
+    mfa_code_response_key(challenge_name).is_some()
+        || challenge_name == MFA_SETUP_CHALLENGE
+        || challenge_name == SELECT_MFA_TYPE_CHALLENGE
+}
+
 /// What a sign-in that has already passed its FIRST factor still owes before it
 /// can complete ([`UserPool::second_factor`]).
 #[derive(Debug, Clone)]

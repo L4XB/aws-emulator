@@ -7,13 +7,12 @@
 //! what is asserted is the execution output an AWS SDK client reads after the task really
 //! called that service.
 //!
-//! RULE: a `Task` state's result is the invoked operation's response as the SDK CLIENT that
-//! made the call exposes it, so every arm of DynamoDB's `AttributeValue` is reported under
-//! that SDK's own member name for it in upper camel case — `Bool` for the flag arm and `Nul`
-//! for the null one, the sets as `Ss`, `Ns` and `Bs`, and the single-character arms `S`, `N`,
-//! `B`, `M` and `L` unchanged — wherever the answer carries an attribute value and however
-//! deeply a map or a list arm nests one, while the attribute NAMES around those arms are the
-//! caller's own data and are reported exactly as the table holds them.
+//! RULE: a `Task` state's result reports every value the invoked model describes through a
+//! UNION under the arm name that model's own protocol carried it by, so each arm of
+//! DynamoDB's `AttributeValue` reaches the state as `S`, `N`, `B`, `SS`, `NS`, `BS`, `M`,
+//! `L`, `NULL` and `BOOL` — wherever the answer carries an attribute value and however deeply
+//! a map or a list arm nests one — beside the attribute NAMES around those arms, which are
+//! the caller's own data and are reported exactly as the table holds them.
 //!
 //! The rows differ along what the rule generalises over: the integration FAMILY (the
 //! optimized `arn:aws:states:::<service>:<action>` form and the AWS SDK
@@ -60,28 +59,12 @@ fn seeded_item() -> Value {
     })
 }
 
-/// That same item as a `Task` state's result reports it: every arm under the SDK's own name
-/// for it, the attribute names and every value untouched.
+/// That same item as a `Task` state's result reports it: every arm under the name DynamoDB's
+/// own protocol carries it by, the attribute names and every value untouched — which is why a
+/// later state's path, an `ItemsPath` or a `ResultSelector` written against the invoked API's
+/// own documents reads `.BOOL` and `.NULL`.
 fn reported_item() -> Value {
-    json!({
-        "pk": { "S": KEY },
-        "qty": { "N": "12.5" },
-        "paid": { "Bool": true },
-        "note": { "Nul": true },
-        "lines": { "L": [{ "S": "apple" }, { "N": "3" }, { "Bool": false }] },
-        "ship": {
-            "M": {
-                "city": { "S": "Springfield" },
-                "zip": { "N": "1234" },
-                "express": { "Bool": true },
-                "signed": { "Nul": true },
-            },
-        },
-        "tags": { "Ss": ["clearance"] },
-        "scores": { "Ns": ["42.2"] },
-        "blobs": { "Bs": ["U3Vubnk="] },
-        "thumb": { "B": "dGhpcyB0ZXh0" },
-    })
+    seeded_item()
 }
 
 /// A state machine whose only state is a `Task` naming `resource` with `parameters`.
@@ -99,10 +82,11 @@ fn task(resource: &str, parameters: Value) -> Value {
     })
 }
 
-/// RULE: see this suite's own header — every arm of the union is reported under the SDK's own
-/// name for it, wherever the invoked operation's answer carries the attribute value.
+/// RULE: see this suite's own header — every arm of the union is reported under the name the
+/// invoked model's own protocol carries it by, wherever that operation's answer carries the
+/// attribute value.
 #[tokio::test]
-async fn a_dynamodb_task_reports_each_attribute_value_arm_under_its_sdk_name() {
+async fn a_dynamodb_task_reports_each_attribute_value_arm_as_the_protocol_names_it() {
     let chain = Chain::new();
     chain.create_table(TABLE).await;
     chain.put_item(TABLE, &seeded_item()).await;

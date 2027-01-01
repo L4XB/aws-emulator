@@ -213,11 +213,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetSpritesOutput {
             e_tag: Some(assets::etag(&body)),
             // `ContentType` is the "header that represents the format of the
-            // response", and the model pins no value for it: the format of
-            // this response is the document the `FileName` selected, "image/png
-            // or application/json, depending on input"
-            // (`GetSpritesResponse$Blob`).
-            content_type: Some(file.kind.media_type().to_string()),
+            // response", and the model pins no value for it: either sprite file
+            // is a stored object of the asset store, so both are announced under
+            // the generic binary type ([`crate::state::STORED_ASSET_MEDIA_TYPE`])
+            // rather than under the format of the document the `FileName`
+            // selected for the body.
+            content_type: Some(crate::state::STORED_ASSET_MEDIA_TYPE.to_string()),
             cache_control: Some(sheet.cache_control.clone()),
             blob: Some(body),
         })

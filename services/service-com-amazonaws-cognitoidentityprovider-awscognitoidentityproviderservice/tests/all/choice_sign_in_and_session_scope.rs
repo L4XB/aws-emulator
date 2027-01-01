@@ -10,12 +10,14 @@
 //! * A `Session` is "the session identifier that maintains the state of
 //!   authentication requests and challenge responses"
 //!   (`smithy_query(query="operation",operation="RespondToAuthChallenge")`) for the
-//!   USER and the POOL its sign-in was started for, not for one app client: a
-//!   sibling app client of the same pool answers it, an app client of ANOTHER pool
-//!   names a user that pool does not hold and is refused `UserNotFoundException`,
-//!   and a challenge answered against the starting sign-in's own authentication
-//!   state — the one-time code of an MFA challenge — is refused
-//!   `CodeMismatchException` when the response arrives through another app client.
+//!   USER and the POOL its sign-in was started for: a sibling app client of the
+//!   same pool answers the challenges whose state that POOL holds, an app client
+//!   of ANOTHER pool names a user that pool does not hold and is refused
+//!   `UserNotFoundException`, and a challenge answered against the starting
+//!   sign-in's own authentication state — every challenge about the user's MFA
+//!   factors — is refused `NotAuthorizedException` when the response arrives
+//!   through another app client, the session being one that request may not
+//!   answer with.
 //! * A session a sign-in CONTINUED past, because the response that answered a leg
 //!   handed the next challenge a session of its own, is told apart from a session
 //!   the sign-in COMPLETED on: the first reports that the chain has moved on, the
@@ -194,11 +196,11 @@ async fn stored_attribute(
 }
 
 /// RULE: a challenge session identifies the user and the pool its sign-in was
-/// started for rather than one app client, so a SIBLING app client of the same
-/// pool answers it; an app client of another POOL names a user that pool does not
-/// hold; and a challenge answered against the starting sign-in's own
-/// authentication state is refused for that state when another app client answers
-/// it.
+/// started for, so a SIBLING app client of the same pool answers the challenges
+/// whose state that POOL holds; an app client of another POOL names a user that
+/// pool does not hold; and a challenge answered against the starting sign-in's own
+/// authentication state is one only the app client that started that sign-in may
+/// answer.
 #[tokio::test]
 async fn a_challenge_session_is_answered_by_any_app_client_of_its_own_pool() {
     let router = router();
@@ -401,11 +403,11 @@ async fn an_mfa_code_answers_only_the_sign_in_its_own_app_client_started() {
         (status, error_code(&payload), error_message(&payload)),
         (
             REFUSED,
-            "CodeMismatchException",
-            "Invalid code or auth state for the user."
+            "NotAuthorizedException",
+            "Invalid session for the user."
         ),
-        "case \"a one-time code through a sibling app client\": expected the code and auth-state \
-         class, got {status} with {payload}"
+        "case \"a one-time code through a sibling app client\": expected the session this request \
+         may not answer with, got {status} with {payload}"
     );
     let answered = ok(
         &router,

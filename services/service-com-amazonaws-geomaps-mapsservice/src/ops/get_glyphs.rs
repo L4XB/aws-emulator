@@ -10,8 +10,8 @@
 //! [`crate::state::glyph_pbf`]). A range
 //! is served as a STORED object of the asset bucket, so it carries that
 //! bucket's object headers — see `crate::service::wire` — and it is announced
-//! under the media type of the document it carries, the glyph protobuf
-//! ([`crate::state::GLYPH_MEDIA_TYPE`]).
+//! under the generic binary media type every stored asset is served as
+//! ([`crate::state::STORED_ASSET_MEDIA_TYPE`]).
 //!
 //! ## Shape of an operation
 //!
@@ -179,9 +179,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetGlyphsOutput {
             e_tag: Some(assets::etag(&body)),
             // `ContentType` is the "header that represents the format of the
-            // response", and the model pins no value for it: the format of
-            // this response is the document it carries, a glyph protobuf.
-            content_type: Some(crate::state::GLYPH_MEDIA_TYPE.to_string()),
+            // response", and the model pins no value for it: a glyph range is a
+            // stored object of the asset store, so the format announced is the
+            // generic binary type ([`crate::state::STORED_ASSET_MEDIA_TYPE`])
+            // rather than the type of the document the body carries.
+            content_type: Some(crate::state::STORED_ASSET_MEDIA_TYPE.to_string()),
             cache_control: Some(font.cache_control.clone()),
             blob: Some(body),
         })

@@ -2023,9 +2023,10 @@ fn challenge_session_refused(
     use crate::state::ChallengeSessionRefusal as Refusal;
     match refusal {
         Refusal::NeverIssued => invalid_session(),
-        Refusal::BoundElsewhere | Refusal::UserCannotSignIn => session_not_for_this_request(),
+        Refusal::BoundElsewhere
+        | Refusal::UserCannotSignIn
+        | Refusal::AnotherClientsAuthState => session_not_for_this_request(),
         Refusal::UserOfAnotherPool => user_not_found(),
-        Refusal::AnotherClientsAuthState => invalid_challenge_state(),
         Refusal::AuthStateUnresolvable => invalid_challenge_state(),
         Refusal::AlreadyAnswered => session_already_used(),
         Refusal::Superseded => session_superseded(),

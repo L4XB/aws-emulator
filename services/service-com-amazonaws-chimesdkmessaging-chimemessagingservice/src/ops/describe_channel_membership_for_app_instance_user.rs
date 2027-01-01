@@ -177,15 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(refusal) = crate::state::input_arn_refusal(&[
             crate::state::ArnMember::Channel(&input.channel_arn),
             crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+            crate::state::ArnMember::Identity(&input.app_instance_user_arn),
         ]) {
             return Err(input_arn_refused(refusal));
-        }
-        // The identity this read is SCOPED to is the subject of an access decision rather
-        // than a value the request had to get right: a value the service cannot read as an
-        // identity's ARN is refused as forbidden
-        // ([`crate::state::scoped_identity_refusal`]).
-        if let Some(message) = crate::state::scoped_identity_refusal(&input.app_instance_user_arn) {
-            return Err(forbidden(message));
         }
 
         // Reading the channel is one of the `ChannelModerator` actions an administrator of

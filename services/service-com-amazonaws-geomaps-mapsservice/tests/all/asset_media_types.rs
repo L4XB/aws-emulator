@@ -3,15 +3,17 @@
 //! The media type every map response is announced under.
 //!
 //! The rule these cases pin, over the whole set of addresses this service
-//! answers rather than over one recorded request: every response announces the
-//! media type of the DOCUMENT its body carries.
+//! answers rather than over one recorded request: a STORED asset is announced as
+//! the binary object the asset store hands back, whatever document its body
+//! holds, while a body this service COMPUTES from the request is announced as
+//! the format it was rendered in.
 //!
-//! * `GetGlyphs` serves a glyph range, a protocol-buffer document, announced as
-//!   the glyph protobuf;
-//! * `GetSprites` serves either of a sheet's two paired files, and the
-//!   `FileName` that chose the document chose the media type with it —
-//!   "image/png or application/json, depending on input"
-//!   (`GetSpritesResponse$Blob`);
+//! * `GetGlyphs` serves a glyph range as a stored object, announced as the
+//!   generic binary media type whatever stack or range it carries;
+//! * `GetSprites` serves either of a sheet's two paired files, both stored
+//!   objects of the same store, so the `FileName` chooses which document the
+//!   BODY is — "image/png or application/json, depending on input"
+//!   (`GetSpritesResponse$Blob`) — and not the type announced over it;
 //! * `GetStyleDescriptor`, `GetTile` and `GetStaticMap` build their body here
 //!   and announce what they built: the style document as JSON, a tile in its
 //!   tileset's own encoding, and a static map as the raster image it is
@@ -30,10 +32,11 @@ use service_com_amazonaws_geomaps_mapsservice::state::{
 
 use crate::map_assets::{assert_ok, glyph_address, header, Emulator};
 
-/// The media type of the glyph protobuf a `GetGlyphs` range is, written out here
+/// The media type every STORED asset is delivered under, written out here
 /// rather than read from state so these cases pin the spelling a client reads
-/// off the wire.
-const GLYPH_MEDIA_TYPE: &str = "application/protobuf";
+/// off the wire: the generic binary object type, not the format of the document
+/// the body carries.
+const STORED_ASSET_MEDIA_TYPE: &str = "binary/octet-stream";
 
 /// The media type of a PNG document.
 const PNG_MEDIA_TYPE: &str = "image/png";
@@ -55,7 +58,7 @@ const JPEG_MEDIA_TYPE: &str = "image/jpeg";
 /// and a stack whose name needs escaping — each at a different 256-codepoint
 /// range, including the first and the last range of the Basic Multilingual
 /// Plane. The media type is the same in every row, which is the point: a glyph
-/// range is a glyph protobuf whichever stack or range it carries.
+/// range is delivered as a binary object whichever stack or range it carries.
 const GLYPH_CASES: &[(&str, u32, u32)] = &[
     ("Amazon Ember Regular", 0, 255),
     ("Amazon Ember Bold", 256, 511),
@@ -91,8 +94,8 @@ fn glyph_stacks(emulator: &Emulator) -> Vec<String> {
 
 /// The two files of a sheet, at both pixel ratios the modelled `FileName`
 /// pattern admits, with the format each one's BODY is — so the rule is pinned
-/// across the extension (which picks the document, and with it the media type)
-/// and the pixel ratio (which does not).
+/// across the extension (which picks the document) and the pixel ratio (which
+/// does not), while the type ANNOUNCED is the stored-object one in every row.
 const SPRITE_FILES: &[(&str, &str)] = &[
     ("sprites.png", PNG_MEDIA_TYPE),
     ("sprites@2x.png", PNG_MEDIA_TYPE),
@@ -107,6 +110,11 @@ const PNG_SIGNATURE: &[u8] = &[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'
 /// The start-of-image marker every JPEG document opens with (ITU-T T.81 B.1).
 const JPEG_SIGNATURE: &[u8] = &[0xff, 0xd8];
 
+/// How [`assert_body_is`] names the glyph-range document, which no response
+/// announces a media type of its own for: the body is still checked to BE a
+/// glyph range, and the type announced over it is the stored-object one.
+const GLYPH_DOCUMENT: &str = "glyph-range";
+
 /// Read `body` back as `format`, and fail the case when it is not that
 /// document. This is what keeps the bytes the document the header announced.
 fn assert_body_is(case: &str, format: &str, body: &[u8]) {
@@ -116,7 +124,7 @@ fn assert_body_is(case: &str, format: &str, body: &[u8]) {
                 panic!("case {case:?}: body must decode as a vector tile: {error}")
             });
         }
-        GLYPH_MEDIA_TYPE => {
+        GLYPH_DOCUMENT => {
             Glyphs::decode(body).unwrap_or_else(|error| {
                 panic!("case {case:?}: body must decode as a glyph range: {error}")
             });
@@ -148,7 +156,7 @@ fn assert_body_is(case: &str, format: &str, body: &[u8]) {
 /// The catalog's own rendering checks, with the media type each body is
 /// announced under read back off the wire.
 #[tokio::test]
-async fn every_glyph_range_is_announced_as_the_glyph_protobuf_it_carries() {
+async fn every_glyph_range_is_announced_as_the_binary_object_it_is_served_as() {
     let emulator = Emulator::new();
     // The rows spelled out above, and every stack the catalog publishes at the
     // first range of the plane.
@@ -167,8 +175,8 @@ async fn every_glyph_range_is_announced_as_the_glyph_protobuf_it_carries() {
         assert_ok(&case, &response);
         let actual = header(&response, "content-type");
         assert_eq!(
-            actual, GLYPH_MEDIA_TYPE,
-            "case {case:?}: a glyph range is announced as {GLYPH_MEDIA_TYPE}, \
+            actual, STORED_ASSET_MEDIA_TYPE,
+            "case {case:?}: a glyph range is announced as {STORED_ASSET_MEDIA_TYPE}, \
              got {actual:?}"
         );
         // The bytes are still the glyph range of the stack and the range the
@@ -260,10 +268,10 @@ async fn a_latin_glyph_range_carries_its_glyphs_with_metrics() {
 }
 
 /// Both of a sheet's paired files are objects of the same store — so both carry
-/// its delivery headers — while each is ANNOUNCED as the document its extension
-/// names.
+/// its delivery headers and both are ANNOUNCED as the stored object each is —
+/// while the BODY of each is still the document its extension names.
 #[tokio::test]
-async fn every_sprite_file_is_announced_as_the_document_its_extension_names() {
+async fn every_sprite_file_is_announced_as_the_stored_object_it_is() {
     let emulator = Emulator::new();
     for style in MapStyleKind::ALL {
         for scheme in ColorSchemeKind::ALL {
@@ -279,8 +287,9 @@ async fn every_sprite_file_is_announced_as_the_document_its_extension_names() {
                     assert_ok(&path, &response);
                     let actual = header(&response, "content-type");
                     assert_eq!(
-                        actual, *format,
-                        "case {path:?}: a sprite file is announced as {format}, got {actual:?}"
+                        actual, STORED_ASSET_MEDIA_TYPE,
+                        "case {path:?}: a sprite file is announced as \
+                         {STORED_ASSET_MEDIA_TYPE}, got {actual:?}"
                     );
                     // The body is the document the extension names.
                     assert_body_is(&path, format, response.body());
@@ -299,15 +308,16 @@ async fn every_sprite_file_is_announced_as_the_document_its_extension_names() {
     }
 }
 
-/// The two paired files of ONE sheet are two DOCUMENTS, each announced as
-/// itself: the modelled `FileName` chooses which document is served, and the
-/// media type follows it.
+/// The two paired files of ONE sheet are two DOCUMENTS, delivered under the one
+/// type the store announces for every object it hands back: the modelled
+/// `FileName` chooses which document is served, and the announced type does not
+/// follow it.
 ///
-/// This is the discriminating half of the rule: a response that announced both
-/// files alike would be announcing how the store delivers them rather than what
-/// they are.
+/// This is the discriminating half of the rule: a response that announced each
+/// file as the document it is would be announcing what it holds rather than how
+/// the store delivers it.
 #[tokio::test]
-async fn a_sheets_two_paired_files_are_two_documents_announced_as_themselves() {
+async fn a_sheets_two_paired_files_are_two_documents_under_one_announced_type() {
     let emulator = Emulator::new();
     for style in MapStyleKind::ALL {
         for scheme in ColorSchemeKind::ALL {
@@ -332,17 +342,14 @@ async fn a_sheets_two_paired_files_are_two_documents_announced_as_themselves() {
                     let sheet_type = header(&sheet, "content-type");
                     let index_type = header(&index, "content-type");
                     assert_eq!(
-                        sheet_type, PNG_MEDIA_TYPE,
-                        "case {sheet_path:?}: expected {PNG_MEDIA_TYPE}, got {sheet_type:?}"
+                        sheet_type, STORED_ASSET_MEDIA_TYPE,
+                        "case {sheet_path:?}: expected {STORED_ASSET_MEDIA_TYPE}, got \
+                         {sheet_type:?}"
                     );
                     assert_eq!(
-                        index_type, JSON_MEDIA_TYPE,
-                        "case {index_path:?}: expected {JSON_MEDIA_TYPE}, got {index_type:?}"
-                    );
-                    assert_ne!(
-                        sheet_type, index_type,
-                        "case {sheet_path:?}: the sheet and its index are two documents, so they \
-                         are announced apart"
+                        index_type, STORED_ASSET_MEDIA_TYPE,
+                        "case {index_path:?}: expected {STORED_ASSET_MEDIA_TYPE}, got \
+                         {index_type:?}"
                     );
                     // They are two different documents in the body, each the one
                     // its own header named.

@@ -11,12 +11,11 @@
 //! is part of what makes a value read as an identity's ARN at all: a value of the identity FORM
 //! whose id is outside that grammar names no identity the family could ever hold, and is
 //! refused as a value an identity-typed member cannot be read from — AWS's fixed sentence "An
-//! invalid ARN was supplied for the input parameter." The error class that sentence is carried
-//! by follows the member: an operation that ACTS on the identity the member names answers the
-//! modelled `BadRequestException` (400), because the request had to name a usable identity for
-//! the write to reach, while a read SCOPED to that identity answers the modelled
-//! `ForbiddenException` (403), the class an access decision about an identity owes — such a read
-//! discloses nothing about an identity it cannot resolve.
+//! invalid ARN was supplied for the input parameter." — beside the modelled
+//! `BadRequestException` (400) at every such member, a write that ACTS on the identity the
+//! member names and a read SCOPED to that identity alike: an ARN-typed member is read for the
+//! KIND it addresses before anything about a resource is decided, so a value it cannot be read
+//! from is a defect in the REQUEST.
 //!
 //! A value INSIDE the grammar DOES name an identity, so it is weighed against what the family
 //! holds instead: an identity nothing registered is refused "An invalid app instance user ARN
@@ -159,12 +158,12 @@ async fn an_identity_arn_is_read_only_where_its_id_is_one_an_identity_can_carry(
         assert_eq!(
             scoped,
             (
-                403,
-                "ForbiddenException".to_string(),
+                400,
+                "BadRequestException".to_string(),
                 INVALID_ARN.to_string()
             ),
-            "case {case:?}: an id outside the grammar must be refused as an access decision by \
-             the read scoped to it, got {scoped:?}"
+            "case {case:?}: an id outside the grammar must be refused on the input of the read \
+             scoped to it, got {scoped:?}"
         );
     }
 }

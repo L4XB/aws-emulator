@@ -123,15 +123,10 @@ pub(crate) fn header(response: &http::Response<Bytes>, name: &str) -> String {
         .to_string()
 }
 
-/// The media type of a glyph range: a protocol-buffer document.
-pub(crate) const GLYPH_MEDIA_TYPE: &str = "application/protobuf";
-
-/// The media type of a PNG document — the sprite sheet, a static map, a raster
-/// DEM tile.
-pub(crate) const PNG_MEDIA_TYPE: &str = "image/png";
-
-/// The media type of a JSON document — the sprite index, the style descriptor.
-pub(crate) const JSON_MEDIA_TYPE: &str = "application/json";
+/// The media type every STORED asset is delivered under: a glyph range and
+/// either of a sprite sheet's two paired files alike, which the asset store
+/// hands back as a binary object whatever document it holds.
+pub(crate) const STORED_ASSET_MEDIA_TYPE: &str = "binary/octet-stream";
 
 /// The address `GetGlyphs` serves one range of one font stack at, built the one
 /// way for every suite that asks for a glyph range: the stack travels in a
@@ -149,20 +144,14 @@ pub(crate) fn glyph_address(stack: &str, start: u32, end: u32) -> String {
     )
 }
 
-/// The media type the asset at `path` is delivered under: every response of
-/// this service announces the media type of the document its body carries,
-/// which is the rule `asset_media_types.rs` pins — a glyph range as the glyph
-/// protobuf, a sprite sheet as PNG and its index as JSON.
+/// The media type the asset at `path` is delivered under, which is the rule
+/// `asset_media_types.rs` pins — a glyph range and either sprite file alike, as
+/// the stored binary objects they are.
 pub(crate) fn expected_asset_media_type(path: &str) -> &'static str {
-    if path.starts_with("/v2/glyphs/") {
-        GLYPH_MEDIA_TYPE
-    } else if path.contains("/sprites/") && path.ends_with(".png") {
-        PNG_MEDIA_TYPE
-    } else if path.contains("/sprites/") && path.ends_with(".json") {
-        JSON_MEDIA_TYPE
-    } else {
-        panic!("case {path:?}: not an asset route")
-    }
+    let is_asset_route = path.starts_with("/v2/glyphs/")
+        || (path.contains("/sprites/") && (path.ends_with(".png") || path.ends_with(".json")));
+    assert!(is_asset_route, "case {path:?}: not an asset route");
+    STORED_ASSET_MEDIA_TYPE
 }
 
 /// The wire error code of a failed response: restJson1 carries it in
@@ -1269,13 +1258,13 @@ async fn the_sprite_index_describes_the_sheet_it_is_paired_with() {
                 assert_ok(&case, &index);
                 assert_eq!(
                     header(&sheet, "content-type"),
-                    PNG_MEDIA_TYPE,
-                    "case {case:?}: the sheet is announced as the PNG it is"
+                    STORED_ASSET_MEDIA_TYPE,
+                    "case {case:?}: the sheet is announced as the stored object it is"
                 );
                 assert_eq!(
                     header(&index, "content-type"),
-                    JSON_MEDIA_TYPE,
-                    "case {case:?}: the index is announced as the JSON it is"
+                    STORED_ASSET_MEDIA_TYPE,
+                    "case {case:?}: the index is announced as the stored object it is"
                 );
                 assert_eq!(
                     header(&sheet, "etag"),
@@ -1374,8 +1363,8 @@ async fn glyph_ranges_decode_for_every_stack_and_range() {
             assert_ok(&case, &response);
             assert_eq!(
                 header(&response, "content-type"),
-                GLYPH_MEDIA_TYPE,
-                "case {case:?}: a glyph range is announced as the glyph protobuf it is"
+                STORED_ASSET_MEDIA_TYPE,
+                "case {case:?}: a glyph range is announced as {STORED_ASSET_MEDIA_TYPE}"
             );
             assert_eq!(
                 header(&response, "etag"),

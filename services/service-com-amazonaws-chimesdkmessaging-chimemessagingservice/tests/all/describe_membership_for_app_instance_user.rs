@@ -476,10 +476,9 @@ async fn a_membership_the_channel_does_not_hold_and_a_channel_the_caller_cannot_
 }
 
 /// RULE: an ARN-typed member whose value cannot name the KIND it addresses is refused before
-/// anything about a channel is decided — the `AppInstanceUserArn` this read is SCOPED to with
-/// the modelled 403, the class an access decision about an identity owes, the `ChannelArn` the
-/// request addresses and every other such member with the modelled 400, and the
-/// `x-amz-chime-bearer` header with the modelled 401, the class a request
+/// anything about a channel is decided — the `ChannelArn` the request addresses, the
+/// `AppInstanceUserArn` this read is scoped to and every other such member with the modelled
+/// 400, and the `x-amz-chime-bearer` header with the modelled 401, the class a request
 /// carrying no caller the service can resolve owes.
 ///
 /// The rows span what such a value can name: a channel of this service, the app instance
@@ -509,13 +508,13 @@ async fn an_arn_that_names_the_wrong_kind_is_refused_on_the_input() {
     ] {
         let as_user = describe(&emulator, CREATOR, &channel, &value).await;
         assert_eq!(
-            as_user.status, 403,
-            "case {case:?}: an AppInstanceUserArn naming that must answer 403, got {} {:?}",
+            as_user.status, 400,
+            "case {case:?}: an AppInstanceUserArn naming that must answer 400, got {} {:?}",
             as_user.status, as_user.body
         );
         assert_eq!(
             as_user.error_code(),
-            "ForbiddenException",
+            "BadRequestException",
             "case {case:?}: wrong error code, body {:?}",
             as_user.body
         );

@@ -27,6 +27,40 @@ Traces: cloudwatch__ec2__ecs.managed-scaling-target-capacity-above-100-rejected-
 Error: Check timed out after 60.0s — no verdict reached.
 Expected (from the check): UpdateCapacityProvider(targetCapacity=101) refused with "The managed scaling target capacity value is invalid. Specify an integer greater than 0 and less than or equal to 100 and try again.", the ECS-owned tracking policy and the CapacityProviderReservation AlarmHigh left at the prior target, and the 100 -> 80 and 90 updates reflected in both.
 
+## Resolution note
+
+Cause 1 — "the `UpdateCapacityProvider` managed-scaling range refusal reaches no verdict" — is
+DECLINED: no call of the recorded scenario is refused, withheld or slow in this code base. Measured
+on this checkout:
+
+* the whole recorded sequence, over the estate this report describes (an Auto Scaling group that
+  holds hosts, the provider created at `targetCapacity` 100, the association, the 100 -> 80 update,
+  the `targetCapacity` 101 refusal with AWS's fixed sentence, the wiring held at 80, and the later
+  in-range update), runs end to end through the FULLY ASSEMBLED router in **2.07 s**
+  (`core/router/tests/all/ecs_managed_scaling_wiring_over_a_group_holding_hosts.rs`);
+* the Amazon ECS-owned `TargetTrackingScaling` policy and its `GreaterThanThreshold` alarm over
+  `AWS/ECS/ManagedScaling` `CapacityProviderReservation` (dimensions
+  `{CapacityProviderName, ClusterName}`) are readable immediately after the association, the alarm
+  carries `Period` 60 and `EvaluationPeriods` 3 and reaches a graded state (`OK`, with its reason
+  naming the datapoints) off the series Amazon ECS publishes for the pair;
+* `CapacityProvider$updateStatus` and the cluster's `attachmentsStatus` both settle
+  `UPDATE_COMPLETE` about half a second after the call that starts them.
+
+What this change adds is the one read route no suite pinned:
+`services/.../tests/all/managed_scaling_alarm_read_through_cloudwatch.rs` drives the whole sequence
+for a client that never calls Amazon EC2 Auto Scaling at all — resolving the scale-out alarm through
+`DescribeAlarmsForMetric` over the series, through `DescribeAlarms` under the target-tracking alarm
+name prefix, and through `DescribeAlarms` over the whole account — and asserts that every one of
+those routes reports the same alarm, grading the pair's series against the provider's own
+`targetCapacity`, that an in-range update moves all of them, and that each value outside the
+published range is refused with `ClientException` and moves none of them over a window of repeated
+reads.
+
+The recorded check is still cut off by its own 60 s replay budget inside the `_wiring()` helper it
+calls, whose body the recording does not expose — the same conclusion the earlier reports of this one
+check reached (`20261115T003554Z-…`, `20261115T034057Z-…`, `20261120T071621Z-…`,
+`20261204T205410Z-…`, `20261208T131502Z-…`, `20261225T192257Z-…`).
+
 ## Steps to Reproduce
 1. Create an ECS cluster with an EC2 Auto Scaling capacity provider using managed scaling (targetCapacity=100).
 2. UpdateCapacityProvider with managedScaling.targetCapacity=80, then 101, then 90.

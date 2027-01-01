@@ -186,9 +186,20 @@ pub const MAX_LIST_PAGE_SIZE: i32 = 100;
 
 /// The most meetings this emulator holds at once.
 ///
-/// `meetings` grows by one record per `CreateMeeting` with a fresh `ClientRequestToken`
-/// and shrinks only on `DeleteMeeting`, so without a ceiling its size is set by how many
-/// requests a caller makes. AWS bounds the same thing with an adjustable per-account
+/// `meetings` grows by one record per create this store ADMITS — every operation that
+/// mints a meeting reaches the ONE insert into it ([`create_meeting`]), having first read
+/// this ceiling's one verdict ([`meeting_capacity_refusal`]), while a create replaying its
+/// own operation's `ClientRequestToken`
+/// ([`ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState::replayed_meeting`]) answers
+/// with the meeting that token already names and grows it by none — and it shrinks only on
+/// `DeleteMeeting`, so without a ceiling its size is set by how many requests a caller
+/// makes. WHICH operations mint one is named once, in the bound table of the module
+/// header, and deliberately not counted again here: a second list of them beside that one
+/// drifts behind the code the moment a call site is added, whereas the condition — reaching
+/// that insert — stays true however many operations reach it, and what keeps it honest is a
+/// test (`tests/all/meeting_store_growth_census.rs`) rather than a comment.
+///
+/// AWS bounds the same thing with an adjustable per-account
 /// service quota that is not in the model, so this number is the EMULATOR's own bound
 /// rather than a claim about AWS's — while the refusal it produces is the error the model
 /// declares for exactly this case: `LimitExceededException` (HTTP 400, "The request

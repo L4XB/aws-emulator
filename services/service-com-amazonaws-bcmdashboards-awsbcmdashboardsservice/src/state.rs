@@ -2373,8 +2373,8 @@ impl ListingRefusal {
             ),
             // A page size is a NUMBER outside the range its member declares, which is one
             // constraint class with one sentence for the whole service — stated here the way
-            // the boundary states it, the member it sat at and the bound it broke, rather than
-            // in a second wording of its own.
+            // the boundary states it, the number it submitted, the member it sat at and the
+            // bound it broke, rather than in a second wording of its own.
             Self::NonPositivePageSize(max_results) => numeric_range_message(
                 PAGE_SIZE_MEMBER,
                 ViolationKind::MinValue(MIN_PAGE_SIZE.to_string()),

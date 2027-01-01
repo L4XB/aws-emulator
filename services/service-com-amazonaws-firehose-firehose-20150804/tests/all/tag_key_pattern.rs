@@ -14,7 +14,9 @@
 //! takes a key, with HTTP 400 `ValidationException` naming the member it was submitted at
 //! and the constraint: its own dotted path for a named member, the LIST member and the
 //! whole constraint set its elements carry for an element of a list of keys — a set that
-//! quotes the expression without the clause its look-ahead states.
+//! quotes the expression with exactly the clauses the offending element broke, so a key
+//! refused for its characters alone is stated by the expression's character description and
+//! one in the reserved namespace by the expression the model spells.
 //!
 //! The reserved namespace is answered by WHAT the request asks to do with the key, because
 //! the things it can ask differ in AWS:
@@ -58,10 +60,12 @@ use crate::delivery_stream_tags::{create_tagged, list_tags, listed, owned};
 /// character).
 const REPORTED_TAG_KEY_PATTERN: &str = r"^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
 
-/// The same expression as the constraint SET of a list's ELEMENT quotes it: the clause the
-/// look-ahead states is no part of what the set says the list admits, so the set quotes the
-/// expression's character description alone (`reserved_prefix_pattern_report` owns that
-/// rule). Which keys are REFUSED is the same either way.
+/// The same expression as the constraint SET of a list's ELEMENT quotes it for an element
+/// that did NOT break the look-ahead's clause: the look-ahead describes the one part of the
+/// value such an element satisfied, so the set quotes the expression's character description
+/// alone (`reserved_prefix_pattern_report` owns that rule). An element that broke the
+/// look-ahead's own clause is stated by [`REPORTED_TAG_KEY_PATTERN`], the expression the
+/// model spells. Which keys are REFUSED is the same either way.
 const ELEMENT_SET_TAG_KEY_PATTERN: &str = r"^[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
 
 /// The requirement clause `TagKey`'s pattern states, worded by the suite
@@ -83,18 +87,25 @@ pub(crate) fn pattern_refusal(member: &str) -> String {
     )
 }
 
-/// The message a refusal of a tag key submitted as an ELEMENT of `member` states: the
+/// The message a refusal of the tag keys `keys` submitted as ELEMENTS of `member` states: the
 /// list member, and the whole constraint set its elements carry (`TagKey` is
 /// `@length(1..128)` as well as patterned), because an element has no member name of its
-/// own to report one constraint at — with the expression quoted as such a set quotes it.
+/// own to report one constraint at — with the expression quoted as such a set quotes it for
+/// those keys: the modelled expression when one of them opens with the namespace its
+/// look-ahead excludes, and that expression's character description otherwise.
 ///
 /// `pub(crate)` beside [`pattern_refusal`], for the same reason.
-pub(crate) fn element_refusal(member: &str) -> String {
+pub(crate) fn element_refusal(member: &str, keys: &[&str]) -> String {
+    let quoted = if keys.iter().any(|key| key.starts_with("aws:")) {
+        REPORTED_TAG_KEY_PATTERN
+    } else {
+        ELEMENT_SET_TAG_KEY_PATTERN
+    };
     format!(
         "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
          Member must satisfy constraint: [Member must have length less than or equal to \
          128, Member must have length greater than or equal to 1, {}]",
-        crate::refusal_messages::must_match(ELEMENT_SET_TAG_KEY_PATTERN)
+        crate::refusal_messages::must_match(quoted)
     )
 }
 
@@ -188,11 +199,12 @@ fn shape_refusal(member: &str) -> Refusal {
     }
 }
 
-/// The refusal a request-shape constraint on an ELEMENT of the list member `member` states.
-fn shape_element_refusal(member: &str) -> Refusal {
+/// The refusal a request-shape constraint on the elements `keys` of the list member `member`
+/// states.
+fn shape_element_refusal(member: &str, keys: &[&str]) -> Refusal {
     Refusal {
         code: REQUEST_SHAPE_CODE,
-        message: element_refusal(member),
+        message: element_refusal(member, keys),
     }
 }
 
@@ -225,7 +237,7 @@ fn requests_carrying(stream: &str, key: &str) -> Vec<(Refusal, &'static str, Val
             }),
         ),
         (
-            shape_element_refusal("tagKeys"),
+            shape_element_refusal("tagKeys", &[key]),
             "UntagDeliveryStream",
             json!({ "DeliveryStreamName": stream, "TagKeys": [key] }),
         ),
@@ -696,7 +708,7 @@ async fn the_length_bound_is_reported_as_the_separate_constraint_it_is() {
         )
         .await;
     assert_eq!(status, 400, "a 129-character key in TagKeys: {refused:?}");
-    let expected = element_refusal("tagKeys");
+    let expected = element_refusal("tagKeys", &["k".repeat(129).as_str()]);
     let message = error_message(&refused);
     assert_eq!(
         message, expected,
@@ -732,11 +744,11 @@ async fn a_list_of_tag_keys_is_reported_once_however_many_of_its_elements_are_re
         let (status, refused) = emulator
             .call(
                 "UntagDeliveryStream",
-                json!({ "DeliveryStreamName": "listed-key-stream", "TagKeys": keys }),
+                json!({ "DeliveryStreamName": "listed-key-stream", "TagKeys": &keys }),
             )
             .await;
         assert_eq!(status, 400, "case {case:?}: got {refused:?}");
-        let expected = element_refusal("tagKeys");
+        let expected = element_refusal("tagKeys", &keys);
         let message = error_message(&refused);
         assert_eq!(
             message, expected,

@@ -8,8 +8,11 @@
 //! included — a look-around is positioned by the anchor it stands behind, so an expression
 //! without it describes another language than the constraint enforces. The constraint SET a
 //! list's ELEMENT is stated by says what the list ADMITS rather than which clause one value
-//! failed, so there the expression is quoted WITHOUT the look-around's clause: the namespace
-//! it excludes is still enforced, it is simply no part of what the set states.
+//! failed, and quotes the expression with exactly the look-around clauses the offending
+//! element BROKE: an element refused for its characters or its length satisfied the
+//! look-ahead, so the set states the expression's character description alone, while an
+//! element in the namespace the look-ahead excludes broke that very clause and is stated by
+//! the expression in full.
 //!
 //! `TagKey` (`smithy_query(query="shape", shape="TagKey")`:
 //! `^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$`) is the one shape of this service whose
@@ -38,9 +41,10 @@ use crate::refusal_messages::must_match;
 /// `TagKey`'s expression as a clause about a NAMED member quotes it: the model's own text.
 const SPELLED: &str = r"^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
 
-/// The same expression as the constraint SET of a list's ELEMENT quotes it: the look-ahead's
-/// clause left out, and the rest of the expression — anchors included — as the model spells
-/// it.
+/// The same expression as the constraint SET of a list's ELEMENT quotes it for an element
+/// that did not break the look-ahead's clause: the look-ahead's clause left out, and the rest
+/// of the expression — anchors included — as the model spells it. An element that broke that
+/// clause is stated by [`SPELLED`].
 const IN_AN_ELEMENT_SET: &str = r"^[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$";
 
 /// A tag key the constraint does not admit, one way per row.
@@ -114,7 +118,11 @@ async fn every_clause_quotes_the_expression_its_kind_of_clause_states() {
                 operation: "UntagDeliveryStream",
                 body: json!({ "DeliveryStreamName": "quoted-pattern", "TagKeys": [key] }),
                 quotes_the_expression: true,
-                quoted_as: IN_AN_ELEMENT_SET,
+                quoted_as: if case_row.reserved_prefix {
+                    SPELLED
+                } else {
+                    IN_AN_ELEMENT_SET
+                },
             },
             Request {
                 operation: "TagDeliveryStream",
@@ -157,33 +165,50 @@ async fn every_clause_quotes_the_expression_its_kind_of_clause_states() {
 }
 
 /// RULE, as the WHOLE sentence a client reads: the constraint set a list element is stated
-/// by quotes the modelled expression WITHOUT the clause its look-ahead states — the set
-/// describes the characters the list's elements may be written with, and the namespace the
-/// look-ahead excludes is enforced rather than advertised there.
+/// by quotes the modelled expression with exactly the look-ahead clause the offending element
+/// BROKE — an element refused for its characters or its length satisfied the look-ahead, so
+/// the set describes the characters the list's elements may be written with, while an element
+/// in the namespace the look-ahead excludes broke that clause and is stated by the expression
+/// the model spells.
 ///
 /// The rows differ along the way the element breaks the element shape's constraints: a
 /// character the class leaves out, the reserved prefix the look-ahead excludes, and a length
-/// past the bound — every one of which is stated by the same set.
+/// past the bound — the bound clauses of the set are the same for every one of them.
 #[tokio::test]
-async fn the_element_set_sentence_states_the_character_description() {
+async fn the_element_set_sentence_states_the_expression_its_element_broke() {
     let emulator = Emulator::new();
     create_tagged(&emulator, "element-set-sentence", &owned(&[("env", "prod")])).await;
 
     // The sentence as AWS words it for this refusal class, spelled out here in full rather
     // than built from the code under test: the count, the list member the element was
     // submitted at, and `TagKey`'s whole constraint set — its `@length` bounds
-    // (`smithy_query(query="shape", shape="TagKey")`) and the character description of its
-    // `@pattern`, the look-ahead's clause left out.
-    let expected = "1 validation error detected: Value at 'tagKeys' failed to satisfy \
-                    constraint: Member must satisfy constraint: [Member must have length \
-                    less than or equal to 128, Member must have length greater than or \
-                    equal to 1, Member must satisfy regular expression pattern: \
-                    ^[\\p{L}\\p{Z}\\p{N}_.:\\/=+\\-@%]*$]";
+    // (`smithy_query(query="shape", shape="TagKey")`) and its `@pattern`, quoted with the
+    // look-ahead's clause where the element broke that clause and without it where it did not.
+    let sentence = |expression: &str| {
+        format!(
+            "1 validation error detected: Value at 'tagKeys' failed to satisfy \
+             constraint: Member must satisfy constraint: [Member must have length \
+             less than or equal to 128, Member must have length greater than or \
+             equal to 1, Member must satisfy regular expression pattern: {expression}]"
+        )
+    };
 
-    for (case, key) in [
-        ("a character the class leaves out", "bad*key".to_string()),
-        ("the reserved prefix the look-ahead excludes", "aws:owner".to_string()),
-        ("one character past the length ceiling", "k".repeat(129)),
+    for (case, key, expected) in [
+        (
+            "a character the class leaves out",
+            "bad*key".to_string(),
+            sentence(r"^[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$"),
+        ),
+        (
+            "the reserved prefix the look-ahead excludes",
+            "aws:owner".to_string(),
+            sentence(r"^(?!aws:)[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$"),
+        ),
+        (
+            "one character past the length ceiling",
+            "k".repeat(129),
+            sentence(r"^[\p{L}\p{Z}\p{N}_.:\/=+\-@%]*$"),
+        ),
     ] {
         let (status, refused) = emulator
             .call(

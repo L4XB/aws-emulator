@@ -33,7 +33,8 @@
 //!   model's anchored string (see `constraint_clause` / `reported_pattern`), and a value
 //!   submitted as an element of a list of constrained strings is reported against the list
 //!   with that element's whole constraint set, whose `@pattern` clause quotes the
-//!   expression without the clause a look-around states (`element_constraints`), an
+//!   expression with exactly the look-around clauses the offending element broke
+//!   (`element_constraints`), an
 //!   enumerated type's value set is
 //!   listed in the order the table it is held in is walked, over the order this service's
 //!   own set is built in (`enum_value_sets`), and the clauses of one refusal are stated in
@@ -140,7 +141,10 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
     // of its own, so it is reported against the LIST it was submitted in, and with that
     // element shape's whole constraint SET rather than the one clause that failed.
     if let Some(member) = tag_key_list_member(&violation.path) {
-        return Some(element_clause(member, &tag_key_constraints()));
+        return Some(element_clause(
+            member,
+            &tag_key_constraints(violation.value.as_deref()),
+        ));
     }
     // Every clause names the member ONLY, whichever constraint was broken: the values this
     // service constrains include record payloads (`Data`, up to 1,024,000 bytes) and tag
@@ -194,23 +198,33 @@ fn pattern_requirement(expression: &str) -> String {
 }
 
 /// Every requirement of an element constraint SET, worded as the clause about a named member
-/// of the same shape is — except for the expression a `@pattern` clause quotes, which drops
-/// the LOOK-AROUND the model spells it with.
+/// of the same shape is — except for the expression a `@pattern` clause quotes, which carries
+/// exactly the LOOK-AROUND clauses the offending element broke.
 ///
-/// A set states what the list ADMITS as a whole rather than the one clause an element failed,
-/// and a look-around is a clause about one part of the value — the namespace a key may not
-/// open with, the blankness a value may not be — so the set states the expression's own
-/// character description and leaves the look-around's clause out of it. The clause about a
-/// NAMED member keeps the look-around, because there the expression describes the single
-/// value that was rejected ([`reported_pattern`]). Which values are REFUSED is not decided
-/// here either way: the set is wording, and the look-around's clause is still enforced.
-fn element_constraints(kinds: &[ViolationKind]) -> Vec<String> {
+/// A set states what the list ADMITS rather than the one clause an element failed, so every
+/// requirement of the element shape is listed whichever of them the value missed; the
+/// expression the `@pattern` requirement quotes, on the other hand, is the one the offending
+/// value was read by. A look-around is a clause about one part of the value — the namespace a
+/// key may not open with, the blankness a value may not be — so a value that satisfied it was
+/// refused by the expression's own character description and is stated by that description
+/// alone, while a value that BROKE the look-around's clause is stated by the expression the
+/// look-around is part of, the form the model spells ([`reported_pattern`]). That is what
+/// `states_look_around` carries, decided by the caller from the offending value. The clause
+/// about a NAMED member quotes the modelled expression either way, because there the
+/// expression describes the single value that was rejected. Which values are REFUSED is not
+/// decided here at all: the set is wording, and every clause of the expression is enforced.
+fn element_constraints(kinds: &[ViolationKind], states_look_around: bool) -> Vec<String> {
     kinds
         .iter()
         .filter_map(|kind| match kind {
-            ViolationKind::Pattern(pattern) => Some(pattern_requirement(&without_look_around(
-                &reported_pattern(pattern),
-            ))),
+            ViolationKind::Pattern(pattern) => {
+                let reported = reported_pattern(pattern);
+                Some(pattern_requirement(&if states_look_around {
+                    reported
+                } else {
+                    without_look_around(&reported)
+                }))
+            }
             kind => constraint_requirement(kind),
         })
         .collect()
@@ -342,8 +356,8 @@ fn element_clause(member: &str, constraints: &[String]) -> String {
 ///
 /// Every form describes exactly the values the constraint admits. A clause about an
 /// ELEMENT of a list states the element shape's whole constraint SET rather than the one
-/// clause that failed, and quotes the expression this function reports LESS the clause a
-/// look-around states ([`element_constraints`]).
+/// clause that failed, and quotes the expression this function reports LESS the clauses a
+/// look-around the offending value SATISFIED states ([`element_constraints`]).
 fn reported_pattern(pattern: &str) -> String {
     let anchored_start = pattern.starts_with('^');
     let anchored_end = without_end_anchor(pattern).is_some();
@@ -800,12 +814,21 @@ pub fn illegal_untag_tag_key_message(stream_arn: &str) -> String {
 ///
 /// An element has no member name of its own, so the refusal names the list ONCE however
 /// many of its elements violate the pattern, and states the whole constraint set the
-/// list's elements carry — see [`element_clause`].
+/// list's elements carry — see [`element_clause`]. The keys that violated it are what the
+/// set's `@pattern` clause is quoted for ([`tag_key_constraints`]).
 pub(crate) fn check_tag_key_list(keys: &[String]) -> Result<(), String> {
-    if keys.iter().all(|key| admits_tag_key(key)) {
+    let offending: Vec<&str> = keys
+        .iter()
+        .map(String::as_str)
+        .filter(|key| !admits_tag_key(key))
+        .collect();
+    if offending.is_empty() {
         return Ok(());
     }
-    let clauses = vec![element_clause(&tag_keys_member(), &tag_key_constraints())];
+    let clauses = vec![element_clause(
+        &tag_keys_member(),
+        &tag_key_constraints(offending),
+    )];
     match violation_envelope(&clauses) {
         Some(message) => Err(message),
         None => Ok(()),
@@ -816,15 +839,19 @@ pub(crate) fn check_tag_key_list(keys: &[String]) -> Result<(), String> {
 /// lists them: `TagKey`'s `@length(1..128)` and its `@pattern`
 /// (`smithy_query(query="shape", shape="TagKey")`). Each clause is worded as an element
 /// constraint set words it ([`element_constraints`]), so the expression the set quotes is
-/// the character description of the modelled one with the clause its look-ahead states
-/// left out — the namespace that clause excludes is still enforced
-/// ([`admits_tag_key`]), it is simply no part of what the set says the list admits.
-fn tag_key_constraints() -> Vec<String> {
-    element_constraints(&[
-        ViolationKind::MaxLength(TAG_KEY_MAX_LENGTH),
-        ViolationKind::MinLength(TAG_KEY_MIN_LENGTH),
-        ViolationKind::Pattern(TAG_KEY_PATTERN.to_string()),
-    ])
+/// decided by `offending` — the keys the refusal is about: one of them opening with the
+/// namespace the expression's look-ahead excludes is a violation of that look-ahead's own
+/// clause, and is stated by the modelled expression in full; keys that satisfied it broke the
+/// character description alone and are stated by that description.
+fn tag_key_constraints<'a>(offending: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    element_constraints(
+        &[
+            ViolationKind::MaxLength(TAG_KEY_MAX_LENGTH),
+            ViolationKind::MinLength(TAG_KEY_MIN_LENGTH),
+            ViolationKind::Pattern(TAG_KEY_PATTERN.to_string()),
+        ],
+        names_reserved_tag_key(offending),
+    )
 }
 
 /// `TagKey`'s modelled `@length` bounds (`smithy_query(query="shape", shape="TagKey")`),
@@ -2000,6 +2027,53 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the expression a list's element constraint SET quotes carries exactly the
+    /// look-around clauses the offending element BROKE — a value that satisfied the
+    /// look-around is stated by the expression's character description alone, a value that
+    /// broke it by the expression the model spells — while the bound clauses of the set are
+    /// stated in full whichever constraint the element missed.
+    ///
+    /// The rows span the ways an element of a list of tag keys can be at fault: the character
+    /// class, either `@length` bound, the namespace the look-ahead excludes, a refusal about
+    /// several keys at once with and without such a key among them, and a refusal whose
+    /// offending value is not known at all.
+    #[test]
+    fn an_element_set_quotes_the_look_around_the_offending_element_broke() {
+        let past_the_ceiling = "k".repeat(129);
+        // (case, the keys the refusal is about, the expression the set quotes for them)
+        let cases: Vec<(&str, Vec<&str>, &str)> = vec![
+            ("a character the class leaves out", vec!["ke!y"], TAG_KEY_CHARACTERS),
+            ("a key past the length ceiling", vec![past_the_ceiling.as_str()], TAG_KEY_CHARACTERS),
+            ("the empty key, below the length floor", vec![""], TAG_KEY_CHARACTERS),
+            ("the reserved prefix alone", vec!["aws:"], TAG_KEY_PATTERN),
+            ("the reserved prefix in front of a key", vec!["aws:owner"], TAG_KEY_PATTERN),
+            (
+                "a reserved-prefix key beside one outside the class",
+                vec!["ke!y", "aws:owner"],
+                TAG_KEY_PATTERN,
+            ),
+            (
+                "two keys outside the class and none in the namespace",
+                vec!["ke!y", "ba*d"],
+                TAG_KEY_CHARACTERS,
+            ),
+            ("no offending value reported at all", vec![], TAG_KEY_CHARACTERS),
+        ];
+
+        for (case, offending, quoted) in cases {
+            let stated = tag_key_constraints(offending.iter().copied());
+            let expected = vec![
+                format!("Member must have length less than or equal to {TAG_KEY_MAX_LENGTH}"),
+                format!("Member must have length greater than or equal to {TAG_KEY_MIN_LENGTH}"),
+                pattern_requirement(quoted),
+            ];
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
     }

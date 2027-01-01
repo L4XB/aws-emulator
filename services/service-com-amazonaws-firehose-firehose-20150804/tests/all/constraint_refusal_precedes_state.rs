@@ -161,7 +161,7 @@ fn invalid_requests() -> Vec<InvalidRequest> {
             "a tag key outside the modelled class, in a list of keys",
             "UntagDeliveryStream",
             json!({ "DeliveryStreamName": ADDRESSED, "TagKeys": ["env", "bad*key"] }),
-            element_refusal("tagKeys"),
+            element_refusal("tagKeys", &["env", "bad*key"]),
         ),
         (
             "an absent required key list",

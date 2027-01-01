@@ -18,8 +18,11 @@
 //! ([`::service_common::iam_authorization`]), handed the document the object store holds, so
 //! `Principal`, `Action`, `Resource`, `Condition` and an explicit `Deny` count here exactly as
 //! they count for a client's own `PutObject` into the same bucket. What a delivery supplies is
-//! who is asking and on what: the principal is the role the write is made as
-//! ([`write_principals`]) and the resource is the object the write would create. That evaluation
+//! who is asking, on what, and under which of the request's own values: the principal is the
+//! role the write is made as ([`write_principals`]), the resource is the object the write would
+//! create, and the condition context is what that write really carries
+//! (`crate::state::call_condition_context`) — the write is made over TLS, so a bucket that
+//! refuses plaintext access still takes it. That evaluation
 //! ANSWERS about a document rather than unwinding on one — a text it cannot read as a policy
 //! states nothing — and it reads at most its own ceiling of a document's bytes, so a document is
 //! bounded twice over: once where Amazon S3 accepted it (`PutBucketPolicy` bounds a bucket
@@ -85,6 +88,9 @@ pub(super) async fn withheld_writes<Eng: Send + Sync + 'static>(
     objects: &[DeliveredObject],
 ) -> (bool, Vec<DeliveryErrorReport>) {
     let policies = policies_in_force(engine, objects.iter().map(|object| object.bucket.as_str()));
+    // What the write the permissions are weighed about really carries, worked out once for the
+    // whole flush: every object of it is written by the same call of the same service.
+    let context = crate::state::call_condition_context::service_call_context();
     let mut withheld = false;
     let mut reported = Vec::new();
     for object in objects {
@@ -100,6 +106,7 @@ pub(super) async fn withheld_writes<Eng: Send + Sync + 'static>(
             &destination.role_arn,
             S3_PUT_OBJECT_ACTION,
             &resource,
+            &context,
         );
         let from_role = match hop.emulator() {
             Some(emulator) => {
@@ -109,10 +116,12 @@ pub(super) async fn withheld_writes<Eng: Send + Sync + 'static>(
                     &destination.role_arn,
                     S3_PUT_OBJECT_ACTION,
                     &resource,
-                    // A delivery carries no condition context of its own: nothing is guessed
-                    // for a key it does not state, which is the fail-closed reading every
-                    // clause this emulator cannot decide is given.
-                    &[],
+                    // The values the write itself carries, so a statement this role's own
+                    // documents condition on one of them is decided rather than left
+                    // undecidable; nothing is guessed for a key the write states no value for,
+                    // which keeps the fail-closed reading every clause this emulator cannot
+                    // decide is given.
+                    &context,
                 )
                 .await
             }
@@ -171,11 +180,16 @@ where
 /// principals, while one that ALLOWS the account delegates the decision to that account's own
 /// identity-based policies rather than granting the call by itself. So the deny is decided with
 /// the account's spellings beside the role's own and the grant with the role's alone.
+///
+/// `context` is what the write itself carries, so a statement the bucket conditions on one of
+/// those values is decided for what the write really is rather than left undecidable — which is
+/// what lets a bucket refusing plaintext access take a delivery all the same.
 fn bucket_decision(
     document: Option<&str>,
     role_arn: &str,
     action: &str,
     resource: &str,
+    context: &[(String, String)],
 ) -> Decision {
     let Some(document) = document else {
         return Decision::NotStated;
@@ -183,10 +197,17 @@ fn bucket_decision(
     let granting = write_principals(role_arn);
     let mut denying = granting.clone();
     denying.extend(account_principals(role_arn));
-    if resource_decision(document, &Request::new(action, resource, &denying)) == Decision::Denied {
+    if resource_decision(
+        document,
+        &Request::new(action, resource, &denying).with_context(context),
+    ) == Decision::Denied
+    {
         return Decision::Denied;
     }
-    resource_decision(document, &Request::new(action, resource, &granting))
+    resource_decision(
+        document,
+        &Request::new(action, resource, &granting).with_context(context),
+    )
 }
 
 /// Every spelling a destination bucket's policy may name the principal a delivery writes as:
@@ -327,8 +348,92 @@ mod tests {
                 Decision::NotStated,
             ),
         ];
+        let context = crate::state::call_condition_context::service_call_context();
         for (case, policy, expected) in rows {
-            let said = bucket_decision(policy.as_deref(), &role_arn, action, object);
+            let said = bucket_decision(policy.as_deref(), &role_arn, action, object, &context);
+            assert_eq!(
+                said, expected,
+                "case {case:?}: expected {expected:?}, got {said:?}"
+            );
+        }
+    }
+
+    /// RULE: a statement the destination bucket's policy CONDITIONS is decided against the
+    /// values the delivery's own write carries — it is made over TLS — so a clause about an
+    /// unencrypted request is not about this write, while a clause over a key the write states
+    /// no value for keeps its fail-closed reading.
+    #[test]
+    fn a_conditioned_statement_is_decided_against_what_the_write_carries() {
+        let role_arn = role_arn();
+        let object = "arn:aws:s3:::archive/data/2026/record";
+        let action = "s3:PutObject";
+        let objects = "arn:aws:s3:::archive/*";
+        // (case, the statement's effect, its `Condition` element, what the policy then says)
+        let rows = [
+            (
+                "a deny of every plaintext request, which is what a bucket refusing \
+                 unencrypted access carries",
+                "Deny",
+                ::serde_json::json!({ "Bool": { "aws:SecureTransport": "false" } }),
+                Decision::NotStated,
+            ),
+            (
+                "the same deny written with a boolean value rather than its text",
+                "Deny",
+                ::serde_json::json!({ "Bool": { "aws:SecureTransport": false } }),
+                Decision::NotStated,
+            ),
+            (
+                "a deny of every plaintext request under the `IfExists` spelling",
+                "Deny",
+                ::serde_json::json!({ "BoolIfExists": { "aws:SecureTransport": "false" } }),
+                Decision::NotStated,
+            ),
+            (
+                "a deny that holds for an encrypted request",
+                "Deny",
+                ::serde_json::json!({ "Bool": { "aws:SecureTransport": "true" } }),
+                Decision::Denied,
+            ),
+            (
+                "a grant conditioned on the request being encrypted",
+                "Allow",
+                ::serde_json::json!({ "Bool": { "aws:SecureTransport": "true" } }),
+                Decision::Allowed,
+            ),
+            (
+                "a grant conditioned on the request being plaintext",
+                "Allow",
+                ::serde_json::json!({ "Bool": { "aws:SecureTransport": "false" } }),
+                Decision::NotStated,
+            ),
+            (
+                "a grant over a key the write states no value for, which grants nothing",
+                "Allow",
+                ::serde_json::json!({ "StringEquals": { "aws:SourceVpc": "vpc-1" } }),
+                Decision::NotStated,
+            ),
+            (
+                "a deny over a key the write states no value for, which still refuses",
+                "Deny",
+                ::serde_json::json!({ "StringEquals": { "aws:SourceVpc": "vpc-1" } }),
+                Decision::Denied,
+            ),
+        ];
+        let context = crate::state::call_condition_context::service_call_context();
+        for (case, effect, condition, expected) in rows {
+            let policy = ::serde_json::json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": effect,
+                    "Principal": { "AWS": role_arn },
+                    "Action": action,
+                    "Resource": objects,
+                    "Condition": condition,
+                }],
+            })
+            .to_string();
+            let said = bucket_decision(Some(&policy), &role_arn, action, object, &context);
             assert_eq!(
                 said, expected,
                 "case {case:?}: expected {expected:?}, got {said:?}"

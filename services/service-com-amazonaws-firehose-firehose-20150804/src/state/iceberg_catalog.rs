@@ -28,7 +28,8 @@
 //!   ([`crate::state::delivery::iceberg`]), so a table reported as resolvable here is a table a
 //!   commit can find;
 //! * whether the role MAY read it is IAM's answer about that role's own permissions
-//!   (`service_common::iam_role::role_withholds_action`), the same question this crate puts for
+//!   (`service_common::iam_role::role_action_decision_through`, put with what the read's own call
+//!   carries — `crate::state::call_condition_context`), the same question this crate puts for
 //!   the retrieval from a configured source
 //!   ([`crate::state::kinesis_source::source_read_authorization`]) and for the write a delivery
 //!   makes.
@@ -197,14 +198,19 @@ pub async fn unresolvable_tables<Eng: Send + Sync + 'static>(
     // held, once per resource the read addresses — a policy written for one table grants that
     // table and says nothing about another.
     for resource in authorized_resources(region, &catalog_id, catalog_arn, &targets) {
-        if ::service_common::iam_role::role_withholds_action(
-            ctx,
+        // Put with what the read's own call carries (`crate::state::call_condition_context`),
+        // so a statement the role's documents condition on one of those values is decided
+        // rather than left undecidable.
+        if ::service_common::iam_role::role_action_decision_through(
+            ctx.callback(),
             region,
             role_arn,
             GLUE_TABLE_READ_ACTION,
             &resource,
+            &crate::state::call_condition_context::service_call_context(),
         )
         .await
+        .is_some_and(|decision| decision != ::service_common::iam_authorization::Decision::Allowed)
         {
             return Some(crate::service::unreadable_glue_table_message(role_arn));
         }

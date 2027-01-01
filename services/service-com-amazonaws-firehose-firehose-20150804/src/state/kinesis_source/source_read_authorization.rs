@@ -10,7 +10,8 @@
 //! ([`crate::state::delivery`]): it happens only where the permissions in force on the role
 //! allow the Kinesis Data Streams calls the retrieval is made of ([`SOURCE_READ_ACTIONS`]),
 //! and the decision is IAM's, asked of IAM
-//! (`service_common::iam_role::role_withholds_action_through`).
+//! (`service_common::iam_role::role_action_decision_through`, put with what the retrieval's own
+//! call carries — `crate::state::call_condition_context`).
 //!
 //! The question belongs to the ATTEMPT, not to the call that configured the source: the
 //! permissions that decide a retrieval are the ones in force when it is made, so it is put by
@@ -206,14 +207,19 @@ async fn withheld_action(
         return None;
     }
     for action in actions {
-        if ::service_common::iam_role::role_withholds_action_through(
+        // The question is put with what the retrieval's own call carries
+        // (`crate::state::call_condition_context`), so a statement this role's documents
+        // condition on one of those values is decided rather than left undecidable.
+        if ::service_common::iam_role::role_action_decision_through(
             callback,
             region,
             role_arn,
             action,
             source_arn,
+            &crate::state::call_condition_context::service_call_context(),
         )
         .await
+        .is_some_and(|decision| decision != ::service_common::iam_authorization::Decision::Allowed)
         {
             return Some(action);
         }

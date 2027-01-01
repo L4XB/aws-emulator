@@ -242,7 +242,10 @@ fn rows() -> Vec<Row> {
 }
 
 /// One request to the service `signing_name` serves; answers its status and body bytes.
-async fn send(
+///
+/// `pub(crate)` so a sibling suite reading the same four services drives them through this one
+/// request path rather than standing up a second spelling of it.
+pub(crate) async fn send(
     router: &MultiServiceRouter,
     signing_name: &str,
     method: &str,
@@ -268,7 +271,7 @@ async fn send(
 }
 
 /// One `awsJson1_1` operation that must succeed.
-async fn json_call(
+pub(crate) async fn json_call(
     router: &MultiServiceRouter,
     case: &str,
     signing_name: &str,
@@ -296,7 +299,12 @@ async fn json_call(
 }
 
 /// One `awsQuery` IAM action that must succeed.
-async fn iam(router: &MultiServiceRouter, case: &str, action: &str, parameters: &[(&str, &str)]) {
+pub(crate) async fn iam(
+    router: &MultiServiceRouter,
+    case: &str,
+    action: &str,
+    parameters: &[(&str, &str)],
+) {
     let mut body = format!("Action={action}&Version=2010-05-08");
     for (key, value) in parameters {
         body.push('&');
@@ -322,7 +330,7 @@ async fn iam(router: &MultiServiceRouter, case: &str, action: &str, parameters: 
 }
 
 /// A trust policy with one statement, letting `principal` assume the role.
-fn trust_policy(principal: &str) -> String {
+pub(crate) fn trust_policy(principal: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -380,7 +388,7 @@ async fn given_role(
 
 /// Every key `bucket` holds under `prefix`, in key order, read through Amazon S3's own
 /// `ListObjectsV2`.
-async fn keys_under(
+pub(crate) async fn keys_under(
     router: &MultiServiceRouter,
     case: &str,
     bucket: &str,
@@ -411,7 +419,7 @@ async fn keys_under(
 }
 
 /// `PUT /<bucket>` — the destination bucket of a row, in the Region this suite signs for.
-async fn create_bucket(router: &MultiServiceRouter, case: &str, bucket: &str) {
+pub(crate) async fn create_bucket(router: &MultiServiceRouter, case: &str, bucket: &str) {
     let (status, body) = send(
         router,
         "s3",
@@ -434,7 +442,12 @@ async fn create_bucket(router: &MultiServiceRouter, case: &str, bucket: &str) {
 }
 
 /// `PUT /<bucket>?policy` — `PutBucketPolicy` with `document` as the body.
-async fn put_bucket_policy(router: &MultiServiceRouter, case: &str, bucket: &str, document: &Value) {
+pub(crate) async fn put_bucket_policy(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+    document: &Value,
+) {
     let (status, body) = send(
         router,
         "s3",

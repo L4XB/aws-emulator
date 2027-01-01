@@ -256,6 +256,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchUpdateCase<E
                     .into(),
             );
         }
+        // The one bound on this body the model does not state: the length of the
+        // text a field value writes against a field. One request writes the same
+        // values to every case it addresses, so a value past it is a
+        // request-level mistake and no case is updated.
+        if let Some(refusal) =
+            crate::state::written_field_value_refusal(input.fields.iter().map(|field| &field.value))
+        {
+            return Err(BatchUpdateCaseErrorModeled::ValidationException(refusal).into());
+        }
 
         // "The request doesn't specify any update. Provide at least one entry
         // in fields, or a title, status, or customerId." `fields` is a required
@@ -368,6 +377,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchUpdateCase<E
         ) {
             return Err(BatchUpdateCaseErrorModeled::ValidationException(refusal).into());
         }
+        // A value of the field's declared type the FIELD itself does not accept
+        // — the case's customer reference, whose values are the full profile ARN
+        // of a Customer Profiles profile and nothing else — does not fail the
+        // call: "Each case is processed independently", so the entries this
+        // request would have written it to fail with the per-entry validation
+        // code and the case is left as it was, which is what a batch's two lists
+        // are for. Decided once, here, since one request writes the same values
+        // to every case it addresses.
+        let invalid_field = crate::state::invalidly_written_field(
+            written
+                .iter()
+                .map(|(field_id, value)| (field_id.as_str(), value)),
+        );
 
         // The cases the request addresses, resolved in the order it gave them.
         // A reference id that resolves to nothing, and one case addressed
@@ -418,6 +440,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchUpdateCase<E
                 ));
                 continue;
             };
+            // The case resolves, so what the request asked to write to it is
+            // what this entry fails on: a value the field does not accept is
+            // reported against the field it was written for, and nothing of the
+            // case is changed.
+            if let Some(field_id) = invalid_field.as_deref() {
+                outcomes.push(crate::state::BatchEntryOutcome::failed(
+                    entry.identifier,
+                    crate::state::BATCH_VALIDATION_ERROR_CODE,
+                    crate::state::invalid_field_value(field_id),
+                ));
+                continue;
+            }
             // The edit this call makes to THIS case, as its audit history
             // records it: every value written, against the value the case held
             // for that field before the write.

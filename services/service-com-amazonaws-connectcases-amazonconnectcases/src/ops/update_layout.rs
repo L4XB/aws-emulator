@@ -273,6 +273,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // One field id placed twice across the content is refused here for
+            // the same reason the create path refuses it: a layout places each
+            // field it references, and a field cannot be in two places at once.
+            let duplicates = crate::state::duplicate_ids(referenced.iter().map(String::as_str));
+            if !duplicates.is_empty() {
+                return Err(UpdateLayoutErrorModeled::ValidationException(
+                    crate::state::duplicate_fields_in("content", &duplicates),
+                )
+                .into());
+            }
         }
 
         // Only the members the request carries are written: an absent `name` or

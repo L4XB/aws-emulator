@@ -214,6 +214,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
                 UpdateCaseErrorModeled::ValidationException(ValidationException { message }).into(),
             );
         }
+        // The one bound on this body the model does not state: the length of the
+        // text a field value writes against a field, held here for the same
+        // reason the list is, and before anything is written.
+        if let Some(refusal) = crate::state::written_field_value_refusal(
+            written_fields.iter().map(|field| &field.value),
+        ) {
+            return Err(UpdateCaseErrorModeled::ValidationException(refusal).into());
+        }
 
         let mut store = state.lock();
         // A merge already due is completed before this edit is judged, so the

@@ -149,7 +149,11 @@ fn field_group(name: Option<&str>, fields: &[&String]) -> Value {
 /// group name and the field order come back exactly as given, and only the
 /// panels a request omitted are filled in.
 pub(crate) fn content_forms(fields: &[String]) -> Vec<(&'static str, Value, Value)> {
-    let (first, second, third) = (&fields[0], &fields[1], &fields[2]);
+    // Four fields, because a layout PLACES each field it references: the rows
+    // that fill both panels give the second panel a field of its own rather than
+    // one the top panel already placed, which the service refuses.
+    let (first, second, third, fourth) =
+        (&fields[0], &fields[1], &fields[2], &fields[3]);
     vec![
         (
             "topPanel with a named group of one field",
@@ -169,22 +173,22 @@ pub(crate) fn content_forms(fields: &[String]) -> Vec<(&'static str, Value, Valu
             "both panels, the top one listing three fields in reverse creation order",
             json!({ "basic": {
                 "topPanel": { "sections": [field_group(Some("Top"), &[third, second, first])] },
-                "moreInfo": { "sections": [field_group(Some("More"), &[first])] },
+                "moreInfo": { "sections": [field_group(Some("More"), &[fourth])] },
             } }),
             reported(
                 vec![field_group(Some("Top"), &[third, second, first])],
-                vec![field_group(Some("More"), &[first])],
+                vec![field_group(Some("More"), &[fourth])],
             ),
         ),
         (
             "both panels, the top one listing the same three fields in creation order",
             json!({ "basic": {
                 "topPanel": { "sections": [field_group(Some("Top"), &[first, second, third])] },
-                "moreInfo": { "sections": [field_group(Some("More"), &[first])] },
+                "moreInfo": { "sections": [field_group(Some("More"), &[fourth])] },
             } }),
             reported(
                 vec![field_group(Some("Top"), &[first, second, third])],
-                vec![field_group(Some("More"), &[first])],
+                vec![field_group(Some("More"), &[fourth])],
             ),
         ),
         (
@@ -209,7 +213,7 @@ pub(crate) fn content_forms(fields: &[String]) -> Vec<(&'static str, Value, Valu
 async fn a_layout_s_content_round_trips_through_state_for_every_form_of_content() {
     let emulator = Emulator::new();
     let domain_id = domain(&emulator, "layout-content-domain").await;
-    let fields = text_fields(&emulator, &domain_id, 3).await;
+    let fields = text_fields(&emulator, &domain_id, 4).await;
 
     for (index, (case, content, expected)) in content_forms(&fields).into_iter().enumerate() {
         let name = format!("layout-{index}");

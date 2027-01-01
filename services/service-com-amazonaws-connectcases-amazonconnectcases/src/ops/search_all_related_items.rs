@@ -251,6 +251,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // A field value a clause compares with is held to the lengths the
+            // service accepts for one, the same bounds every other search of
+            // this service holds its own filter's values to.
+            if let Some(refusal) = crate::state::custom_fields_value_refusal(fields) {
+                return Err(
+                    SearchAllRelatedItemsErrorModeled::ValidationException(refusal).into(),
+                );
+            }
         }
 
         // The page size this operation admits is its own, narrower than the

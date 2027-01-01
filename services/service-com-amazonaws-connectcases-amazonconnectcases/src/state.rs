@@ -64,14 +64,20 @@ mod case_rules;
 // Comparing a stored field value against one of the model's `FieldFilter`
 // comparisons: what every search in this service narrows with.
 mod field_filters;
+// The length the TEXT of a written field value is held to: the one bound on a
+// request body that the model does not state and no layer ahead of the handlers
+// can measure.
+mod field_value_text;
 // Merging one case into another: the record a merge is started as, the
 // completion the clock owes it, and what it refuses a request against either
 // of its cases with.
 mod merges;
+// Where a related-item write reaches the bound on a field value's text: the
+// walk over the content union that finds the values it writes.
+mod related_item_content_bounds;
 // Projecting and narrowing a case's related items: what every related-item
 // reader reports.
-mod related_items;
-// Resolving an `Arn` to the record it addresses, and the tag set that record
+mod related_items;// Resolving an `Arn` to the record it addresses, and the tag set that record
 // carries: what every tagging operation reads and writes.
 mod tags;
 
@@ -81,7 +87,9 @@ pub use case_events::*;
 pub use case_parameters::*;
 pub use case_rules::*;
 pub use field_filters::*;
+pub use field_value_text::*;
 pub use merges::*;
+pub use related_item_content_bounds::*;
 pub use related_items::*;
 pub use tags::*;
 
@@ -1366,6 +1374,31 @@ pub fn unknown_fields_in(member: &str, ids: &[String]) -> ValidationException {
     ValidationException {
         message: format!(
             "The following field IDs provided in {member} do not exist: {}",
+            name_ids(ids)
+        ),
+    }
+}
+
+/// What the service calls the field selection a domain's case event
+/// configuration carries (`eventBridge.includedData.caseData.fields`) when it
+/// refuses one of the ids in it: the selection's own name, which the refusal
+/// attributes the unresolvable ids to rather than naming the nested input member
+/// they rode in.
+pub const CASE_EVENT_FIELD_IDS_MEMBER: &str = "CaseEventFieldIds";
+
+/// The modelled 400 for a request whose `member` CONFIGURES a resource with
+/// references to the domain's fields and names one of them MORE THAN ONCE.
+///
+/// The companion of [`unknown_fields_in`], in the same frame and parameterised
+/// by the same input member: a configuration that places one field twice says
+/// two things about where that field belongs, so the service refuses it naming
+/// the ids that repeat rather than keeping one occurrence. The ids come from the
+/// REQUEST, verbatim, and are rendered by [`name_ids`] so one request cannot
+/// make the refusal grow without bound.
+pub fn duplicate_fields_in(member: &str, ids: &[String]) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "The following field IDs were provided more than once in {member}: {}",
             name_ids(ids)
         ),
     }

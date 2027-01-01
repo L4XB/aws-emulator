@@ -31,10 +31,13 @@
 //!
 //! # What it measures
 //!
-//! Every union member the model constrains anywhere in the body of the two implemented
-//! related-item writes: the `content` union (and `FieldValueUnion` beneath it, reached through
-//! a `Custom` content's `fields` and an `Sla` content's `targetFieldValues`), the
-//! `caseIdentifier` of each batch entry, and `performedBy`. Which members those are is not a
+//! Every union member the model constrains anywhere in the body of the operations served
+//! behind it: in the two implemented related-item writes, the `content` union (and
+//! `FieldValueUnion` beneath it, reached through a `Custom` content's `fields` and an `Sla`
+//! content's `targetFieldValues`), the `caseIdentifier` of each batch entry, and
+//! `performedBy`; in `SearchCases`, the value every clause of its `filter` compares with —
+//! the same `FieldValueUnion` — and the two clause LISTS that filter union nests through.
+//! Which members those are is not a
 //! guess — [`tests::the_table_is_every_constrained_union_member_of_those_request_bodies`]
 //! re-derives the set from the shipped model, so a member the model later constrains fails
 //! there rather than going unenforced.
@@ -51,9 +54,10 @@ use ::smithy_server_runtime::{
 use ::std::sync::Arc;
 
 use crate::ops::types::{
-    BatchCreateRelatedItemInput, CaseIdentifierUnion, CreateRelatedItemInput, FieldValue,
-    FieldValueUnion, RelatedItemInputContent, SlaInputContent, UserUnion,
-    BATCH_CREATE_RELATED_ITEM_INPUT_SCHEMA, CREATE_RELATED_ITEM_INPUT_SCHEMA,
+    BatchCreateRelatedItemInput, CaseFilter, CaseIdentifierUnion, CreateRelatedItemInput,
+    FieldValue, FieldValueUnion, RelatedItemInputContent, SearchCasesInput, SlaInputContent,
+    UserUnion, BATCH_CREATE_RELATED_ITEM_INPUT_SCHEMA, CREATE_RELATED_ITEM_INPUT_SCHEMA,
+    SEARCH_CASES_INPUT_SCHEMA,
 };
 
 /// What the model declares the value of ONE union member has to satisfy.
@@ -85,6 +89,11 @@ const REFERENCE_ID: &str = "com.amazonaws.connectcases#CaseIdentifierUnion$refer
 /// The two forms `performedBy` may name an entity by.
 const USER_ARN: &str = "com.amazonaws.connectcases#UserUnion$userArn";
 const CUSTOM_ENTITY: &str = "com.amazonaws.connectcases#UserUnion$customEntity";
+
+/// The two clause LISTS a case filter nests through, whose `@length` the union declares on
+/// the member rather than on the list shape.
+const AND_ALL: &str = "com.amazonaws.connectcases#CaseFilter$andAll";
+const OR_ALL: &str = "com.amazonaws.connectcases#CaseFilter$orAll";
 
 /// Every union member the model constrains in the body of a related-item write.
 ///
@@ -129,6 +138,20 @@ static DECLARED_MEMBERS: &[DeclaredMember] = &[
         max_length: Some(500),
         pattern: Some("^[a-zA-Z0-9_\\-\\.@:/ ]*[a-zA-Z0-9_\\-\\.@:/]$"),
         sensitive: true,
+    },
+    DeclaredMember {
+        id: AND_ALL,
+        min_length: None,
+        max_length: Some(10),
+        pattern: None,
+        sensitive: false,
+    },
+    DeclaredMember {
+        id: OR_ALL,
+        min_length: None,
+        max_length: Some(10),
+        pattern: None,
+        sensitive: false,
     },
 ];
 
@@ -196,14 +219,15 @@ impl ErasedOperation for BoundedBody {
     }
 }
 
-/// Serve the two implemented related-item writes behind this layer, each in front of the same
-/// front door every other operation of this service is served behind.
+/// Serve the two implemented related-item writes and `SearchCases` behind this layer, each
+/// in front of the same front door every other operation of this service is served behind.
 ///
 /// `UpdateRelatedItem` is not here: it is still the scaffolded 501, so no request reaches a
 /// union member through it.
 pub fn serve<Eng: Send + Sync + 'static>(table: &mut OperationRoutingTable, engine: &Arc<Eng>) {
     type Batch<Eng> = crate::ops::batch_create_related_item::BatchCreateRelatedItem<Eng>;
     type Single<Eng> = crate::ops::create_related_item::CreateRelatedItem<Eng>;
+    type Search<Eng> = crate::ops::search_cases::SearchCases<Eng>;
     table.add_operation(
         <Batch<Eng> as Operation>::NAME,
         Box::new(BoundedBody::new(
@@ -216,6 +240,13 @@ pub fn serve<Eng: Send + Sync + 'static>(table: &mut OperationRoutingTable, engi
         Box::new(BoundedBody::new(
             Box::new(FrontDoor::new(Single::new(Arc::clone(engine)))),
             create_related_item_body,
+        )),
+    );
+    table.add_operation(
+        <Search<Eng> as Operation>::NAME,
+        Box::new(BoundedBody::new(
+            Box::new(FrontDoor::new(Search::new(Arc::clone(engine)))),
+            search_cases_body,
         )),
     );
 }
@@ -263,6 +294,67 @@ fn create_related_item_body(protocol: &dyn ServerHttpProtocol, req: &RtRequest) 
         .take(MAX_VIOLATIONS)
         .collect()
 }
+
+/// The constraints `SearchCases`'s body breaks at a union member: the bound the model
+/// declares on each clause LIST its `filter` nests through, and the one it declares on the
+/// value each clause compares with.
+///
+/// The walk is iterative and bounded by [`MAX_CLAUSES_MEASURED`], so what one request can
+/// make this layer do is a constant of this module rather than something the request's own
+/// nesting chooses; the handler behind the door holds the tree to its own ceilings in its
+/// own words.
+fn search_cases_body(protocol: &dyn ServerHttpProtocol, req: &RtRequest) -> Vec<Violation> {
+    let Some(input) = read::<SearchCasesInput>(protocol, req, SEARCH_CASES_INPUT_SCHEMA) else {
+        return Vec::new();
+    };
+    let Some(filter) = input.filter.as_ref() else {
+        return Vec::new();
+    };
+    let mut found: Vec<Violation> = Vec::new();
+    let mut pending: Vec<(&CaseFilter, String)> = vec![(filter, "filter".to_string())];
+    let mut measured: usize = 0;
+    while let Some((clause, path)) = pending.pop() {
+        measured += 1;
+        if measured > MAX_CLAUSES_MEASURED || found.len() >= MAX_VIOLATIONS {
+            break;
+        }
+        match clause {
+            CaseFilter::Field(field) => {
+                let operand = crate::state::field_filter_operand(field);
+                found.extend(field_value_violation(
+                    &format!("{path}.field.value"),
+                    &operand.value,
+                ));
+            }
+            CaseFilter::Tag(_) => {}
+            CaseFilter::Not(inner) => pending.push((inner, format!("{path}.not"))),
+            CaseFilter::andAll(clauses) => {
+                found.extend(collection_violation(AND_ALL, &path, clauses.len()));
+                pending.extend(
+                    clauses
+                        .iter()
+                        .enumerate()
+                        .map(|(index, clause)| {
+                            (clause, format!("{path}.andAll.{}.member", index + 1))
+                        }),
+                );
+            }
+            CaseFilter::orAll(clauses) => {
+                found.extend(collection_violation(OR_ALL, &path, clauses.len()));
+                pending.extend(clauses.iter().enumerate().map(|(index, clause)| {
+                    (clause, format!("{path}.orAll.{}.member", index + 1))
+                }));
+            }
+        }
+    }
+    found.truncate(MAX_VIOLATIONS);
+    found
+}
+
+/// Most filter clauses this layer measures in one request. The tree a body can carry nests
+/// without a modelled bound on its DEPTH, so the walk stops here and leaves a deeper tree to
+/// the handler, which refuses it in its own words.
+const MAX_CLAUSES_MEASURED: usize = 100;
 
 /// `req` read into `T` through `protocol`, or `None` when it does not read as that shape at
 /// all — a body no codec can read is left to the layers behind this one, which answer it in
@@ -382,6 +474,28 @@ fn violation(id: &str, union_path: &str, submitted: &str) -> Option<Violation> {
         // walk withholds one.
         value: (!declared.sensitive).then(|| quoted_echo(submitted).into_owned()),
         sensitive: declared.sensitive,
+    })
+}
+
+/// The `@length` violation a COLLECTION carried at union member `id` breaks, or `None` when
+/// its length is one the member declares.
+///
+/// The same entry as a text member's, measured on the element count rather than on the
+/// character count — which is how the framework's own walk measures a list — and stating no
+/// value, there being no scalar the clause could echo.
+fn collection_violation(id: &str, union_path: &str, len: usize) -> Option<Violation> {
+    let declared = DECLARED_MEMBERS.iter().find(|member| member.id == id)?;
+    let measured = i64::try_from(len).unwrap_or(i64::MAX);
+    let kind = match (declared.min_length, declared.max_length) {
+        (Some(min), _) if measured < min => ViolationKind::MinLength(min),
+        (_, Some(max)) if measured > max => ViolationKind::MaxLength(max),
+        _ => return None,
+    };
+    Some(Violation {
+        path: format!("{union_path}.{}", member_name(id)),
+        kind,
+        value: None,
+        sensitive: false,
     })
 }
 
@@ -564,10 +678,11 @@ mod tests {
                         .cloned()
                 })
         };
-        // Every shape the two request bodies reach.
+        // Every shape the request bodies served behind this layer reach.
         let mut pending: Vec<String> = vec![
             "com.amazonaws.connectcases#BatchCreateRelatedItemRequest".to_string(),
             "com.amazonaws.connectcases#CreateRelatedItemRequest".to_string(),
+            "com.amazonaws.connectcases#SearchCasesRequest".to_string(),
         ];
         let mut seen: BTreeSet<String> = BTreeSet::new();
         // The bounds and the expression one member declares, as the model states them.

@@ -77,19 +77,23 @@ async fn a_value_outside_a_union_members_declared_bound_is_refused_as_a_body() {
 
     // `FieldValueUnion$stringValue` is `@length(max 4100)`
     // (`smithy_query(query="shape", shape="FieldValueUnion")`): the rows sit one character
-    // under that maximum, exactly on it, one character over it and far over it, on each path
-    // that reaches the member and through each operation that takes a content union.
+    // over that maximum and far over it, on each path that reaches the member and through
+    // each operation that takes a content union. The admitted rows sit at the bound the
+    // SERVICE accepts for the text a field value writes, which is the tighter of the two and
+    // is answered by the handler rather than by this layer (`request_bound_validation.rs`);
+    // an SLA's target values are not written against a field, so they reach the modelled
+    // maximum itself.
     let rows: Vec<(String, String, Value, bool)> = vec![
         (
-            "batch custom one under the bound".to_string(),
+            "batch custom one under the written-value bound".to_string(),
             BATCH_PATH.to_string(),
-            batch_body(&domain_id, &case_id, custom(&text, 4_099)),
+            batch_body(&domain_id, &case_id, custom(&text, 499)),
             true,
         ),
         (
-            "batch custom at the bound".to_string(),
+            "batch custom at the written-value bound".to_string(),
             BATCH_PATH.to_string(),
-            batch_body(&domain_id, &case_id, custom(&text, 4_100)),
+            batch_body(&domain_id, &case_id, custom(&text, 500)),
             true,
         ),
         (
@@ -111,9 +115,9 @@ async fn a_value_outside_a_union_members_declared_bound_is_refused_as_a_body() {
             false,
         ),
         (
-            "single custom at the bound".to_string(),
+            "single custom at the written-value bound".to_string(),
             format!("/domains/{domain_id}/cases/{case_id}/related-items/"),
-            json!({ "type": "Custom", "content": custom(&text, 4_100) }),
+            json!({ "type": "Custom", "content": custom(&text, 500) }),
             true,
         ),
         (

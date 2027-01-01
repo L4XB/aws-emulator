@@ -55,7 +55,7 @@ type RefusalRow = (&'static str, String, u16, &'static str);
 async fn a_deleted_layout_is_still_read_back_whole_for_every_form_of_content() {
     let emulator = Emulator::new();
     let domain_id = domain(&emulator, "layout-delete-content-domain").await;
-    let fields = text_fields(&emulator, &domain_id, 3).await;
+    let fields = text_fields(&emulator, &domain_id, 4).await;
 
     // A row per form of `LayoutContent` a request can spell: the delete must
     // flag the record without re-encoding or dropping any of it.

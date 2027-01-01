@@ -108,6 +108,44 @@ pub fn field_value_text(value: &FieldValueUnion) -> Option<&str> {
     }
 }
 
+/// Most characters a `contains` comparison's value may carry.
+///
+/// The model does not state this one: `FieldFilter$contains` targets `FieldValue`, whose
+/// `stringValue` is `@length(max 4100)`
+/// (`smithy_query(query="shape", shape="FieldFilter,FieldValueUnion")`), and a value
+/// between this bound and that maximum is nonetheless refused. It is the service's own
+/// documented limit on a containment term, which every search that takes a `contains`
+/// clause applies.
+pub const MAX_CONTAINS_FILTER_VALUE_CHARS: usize = 255;
+
+/// The sentence a search is refused with for a `contains` value past
+/// [`MAX_CONTAINS_FILTER_VALUE_CHARS`]. Its one figure is that limit — the service's own,
+/// not the request's — and it names neither the field the clause compares on, nor the
+/// term, nor how long the term was.
+pub fn contains_filter_value_too_long() -> String {
+    format!("Contains filter values must be {MAX_CONTAINS_FILTER_VALUE_CHARS} characters or fewer.")
+}
+
+/// The modelled 400 one filter clause is refused with when it is a `contains` comparison
+/// whose value is longer than [`MAX_CONTAINS_FILTER_VALUE_CHARS`], else `None`.
+///
+/// Applied by every search that narrows with a `FieldFilter` — a search of cases and a
+/// search of related items both reach the same union — so the bound belongs beside the
+/// comparisons rather than in one operation's file. Only a CONTAINMENT comparison carries
+/// it: the recorded traffic shows the other comparisons answering a term far longer than
+/// this, held to the `@length` the model declares at the union member the value rides in,
+/// which the layer ahead of the handlers measures.
+pub fn field_filter_value_refusal(filter: &FieldFilter) -> Option<ValidationException> {
+    let FieldFilter::Contains(operand) = filter else {
+        return None;
+    };
+    let too_long = field_value_text(&operand.value)
+        .is_some_and(|text| text.chars().count() > MAX_CONTAINS_FILTER_VALUE_CHARS);
+    too_long.then(|| ValidationException {
+        message: contains_filter_value_too_long(),
+    })
+}
+
 /// Does the value held for the filtered field satisfy the comparison?
 ///
 /// `stored` is what the resource holds for that field, `None` when it holds

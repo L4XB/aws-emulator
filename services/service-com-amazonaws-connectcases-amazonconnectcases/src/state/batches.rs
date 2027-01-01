@@ -43,6 +43,14 @@ pub const BATCH_CASE_NOT_FOUND_MESSAGE: &str = "The case could not be found";
 /// into another case" (`BatchUpdateCase`, member `failedCases`).
 pub const BATCH_CONFLICT_CODE: &str = "CONFLICT";
 
+/// The per-entry error code a batch reports for an entry refused because of what
+/// the request asked to write: "VALIDATION_ERROR - The request contains invalid
+/// input" (`smithy_query(query="doc", shape="BatchUpdateCaseResponse", member="failedCases")`).
+/// A value that is not a valid value of the field it writes fails the entries it
+/// was sent for rather than the call, which is why a batch answers 200 with two
+/// lists.
+pub const BATCH_VALIDATION_ERROR_CODE: &str = "VALIDATION_ERROR";
+
 /// The per-entry error code a batch reports for an entry refused because it
 /// would exceed a quota: "SERVICE_QUOTA_EXCEEDED - The request exceeded a
 /// service quota" (`BatchCreateRelatedItem`, member `failedItems`).

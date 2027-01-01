@@ -200,12 +200,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .domain_mut(&input.domain_id)
             .map_err(PutCaseEventConfigurationErrorModeled::ResourceNotFoundException)?;
 
-        // The included field identifiers are a publishing FILTER, not values
-        // written against the domain's schema: the model constrains them only by
-        // length (`FieldIdentifier$id` targets `FieldId`, 1..500) and this
-        // operation declares no per-field error, so each id is stored as given
-        // rather than resolved against `domain.fields` the way a case's field
-        // values are.
+        // Every included field identifier names a field of the DOMAIN: the
+        // configuration selects which of the case's values each event carries,
+        // so an id the domain's schema does not define selects nothing and is
+        // refused before the configuration is stored — "The following field IDs
+        // provided in CaseEventFieldIds do not exist". The refusal attributes
+        // the ids to the name the service gives that selection rather than to
+        // the input member they rode in.
+        if let Some(case_data) = event_bridge
+            .included_data
+            .as_ref()
+            .and_then(|included| included.case_data.as_ref())
+        {
+            let unknown = domain.unknown_field_ids(
+                case_data
+                    .fields
+                    .iter()
+                    .filter_map(|field| field.id.as_deref()),
+            );
+            if !unknown.is_empty() {
+                return Err(PutCaseEventConfigurationErrorModeled::ValidationException(
+                    crate::state::unknown_fields_in(
+                        crate::state::CASE_EVENT_FIELD_IDS_MEMBER,
+                        &unknown,
+                    ),
+                )
+                .into());
+            }
+        }
+
         domain.event_bridge = Some(event_bridge);
         // The domain's own configuration just changed, so the instant a reader
         // detects that change by moves with it.

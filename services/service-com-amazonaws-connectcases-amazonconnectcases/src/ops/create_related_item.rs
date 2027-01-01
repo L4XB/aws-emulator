@@ -208,6 +208,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateRelatedItem
         let principal = crate::state::caller_principal_arn(ctx);
         let now = ::std::time::SystemTime::now();
 
+        // The one bound on this body the model does not state: the length of the
+        // text a field value writes against a field. Measured first, before
+        // anything is resolved or written, so a value past it stores nothing.
+        if let Some(refusal) = crate::state::related_item_content_value_refusal(&input.content) {
+            return Err(CreateRelatedItemErrorModeled::ValidationException(refusal).into());
+        }
+
         // The content itself says which kind of item this is, so the request's
         // `type` has to name the union member the content carries: the two
         // describe ONE item, and a request where they disagree says two things
@@ -228,22 +235,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateRelatedItem
 
         // Pure input validation, done BEFORE the store lock is taken so no
         // caller-sized work happens while every other request is blocked. A
-        // custom item's field list is held to its own ceiling here as well as at
-        // the boundary, so the scans below are bounded by this code, and one id
+        // custom item's field list is held to the model's own cap by the layer
+        // ahead of the handlers, so the scans below are bounded, and one id
         // carrying two values is refused rather than resolved by an arbitrary
         // choice — exactly as a case's own field list is handled.
-        if let RelatedItemInputContent::Custom(custom) = &input.content {
-            if let Some(message) = crate::state::list_too_long(
-                "content.custom.fields",
-                custom.fields.len(),
-                crate::state::MAX_CUSTOM_RELATED_ITEM_FIELDS,
-            ) {
-                return Err(CreateRelatedItemErrorModeled::ValidationException(
-                    ValidationException { message },
-                )
-                .into());
-            }
-        }
         // Whether the `caseId` in the path is read as an id or as the case's
         // reference id, settled before anything is looked up.
         let by_name = crate::state::addresses_by_name(input.identifier_type.as_deref())

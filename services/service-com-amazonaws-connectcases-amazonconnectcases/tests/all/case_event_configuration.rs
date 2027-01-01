@@ -14,9 +14,11 @@
 //! operations.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_connectcases_amazonconnectcases::state::MAX_EVENT_INCLUDED_FIELD_IDS;
+use service_com_amazonaws_connectcases_amazonconnectcases::state::{
+    MAX_EVENT_INCLUDED_FIELD_IDS, RESERVED_SYSTEM_FIELDS,
+};
 
-use crate::harness::{domain, Emulator, BODY_REJECTION_CODE};
+use crate::harness::{domain, string_at, Emulator, BODY_REJECTION_CODE};
 
 /// The URI both operations bind to for `domain_id`
 /// (`smithy_query(query="operation", operation="PutCaseEventConfiguration")`:
@@ -49,6 +51,21 @@ async fn get(emulator: &Emulator, case: &str, domain_id: &str) -> Value {
         .unwrap_or_else(|| panic!("case {case:?}: the read reported no eventBridge: {response:?}"))
 }
 
+/// One `Text` field created in `domain_id`, as the id the create minted: a
+/// configuration's included ids have to name fields the DOMAIN holds, so a row
+/// that includes a customer-created field creates one first.
+async fn custom_field(emulator: &Emulator, domain_id: &str, name: &str) -> String {
+    let created = emulator
+        .ok(
+            name,
+            "POST",
+            &format!("/domains/{domain_id}/fields"),
+            json!({ "name": name, "type": "Text" }),
+        )
+        .await;
+    string_at(&created, "fieldId", name)
+}
+
 /// The configurations the round trip is asserted over: every shape the model
 /// allows an `EventBridgeConfiguration` to take
 /// (`smithy_query(query="shape", shape="EventBridgeConfiguration,EventIncludedData,CaseEventIncludedData,RelatedItemEventIncludedData")`
@@ -56,8 +73,11 @@ async fn get(emulator: &Emulator, case: &str, domain_id: &str) -> Value {
 /// `caseData.fields` list of field identifiers and an optional
 /// `relatedItemData.includeContent` boolean). The rows differ along the boolean
 /// values, whether `includedData` is present, which of its two members are
-/// present, and how many field identifiers the list carries.
-fn configurations() -> Vec<(&'static str, Value)> {
+/// present, and how many field identifiers the list carries. Every id names a
+/// field the domain holds — the reserved system fields it is provisioned with,
+/// and the one `custom_field` the suite created — since a configuration naming
+/// a field that does not exist is refused.
+fn configurations(custom_field: &str) -> Vec<(&'static str, Value)> {
     vec![
         ("delivery off, no included data", json!({ "enabled": false })),
         ("delivery on, no included data", json!({ "enabled": true })),
@@ -77,7 +97,7 @@ fn configurations() -> Vec<(&'static str, Value)> {
                         "fields": [
                             { "id": "title" },
                             { "id": "customer_id" },
-                            { "id": "9c4f2b1e-0000-4000-8000-000000000001" }
+                            { "id": custom_field }
                         ]
                     }
                 }
@@ -113,10 +133,16 @@ fn configurations() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// An `includedData` naming `count` distinct field identifiers.
+/// An `includedData` naming `count` field identifiers, each one of the reserved
+/// system fields every domain is provisioned with — cycled over, since the cap
+/// under test is on how many identifiers the list carries and the model declares
+/// no distinctness for them.
 fn included_fields(count: usize) -> Value {
     let fields: Vec<Value> = (0..count)
-        .map(|index| json!({ "id": format!("field-{index}") }))
+        .map(|index| {
+            let (field_id, _, _) = RESERVED_SYSTEM_FIELDS[index % RESERVED_SYSTEM_FIELDS.len()];
+            json!({ "id": field_id })
+        })
         .collect();
     json!({ "caseData": { "fields": fields } })
 }
@@ -125,6 +151,7 @@ fn included_fields(count: usize) -> Value {
 async fn a_configuration_that_was_put_is_the_one_the_read_reports() {
     let emulator = Emulator::new();
     let domain_id = domain(&emulator, "event-configuration-round-trip").await;
+    let included = custom_field(&emulator, &domain_id, "event-configuration-field").await;
 
     // Nothing has been put yet: the domain exists, so the read answers with
     // delivery disabled rather than refusing.
@@ -136,7 +163,7 @@ async fn a_configuration_that_was_put_is_the_one_the_read_reports() {
 
     // Each row is put against the SAME domain in turn, so every read also
     // asserts the PUT replaced the row before it rather than merging into it.
-    for (case, configuration) in configurations() {
+    for (case, configuration) in configurations(&included) {
         let created = put(&emulator, case, &domain_id, &configuration).await;
         assert_eq!(
             created,

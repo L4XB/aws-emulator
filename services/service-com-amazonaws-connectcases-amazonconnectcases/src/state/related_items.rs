@@ -389,6 +389,33 @@ pub fn custom_fields_filter_too_complex(
     None
 }
 
+/// The modelled 400 one of a custom-item filter's clauses is refused with for the
+/// value it compares with, or `None` when every clause carries a value the
+/// service accepts.
+///
+/// The same rule a search of CASES applies to its own filter tree: the bounds
+/// belong to the comparison ([`field_filter_value_refusal`]), so a value too
+/// long for one search is too long for the other. Iterative over the tree
+/// [`custom_fields_filter_field_ids`] walks, and run only after
+/// [`custom_fields_filter_too_complex`] has bounded it.
+pub fn custom_fields_value_refusal(filter: &CustomFieldsFilter) -> Option<ValidationException> {
+    let mut pending: Vec<&CustomFieldsFilter> = vec![filter];
+    while let Some(clause) = pending.pop() {
+        match clause {
+            CustomFieldsFilter::Field(field) => {
+                if let Some(refusal) = field_filter_value_refusal(field) {
+                    return Some(refusal);
+                }
+            }
+            CustomFieldsFilter::Not(inner) => pending.push(inner),
+            CustomFieldsFilter::andAll(list) | CustomFieldsFilter::orAll(list) => {
+                pending.extend(list.iter());
+            }
+        }
+    }
+    None
+}
+
 /// Every field id a RESOLVED custom-item filter compares on, so they can be
 /// checked against the domain's own schema before anything is matched.
 /// Iterative, and run only after [`custom_fields_filter_too_complex`] has

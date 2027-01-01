@@ -59,3 +59,90 @@ pub fn with_case_parameters(
     }
     Ok(values)
 }
+
+/// The ARN namespace a Customer Profiles profile is addressed under, as the
+/// documented form of a `customer_id` value spells it: "you must provide the
+/// full customer profile ARN in this format:
+/// `arn:aws:profile:<region>:<account id>:domains/<profiles domain name>/profiles/<profile ID>`"
+/// (`smithy_query(query="doc", shape="CreateCase")`).
+const CUSTOMER_PROFILE_VENDOR: &str = "profile";
+
+/// The first segment of that ARN's resource: the Customer Profiles domain the
+/// profile belongs to.
+const CUSTOMER_PROFILE_DOMAINS: &str = "domains";
+
+/// The segment addressing the profile itself within that domain.
+const CUSTOMER_PROFILE_PROFILES: &str = "profiles";
+
+/// Whether `value` is the full customer profile ARN a `customer_id` value has to
+/// be: an ARN of the Customer Profiles namespace whose resource addresses one
+/// profile of one profiles domain.
+///
+/// The ARN is read through the one parse every service of this tree reads one
+/// with ([`::service_common::arn`]), so what counts as an ARN here is what
+/// counts as one everywhere else; the form its resource takes is this field's
+/// own documented one.
+pub fn is_customer_profile_arn(value: &str) -> bool {
+    let Some(arn) = ::service_common::arn::parse(value) else {
+        return false;
+    };
+    if arn.vendor != CUSTOMER_PROFILE_VENDOR {
+        return false;
+    }
+    let mut segments = arn.resource.split('/');
+    matches!(
+        (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ),
+        (
+            Some(CUSTOMER_PROFILE_DOMAINS),
+            Some(profiles_domain),
+            Some(CUSTOMER_PROFILE_PROFILES),
+            Some(profile),
+            None,
+        ) if !profiles_domain.is_empty() && !profile.is_empty()
+    )
+}
+
+/// The sentence a write is refused with for a value that is not a valid value of
+/// the field it writes: the fixed text and the field id the value was written
+/// against, which is what tells a client which of the values it sent to fix.
+pub fn invalid_field_value(field_id: &str) -> String {
+    format!("Invalid value for field: {field_id}.")
+}
+
+/// The first field among `written` whose value is not a valid value OF THAT
+/// FIELD, or `None` when every value is one the field accepts.
+///
+/// A field's declared `FieldType` says which union variant its values take,
+/// which [`Domain::mismatched_field_value`] holds every write to; this is the
+/// other half — the values of the declared type that the FIELD still does not
+/// accept. Today that is the case's customer reference, whose values the service
+/// documents as the full profile ARN of a Customer Profiles profile
+/// ([`is_customer_profile_arn`]) and nothing else; every other field accepts
+/// every value of its declared type, so a write against one is not judged here.
+pub fn invalidly_written_field<'a, I>(written: I) -> Option<String>
+where
+    I: IntoIterator<Item = (&'a str, &'a FieldValueUnion)>,
+{
+    written.into_iter().find_map(|(field_id, value)| {
+        (field_id == CASE_CUSTOMER_FIELD_ID && !customer_reference_is_valid(value))
+            .then(|| field_id.to_string())
+    })
+}
+
+/// Whether one value written for the case's customer reference is a valid value
+/// of that field. The union's own empty member is how a field is cleared rather
+/// than a reference to a profile, so it names none and is accepted; a value of
+/// any other variant is not a value of the field's declared `Text` type at all,
+/// which the type check every write path applies refuses in its own words.
+fn customer_reference_is_valid(value: &FieldValueUnion) -> bool {
+    match value {
+        FieldValueUnion::stringValue(text) => is_customer_profile_arn(text),
+        _ => true,
+    }
+}

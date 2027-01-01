@@ -249,6 +249,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A layout PLACES each field it references, so one field id across the
+        // whole content — both panels, every section and every field group —
+        // places that field in two places at once, which says two things about
+        // where it belongs rather than one. The repeats are refused naming
+        // themselves, in the same frame an unresolvable reference is named in.
+        let duplicates = crate::state::duplicate_ids(referenced.iter().map(String::as_str));
+        if !duplicates.is_empty() {
+            return Err(CreateLayoutErrorModeled::ValidationException(
+                crate::state::duplicate_fields_in("content", &duplicates),
+            )
+            .into());
+        }
 
         let layout_id = crate::state::new_id();
         let layout_arn = crate::state::layout_arn(&region, &input.domain_id, &layout_id);

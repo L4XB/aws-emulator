@@ -222,6 +222,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
             );
         }
+        // A field value a clause compares with is held to the lengths the
+        // service accepts for one — the tighter bound on a containment term, and
+        // the bound on a field value's text every path carrying one applies — so
+        // a value past either is refused rather than answered with an empty
+        // page. The walk is bounded by `filter_too_complex`, which has already
+        // run.
+        if let Some(refusal) = input.filter.as_ref().and_then(filter_value_refusal) {
+            return Err(SearchCasesErrorModeled::ValidationException(refusal).into());
+        }
         // The page size is settled here too, with the other bounds: the model
         // documents this listing's own default (25) and ranges `maxResults` at
         // `1..100`, so a size outside that range is refused rather than
@@ -617,6 +626,30 @@ fn filter_too_complex(filter: &CaseFilter) -> Option<String> {
                 }
                 pending.extend(list.iter().map(|clause| (clause, depth + 1)));
             }
+        }
+    }
+    None
+}
+
+/// The modelled 400 one of this filter's clauses is refused with for the value it compares
+/// with, or `None` when every clause carries a value the service accepts.
+///
+/// Iterative over the same tree [`filter_field_ids`] walks, and run only after
+/// [`filter_too_complex`] has bounded it; each clause is judged by the one check every
+/// search of this service holds a compared value to
+/// ([`crate::state::field_filter_value_refusal`]).
+fn filter_value_refusal(filter: &CaseFilter) -> Option<ValidationException> {
+    let mut pending: Vec<&CaseFilter> = vec![filter];
+    while let Some(clause) = pending.pop() {
+        match clause {
+            CaseFilter::Field(field) => {
+                if let Some(refusal) = crate::state::field_filter_value_refusal(field) {
+                    return Some(refusal);
+                }
+            }
+            CaseFilter::Tag(_) => {}
+            CaseFilter::Not(inner) => pending.push(inner),
+            CaseFilter::andAll(list) | CaseFilter::orAll(list) => pending.extend(list.iter()),
         }
     }
     None

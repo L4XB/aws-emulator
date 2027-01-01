@@ -245,7 +245,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchCreateRelate
         // "This operation supports only the Comment related item type", and
         // "the content isn't comment content" fails the whole request: the
         // content is one value applied to every case, so it is judged once, and
-        // the refusal names the type the request asked for.
+        // the refusal names the type the request asked for. Judged BEFORE the
+        // bounds below, since a content this operation does not serve is refused
+        // for being that content whatever the values inside it are.
         if !matches!(input.content, RelatedItemInputContent::Comment(_)) {
             return Err(BatchCreateRelatedItemErrorModeled::ValidationException(
                 crate::state::related_item_type_not_supported(
@@ -253,6 +255,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchCreateRelate
                 ),
             )
             .into());
+        }
+        // The one bound on this body the model does not state: the length of
+        // the text a field value writes against a field. Measured before any
+        // case is resolved, so a value past it attaches nothing to any of the
+        // cases the request addressed.
+        if let Some(refusal) = crate::state::related_item_content_value_refusal(&input.content) {
+            return Err(BatchCreateRelatedItemErrorModeled::ValidationException(refusal).into());
         }
         let item_type = crate::state::related_item_content_type(&input.content);
 

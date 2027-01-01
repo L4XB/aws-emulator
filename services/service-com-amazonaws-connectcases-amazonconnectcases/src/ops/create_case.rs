@@ -249,6 +249,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
                 CreateCaseErrorModeled::ValidationException(ValidationException { message }).into(),
             );
         }
+        // The one bound on this body the model does not state: the length of the
+        // text a field value writes against a field. Held here for the same
+        // reason the list is — before anything is resolved or stored, so a value
+        // past it creates nothing.
+        if let Some(refusal) = crate::state::written_field_value_refusal(
+            written_fields.iter().map(|field| &field.value),
+        ) {
+            return Err(CreateCaseErrorModeled::ValidationException(refusal).into());
+        }
 
         let performed_by = input.performed_by.clone();
 

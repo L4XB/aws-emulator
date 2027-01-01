@@ -413,10 +413,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // The definition this build will have PRODUCED when it completes, composed HERE out of
         // what it runs on: the corrections a repair applies, on top of the definition the start
-        // was given ([`crate::state::built_policy_definition`]). Fixed by the START like
+        // was given, together with the LOG of that work
+        // ([`crate::state::built_policy_definition_and_log`]). Fixed by the START like
         // everything else a build is run on, so what a completed build publishes is what it was
         // started with built and a later write to the policy's draft leaves it as it was.
-        let definition = crate::state::built_policy_definition(
+        let (definition, build_log) = crate::state::built_policy_definition_and_log(
             repair_annotations(&input.source_content),
             definition.as_ref(),
         );
@@ -449,6 +450,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             annotations: Vec::new(),
             annotations_updated_at: now,
             scenarios,
+            build_log,
             created_at: now,
             updated_at: now,
         };

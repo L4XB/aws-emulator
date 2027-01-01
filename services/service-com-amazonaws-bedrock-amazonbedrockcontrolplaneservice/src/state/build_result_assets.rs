@@ -19,6 +19,11 @@ use crate::ops::types::{
 
 use super::*;
 
+/// `AutomatedReasoningPolicyBuildResultAssetType$BUILD_LOG` — the asset the record of what a
+/// build did to the definition it ran on is published under
+/// ([`AutomatedReasoningPolicyBuildWorkflowRecord::published_build_log`]).
+pub const BUILD_RESULT_ASSET_BUILD_LOG: &str = "BUILD_LOG";
+
 /// `AutomatedReasoningPolicyBuildResultAssetType$POLICY_DEFINITION` — the asset a build
 /// publishes the policy definition it produced under
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildResultAssetType")`).
@@ -154,28 +159,45 @@ impl AutomatedReasoningPolicyBuildDocumentRecord {
     }
 }
 
-/// The manifest of `workflow`: one entry per asset that build HAS published, so the catalogue
-/// lists exactly the assets a read of this workflow's assets answers with.
+/// The manifest of `workflow`: one entry per ARTIFACT that build has published, each carrying the
+/// name of the file the artifact is published as, so the catalogue lists exactly the assets a
+/// read of this workflow's assets answers with.
 ///
-/// The manifest is "a catalog of all assets that can be retrieved, including their types,
-/// names, and identifiers"
-/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildResultAssets")`), so an
-/// asset this build produced none of is an asset the catalogue does not name — a build still
-/// running has published nothing at all, and a completed one publishes the definition it ran
-/// on, the quality of that definition, the scenarios it generated and each document it ran on.
-/// The entries are stated in the order
-/// `AutomatedReasoningPolicyBuildResultAssetType` declares those types, with one entry per
-/// source document in the order the start carried them; `assetName` and `assetId` are stated
-/// for the one asset type a workflow may hold several of, since they are what tells those
-/// several apart.
+/// The manifest is "a catalog of all assets that can be retrieved, including their types, names,
+/// and identifiers"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildResultAssets")`), and an
+/// entry "describ[es] one artifact produced by the build workflow" with `assetName` "a
+/// human-readable name for the asset … [which] helps identify specific documents or reports
+/// within the workflow results" and `assetId` the identifier to "use … when requesting specific
+/// assets through the API"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildResultAssetManifestEntry")`).
+/// So every entry names the artifact's own file ([`asset_file_name`]) and an artifact a workflow
+/// may hold SEVERAL of also states the id that addresses it, while an artifact there is only one
+/// of needs none — a read of it is addressed by its type alone.
+///
+/// An asset this build produced none of is an asset the catalogue does not name: a build still
+/// running has published nothing at all, and what a completed one published follows from the work
+/// its own `buildWorkflowType` names — a build that BUILT the policy publishes the log of the
+/// mutations it made, the definition it produced, the analysis of that definition's quality and
+/// each document it ran on, while the one type whose work is to GENERATE SCENARIOS publishes the
+/// definition it ran on and the scenario set it generated
+/// ([`AutomatedReasoningPolicyBuildWorkflowRecord::published_build_log`],
+/// [`AutomatedReasoningPolicyBuildWorkflowRecord::analysed_definition`]). RECORDED behaviour: the
+/// entries are stated in `assetName` order, so one catalogue reads the same however its artifacts
+/// were produced.
 #[must_use]
 pub fn build_result_asset_manifest(
     workflow: &AutomatedReasoningPolicyBuildWorkflowRecord,
 ) -> AutomatedReasoningPolicyBuildResultAssetManifest {
     let mut entries: Vec<AutomatedReasoningPolicyBuildResultAssetManifestEntry> = Vec::new();
+    if workflow.published_build_log().is_some() {
+        entries.push(asset_entry(BUILD_RESULT_ASSET_BUILD_LOG));
+    }
     if workflow.built_definition().is_some() {
-        entries.push(asset_entry(BUILD_RESULT_ASSET_QUALITY_REPORT));
         entries.push(asset_entry(BUILD_RESULT_ASSET_POLICY_DEFINITION));
+    }
+    if workflow.analysed_definition().is_some() {
+        entries.push(asset_entry(BUILD_RESULT_ASSET_QUALITY_REPORT));
     }
     if !workflow.generated_scenarios().is_empty() {
         entries.push(asset_entry(BUILD_RESULT_ASSET_POLICY_SCENARIOS));
@@ -184,36 +206,71 @@ pub fn build_result_asset_manifest(
         for document in &workflow.documents {
             entries.push(AutomatedReasoningPolicyBuildResultAssetManifestEntry {
                 asset_type: BUILD_RESULT_ASSET_SOURCE_DOCUMENT.to_string(),
+                // A source document is published under its own name, which is what tells the
+                // several documents one workflow may hold apart, beside the `assetId` that
+                // addresses each of them.
                 asset_name: Some(document.name.clone()),
                 asset_id: Some(document.asset_id.clone()),
             });
         }
     }
+    // Stable, so two artifacts published under one name keep the order the build produced them
+    // in.
+    entries.sort_by(|left, right| left.asset_name.cmp(&right.asset_name));
     AutomatedReasoningPolicyBuildResultAssetManifest { entries }
 }
 
-/// A manifest entry for an asset type a workflow holds ONE of: `assetName` and `assetId` are
-/// what tell several assets of one type apart, so an asset there is only one of states neither
-/// (both members are optional, "if applicable").
+/// A manifest entry for an asset type a workflow holds ONE of: the artifact's own file name, and
+/// no `assetId` — the id is what tells several assets of one type apart, so an asset there is
+/// only one of states none (both members are optional, "if applicable").
 fn asset_entry(asset_type: &str) -> AutomatedReasoningPolicyBuildResultAssetManifestEntry {
     AutomatedReasoningPolicyBuildResultAssetManifestEntry {
         asset_type: asset_type.to_string(),
-        asset_name: None,
+        asset_name: asset_file_name(asset_type).map(str::to_string),
         asset_id: None,
+    }
+}
+
+/// The file an artifact of `asset_type` is published as, as the manifest names it.
+///
+/// RECORDED behaviour: each artifact a build produces is published as a JSON document named for
+/// what it holds — the build log as the log of the mutations the build made, the policy
+/// definition as the policy, the quality report as the report, and the scenario set as the
+/// scenarios. An asset type a workflow may hold several of is named by the artifact itself rather
+/// than from here (a source document by its own `documentName`), and an asset type no build of
+/// this emulator publishes has no file at all.
+#[must_use]
+pub fn asset_file_name(asset_type: &str) -> Option<&'static str> {
+    match asset_type {
+        BUILD_RESULT_ASSET_BUILD_LOG => Some("mutation_log.json"),
+        BUILD_RESULT_ASSET_POLICY_DEFINITION => Some("policy.json"),
+        BUILD_RESULT_ASSET_QUALITY_REPORT => Some("quality_report.json"),
+        BUILD_RESULT_ASSET_POLICY_SCENARIOS => Some("scenarios.json"),
+        _ => None,
     }
 }
 
 /// The policy definition a completed build PUBLISHES as its `POLICY_DEFINITION` asset: the
 /// definition it ran on, in the form every read of a definition publishes one in
-/// ([`super::policy_definition_content`]), with each rule stating its human-readable form.
+/// ([`super::policy_definition_content`]), with each rule stating its logic BOTH ways the shape
+/// states it.
 ///
-/// `alternateExpression` is "the human-readable form of the rule expression"
-/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionRule")`), which a rule
-/// a writer spelled may carry or leave out while a build PUBLISHES one for each of its rules, so
-/// a rule carrying none states its own expression as its human-readable form. What the SCENARIOS
-/// of that same build state is a different thing — one world each rule admits, rendered in
-/// formal logic and in words ([`super::generated_policy_scenarios`]) — so neither reading is
-/// taken from the other.
+/// A rule's `expression` is "the formal logic expression of the rule" and its
+/// `alternateExpression` "the human-readable form of the rule expression, often in natural
+/// language or simplified notation"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionRule")`), so a published
+/// rule states two DIFFERENT renderings of one condition rather than one text twice: the formal
+/// expression laid out over the lines its nesting has, and the sentence that condition reads as
+/// ([`super::policy_rendering`]). The human-readable form a rule's WRITER spelled stands as
+/// written — it is that rule's own — and one the writer left out is rendered from the rule's
+/// logic, since a build publishes one for each of its rules. A rule whose text this service does
+/// not read as formal logic is published exactly as written, in both members, and one whose logic
+/// is read but which this rendering has no words for states its laid-out expression in both: a
+/// sentence about logic nothing read would be a reading nothing performed.
+///
+/// What the SCENARIOS of that same build state is a different thing — one world each rule admits,
+/// rendered in formal logic and in words ([`super::generated_policy_scenarios`]) — so neither
+/// reading is taken from the other.
 ///
 /// This is the published ASSET rather than the stored definition: the definition a read of the
 /// policy's own revision exports is the one it was written with, since that document is what its
@@ -224,8 +281,16 @@ pub fn published_build_definition(
 ) -> AutomatedReasoningPolicyDefinition {
     let mut published = policy_definition_content(Some(definition));
     for rule in published.rules.iter_mut().flatten() {
+        // The formal layout first, so a rule that states no human-readable form of its own and
+        // whose condition this service has no words for states the one text in both members.
+        if let Some(laid_out) = super::rule_expression_layout(&rule.expression) {
+            rule.expression = laid_out;
+        }
         if rule.alternate_expression.is_none() {
-            rule.alternate_expression = Some(rule.expression.clone());
+            rule.alternate_expression = Some(
+                super::rule_expression_in_words(&rule.expression)
+                    .unwrap_or_else(|| rule.expression.clone()),
+            );
         }
     }
     published
@@ -334,12 +399,17 @@ fn count_of(held: usize) -> i32 {
 /// policy may be addressing multiple unrelated concerns"
 /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionQualityReport")`).
 ///
-/// Each group states the variables its rules are written over and the ids of those rules. A
-/// rule that names no variable the definition declares is in no group: it operates on no
-/// variable, so it makes no set of them separate from another. Groups are reported only where
-/// there are TWO or more of them, because one group is one set of variables rather than
-/// separate sets — a policy whose every rule is connected to every other has no disjoint set
-/// to report.
+/// Each group states the variables its rules are written over and the ids of those rules, both in
+/// the order the DEFINITION states them, so the report reads in the order the definition does
+/// rather than in the order the grouping merged them. A rule that names no variable the
+/// definition declares is in no group: it operates on no variable, so it makes no set of them
+/// separate from another.
+///
+/// EVERY group is reported, the single group of a policy whose rules are all connected included:
+/// a group is a set of rules "all operating on the same set of variables"
+/// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDisjointRuleSet")`), which is a
+/// reading of the policy a report states whether or not there is a second one to contrast it
+/// with.
 fn disjoint_rule_sets(
     rules: &[AutomatedReasoningPolicyDefinitionRule],
     variables: &[AutomatedReasoningPolicyDefinitionVariable],
@@ -372,9 +442,6 @@ fn disjoint_rule_sets(
         separate.push((merged_variables, merged_rules));
         groups = separate;
     }
-    if groups.len() < 2 {
-        return Vec::new();
-    }
     // The groups in the order the DEFINITION states their first rule, so the report reads in the
     // order the definition does rather than in the order the grouping merged them.
     groups.sort_by_key(|(_, group_rules)| {
@@ -386,10 +453,13 @@ fn disjoint_rule_sets(
     groups
         .into_iter()
         .map(|(group_variables, group_rules)| AutomatedReasoningPolicyDisjointRuleSet {
-            variables: group_variables.into_iter().collect(),
-            // The rules of a group in the order the DEFINITION states them, so the report reads
-            // in the order the definition does rather than in the order the grouping merged
-            // them.
+            // The variables of a group in the order the DEFINITION declares them, as its rules
+            // are stated in the order the definition states them.
+            variables: variables
+                .iter()
+                .filter(|variable| group_variables.contains(&variable.name))
+                .map(|variable| variable.name.clone())
+                .collect(),
             rules: rules
                 .iter()
                 .filter(|rule| group_rules.contains(&rule.id))

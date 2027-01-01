@@ -249,13 +249,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// that type.
 ///
 /// Each asset is read off what the build RAN ON and what it PRODUCED, which is what makes the
-/// assets of a completed build the assets a later read of that same workflow still answers with:
+/// assets of a completed build the assets a later read of that same workflow still answers with —
+/// and which of them it published follows from the work its own `buildWorkflowType` names, since a
+/// build that generates this policy's scenarios applies no correction to the policy and analyses
+/// none of it:
 ///
 /// * `POLICY_DEFINITION` is the definition the build ran on, published as a build publishes one
 ///   ([`crate::state::published_build_definition`]), so the definition an import was started
 ///   from is the definition its completed build reports;
-/// * `QUALITY_REPORT` is the analysis of that same definition
-///   ([`crate::state::definition_quality_report`]);
+/// * `BUILD_LOG` is the record of what a build of the POLICY did to that definition — one entry
+///   per correction it processed
+///   ([`crate::state::AutomatedReasoningPolicyBuildWorkflowRecord::published_build_log`]);
+/// * `QUALITY_REPORT` is the analysis of the definition such a build produced
+///   ([`crate::state::AutomatedReasoningPolicyBuildWorkflowRecord::analysed_definition`],
+///   [`crate::state::definition_quality_report`]);
 /// * `POLICY_SCENARIOS` is the scenario set a scenario-generating build generated out of it —
 ///   the very set `GetAutomatedReasoningPolicyNextScenario` walks one at a time
 ///   ([`crate::state::AutomatedReasoningPolicyBuildWorkflowRecord::generated_scenarios`]), so
@@ -265,12 +272,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// * `ASSET_MANIFEST` catalogues exactly the assets above that this workflow holds
 ///   ([`crate::state::build_result_asset_manifest`]).
 ///
-/// The remaining asset types of `AutomatedReasoningPolicyBuildResultAssetType` — the build log,
-/// the generated test cases and the fidelity report — are the products of work this emulator
-/// runs none of: a log of the natural-language processing of a document, the test cases drawn
-/// from that processing, and the coverage and accuracy of a policy against the documents it was
-/// extracted from. No build of this emulator produces one, so no workflow holds one and the
-/// manifest names none; reporting any of them would be a reading of work nothing performed.
+/// The remaining asset types of `AutomatedReasoningPolicyBuildResultAssetType` — the generated
+/// test cases and the fidelity report — are the products of work this emulator runs none of: the
+/// test cases drawn from the natural-language processing of a document, and the coverage and
+/// accuracy of a policy against the documents it was extracted from. No build of this emulator
+/// produces one, so no workflow holds one and the manifest names none; reporting either of them
+/// would be a reading of work nothing performed.
 fn published_asset(
     input: &GetAutomatedReasoningPolicyBuildWorkflowResultAssetsInput,
     workflow: &crate::state::AutomatedReasoningPolicyBuildWorkflowRecord,
@@ -282,8 +289,11 @@ fn published_asset(
                 crate::state::published_build_definition(definition),
             ))
         }
+        crate::state::BUILD_RESULT_ASSET_BUILD_LOG => Some(
+            AutomatedReasoningPolicyBuildResultAssets::buildLog(workflow.published_build_log()?),
+        ),
         crate::state::BUILD_RESULT_ASSET_QUALITY_REPORT => {
-            let definition = workflow.built_definition()?;
+            let definition = workflow.analysed_definition()?;
             Some(AutomatedReasoningPolicyBuildResultAssets::qualityReport(
                 crate::state::definition_quality_report(definition),
             ))

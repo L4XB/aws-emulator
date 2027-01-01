@@ -594,6 +594,16 @@ pub struct AutomatedReasoningPolicyBuildWorkflowRecord {
     /// number of workflows one policy may hold is bounded by
     /// [`MAX_BUILD_WORKFLOWS_PER_POLICY`].
     pub scenarios: Vec<AutomatedReasoningPolicyScenario>,
+    /// The workflow's BUILD LOG: one entry per correction this build processed, stating the
+    /// mutations of the definition it performed ([`super::policy_build_log`]), which a completed
+    /// build publishes as its `BUILD_LOG` result asset ([`Self::published_build_log`]).
+    ///
+    /// Fixed by the START, like everything else a build is run on and produces: the log is made
+    /// by the same composition that made [`Self::definition`]
+    /// ([`built_policy_definition_and_log`]), so what the log reports as done to the definition is
+    /// what the definition shows. A build that processed no correction holds the EMPTY log, as a
+    /// build of a kind that generates no scenarios holds the empty scenario set.
+    pub build_log: Vec<AutomatedReasoningPolicyBuildLogEntry>,
     pub created_at: SystemTime,
     /// When the workflow last changed: the start instant until the clock moves its status.
     pub updated_at: SystemTime,
@@ -666,6 +676,54 @@ impl AutomatedReasoningPolicyBuildWorkflowRecord {
         } else {
             &[]
         }
+    }
+
+    /// The build log this build HAS published: the record of what it did to the definition it ran
+    /// on ([`Self::build_log`]) once the build has run to completion, and nothing at all before
+    /// that — on the same terms, and for the same reason, as [`Self::generated_scenarios`].
+    ///
+    /// A build that MUTATES the policy published one: the log is the log of those mutations, so a
+    /// build whose work changes nothing about the policy published none
+    /// ([`Self::generates_policy_scenarios`]). A build that mutates the policy and happened to
+    /// apply no correction published a log with no entries rather than no log at all: it is
+    /// "detailed logging information about the policy build process"
+    /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildLog")`), which that build
+    /// performed.
+    #[must_use]
+    pub fn published_build_log(&self) -> Option<AutomatedReasoningPolicyBuildLog> {
+        (self.has_result_assets() && !self.generates_policy_scenarios()).then(|| {
+            AutomatedReasoningPolicyBuildLog {
+                entries: self.build_log.clone(),
+            }
+        })
+    }
+
+    /// The definition whose own QUALITY this build analysed, which is what its quality report
+    /// reports on ([`super::definition_quality_report`]): the definition a build that BUILT the
+    /// policy produced, and nothing at all for a build whose work is to generate scenarios over a
+    /// definition it leaves as it found it ([`Self::generates_policy_scenarios`]).
+    ///
+    /// The report is "a comprehensive analysis of the quality and completeness of an Automated
+    /// Reasoning policy definition"
+    /// (`smithy_query(query="shape",shape="AutomatedReasoningPolicyDefinitionQualityReport")`), so
+    /// the build that publishes one is the build that produced the definition it analyses.
+    #[must_use]
+    pub fn analysed_definition(&self) -> Option<&AutomatedReasoningPolicyDefinition> {
+        self.built_definition()
+            .filter(|_| !self.generates_policy_scenarios())
+    }
+
+    /// Whether this build's work is to GENERATE this policy's test SCENARIOS rather than to build
+    /// the policy itself, which is what its `buildWorkflowType` names
+    /// ([`BUILD_WORKFLOW_TYPE_GENERATE_POLICY_SCENARIOS`]).
+    ///
+    /// Such a build runs ON a definition and generates scenarios out of it: it applies no
+    /// correction to the policy and analyses none of it, so the artifacts it publishes are the
+    /// definition it ran on and the scenarios it generated rather than the artifacts a build of
+    /// the policy publishes.
+    #[must_use]
+    pub fn generates_policy_scenarios(&self) -> bool {
+        self.workflow_type == BUILD_WORKFLOW_TYPE_GENERATE_POLICY_SCENARIOS
     }
 
     /// Materialise every status transition the clock has already made due at `now`: the

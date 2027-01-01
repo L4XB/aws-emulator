@@ -10,10 +10,11 @@
 //!
 //! 1. **An asset is read off what the build ran on**: over every
 //!    `AutomatedReasoningPolicyBuildResultAssetType` the model admits, a completed build answers
-//!    the asset it produced under that type — the policy definition it ran on, the analysis of
-//!    that definition's quality, the scenarios a scenario-generating build generated, each
-//!    source document it ran on, and the manifest that catalogues exactly those — and is refused
-//!    `ResourceNotFoundException` for a type it produced nothing under.
+//!    the asset it produced under that type — the log of the mutations it made, the policy
+//!    definition it ran on, the analysis of that definition's quality, the scenarios a
+//!    scenario-generating build generated, each source document it ran on, and the manifest that
+//!    catalogues exactly those — and is refused `ResourceNotFoundException` for a type it produced
+//!    nothing under.
 //! 2. **The published definition is the one the build ran on**: over a definition carried by the
 //!    build's own `sourceContent`, one held as the policy's draft, and policies stating one and
 //!    three rules, the `POLICY_DEFINITION` asset mirrors the definition that build was started
@@ -517,7 +518,8 @@ async fn a_completed_build_publishes_the_assets_it_produced() {
     // (`smithy_query(query="shape",shape="AutomatedReasoningPolicyBuildResultAssets")`), and
     // `None` for an asset type no build of this emulator produces.
     let served: &[(&str, Option<&str>)] = &[
-        ("BUILD_LOG", None),
+        // A build of the POLICY published the log of the mutations it made.
+        ("BUILD_LOG", Some("buildLog")),
         ("QUALITY_REPORT", Some("qualityReport")),
         ("POLICY_DEFINITION", Some("policyDefinition")),
         ("GENERATED_TEST_CASES", None),
@@ -545,15 +547,17 @@ async fn a_completed_build_publishes_the_assets_it_produced() {
         }
     }
 
-    // The manifest catalogues exactly the assets this workflow holds, in the order the asset
-    // type enum declares them, naming the one asset type a workflow may hold several of.
+    // The manifest catalogues exactly the assets this workflow holds, each named by the file its
+    // artifact is published as and in `assetName` order, with the `assetId` that addresses the one
+    // asset type a workflow may hold several of.
     let read = result_assets(&emu, &policy_arn, &id, "ASSET_MANIFEST", None).await;
     let manifest = asset_of("manifest", &read, &policy_arn, &id, "assetManifest");
     assert_eq!(
         manifest.get("entries"),
         Some(&json!([
-            { "assetType": "QUALITY_REPORT" },
-            { "assetType": "POLICY_DEFINITION" },
+            { "assetType": "BUILD_LOG", "assetName": "mutation_log.json" },
+            { "assetType": "POLICY_DEFINITION", "assetName": "policy.json" },
+            { "assetType": "QUALITY_REPORT", "assetName": "quality_report.json" },
             { "assetType": "SOURCE_DOCUMENT", "assetName": "returns.txt", "assetId": asset_id },
         ])),
         "case \"manifest\": the catalogue must name exactly the assets this build published, \

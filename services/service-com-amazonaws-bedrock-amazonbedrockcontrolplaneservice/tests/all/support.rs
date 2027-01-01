@@ -1014,6 +1014,7 @@ pub fn seed_build_workflow(
         annotations: Vec::new(),
         annotations_updated_at: created_at,
         scenarios: Vec::new(),
+        build_log: Vec::new(),
         created_at,
         updated_at: created_at,
     };

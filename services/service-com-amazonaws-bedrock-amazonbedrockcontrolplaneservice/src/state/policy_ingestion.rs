@@ -17,7 +17,8 @@
 use std::collections::BTreeSet;
 
 use crate::ops::types::{
-    AutomatedReasoningPolicyAnnotation, AutomatedReasoningPolicyDefinition,
+    AutomatedReasoningPolicyAnnotation, AutomatedReasoningPolicyBuildLogEntry,
+    AutomatedReasoningPolicyDefinition,
 };
 
 use super::policy_repair::compose_repair_annotations;
@@ -58,17 +59,35 @@ pub fn built_policy_definition(
     annotations: &[AutomatedReasoningPolicyAnnotation],
     definition: Option<&AutomatedReasoningPolicyDefinition>,
 ) -> Option<AutomatedReasoningPolicyDefinition> {
+    built_policy_definition_and_log(annotations, definition).0
+}
+
+/// The definition a build produces ([`built_policy_definition`]) together with the LOG of the
+/// work that produced it: one entry per correction the build processed, stating the mutations of
+/// the definition it performed ([`super::policy_build_log`]).
+///
+/// The two are made together because they are two readings of ONE piece of work: a correction
+/// recorded as applied is a correction the definition carries, so deriving the log anywhere else
+/// could report a step the definition does not show.
+#[must_use]
+pub fn built_policy_definition_and_log(
+    annotations: &[AutomatedReasoningPolicyAnnotation],
+    definition: Option<&AutomatedReasoningPolicyDefinition>,
+) -> (
+    Option<AutomatedReasoningPolicyDefinition>,
+    Vec<AutomatedReasoningPolicyBuildLogEntry>,
+) {
     if annotations.is_empty() {
-        return definition.cloned();
+        return (definition.cloned(), Vec::new());
     }
     let mut composed = policy_definition_content(definition);
-    compose_repair_annotations(&mut composed, annotations);
+    let log = compose_repair_annotations(&mut composed, annotations);
     // A build that was given no definition and whose corrections added nothing to one has
     // produced none, so it publishes none rather than an empty document.
     if definition.is_none() && !declares_logic(&composed) {
-        return None;
+        return (None, log);
     }
-    Some(composed)
+    (Some(composed), log)
 }
 
 /// Whether `definition` declares anything at all — a custom type, a variable or a rule — which is

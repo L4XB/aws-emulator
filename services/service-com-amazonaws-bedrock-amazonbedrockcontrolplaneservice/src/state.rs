@@ -236,6 +236,7 @@ use crate::ops::types::{
     AdvancedPromptOptimizationInputConfig, AdvancedPromptOptimizationJobSummary,
     AdvancedPromptOptimizationOutputConfig,
     AutomatedReasoningPolicyAnnotation,
+    AutomatedReasoningPolicyBuildLog, AutomatedReasoningPolicyBuildLogEntry,
     AutomatedReasoningPolicyDefinition, AutomatedReasoningPolicyScenario,
     AutomatedReasoningPolicyTestCase,
     AutomatedReasoningPolicyTestResult, CustomModelDataSource,
@@ -393,6 +394,16 @@ pub use policy_scenarios::*;
 /// enumerating the worlds — the assignments of the policy's own variables — that satisfy it.
 mod policy_logic;
 pub use policy_logic::*;
+
+/// RENDERING one rule of an Automated Reasoning policy: the formal expression laid out, and the
+/// same condition in words — the two forms a published rule states its logic in.
+mod policy_rendering;
+pub use policy_rendering::*;
+
+/// The BUILD LOG of an Automated Reasoning policy build workflow: what the build did to the
+/// definition it ran on, one entry per correction it processed.
+mod policy_build_log;
+pub use policy_build_log::*;
 
 /// The RESULT ASSETS of an Automated Reasoning policy build workflow: the artifacts a completed
 /// build has published, the catalogue that lists them, and the quality report one of them is.

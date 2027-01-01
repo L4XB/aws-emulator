@@ -145,11 +145,10 @@ async fn a_cluster_reports_the_service_cidr_it_was_assigned() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the OIDC issuer a cluster publishes carries the service endpoint's HOST under the
-// `oidc.` label EKS publishes a cluster's provider at — with no port, no userinfo, no query
-// and no fragment — followed by the `/id/<32 hex characters>` path EKS publishes a cluster's
-// issuer at, because the member is the identity every consumer keys the cluster's OpenID
-// Connect provider on.
+// RULE: the OIDC issuer a cluster publishes carries an ADDRESS THIS EMULATOR ANSWERS ON —
+// the `host[:port]` of the endpoint the create reached, with no userinfo, no query and no
+// fragment — followed by the `/id/<32 hex characters>` path EKS publishes a cluster's issuer
+// at, because the member is an address every consumer of it FETCHES.
 // ---------------------------------------------------------------------------
 
 /// One `CreateCluster` addressed at `host`, which is the endpoint the creating client
@@ -181,17 +180,17 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
     let router = emulator();
 
     // The rows span how a client addresses this emulator: a loopback literal with a
-    // port, a loopback NAME on another port, a bracketed IPv6 literal (which no label
-    // composes onto, so the name reserved for the loopback interface stands for it)
+    // port, a loopback NAME on another port, a bracketed IPv6 literal (which no client
+    // dials a name at, so the name reserved for the loopback interface stands for it)
     // and, as the boundary, a client that resolves AWS's own hostnames and reached this
     // service's regional endpoint, which names no address of this emulator at all, so the
     // host a deployment served nowhere reports for itself stands.
     // (case, the host addressed, the issuer authority it publishes)
     let rows: [(&str, &str); 4] = [
-        ("127.0.0.1:45923", "oidc.127.0.0.1"),
-        ("localhost:9297", "oidc.localhost"),
-        ("[::1]:9297", "oidc.localhost"),
-        ("eks.us-west-2.amazonaws.com", "oidc.emulator.invalid"),
+        ("127.0.0.1:45923", "localhost:45923"),
+        ("localhost:9297", "localhost:9297"),
+        ("[::1]:9297", "localhost:9297"),
+        ("eks.us-west-2.amazonaws.com", "emulator.invalid"),
     ];
 
     for (index, (host, issuer_host)) in rows.iter().enumerate() {
@@ -225,9 +224,9 @@ async fn the_oidc_issuer_names_the_endpoint_the_create_reached() {
             "case {host:?}: the issuer's last segment must be the cluster's 32-hex \
              resource id, got {resource_id:?}"
         );
-        // The published authority carries no userinfo, query or fragment: a URL a consumer
-        // keys a provider on carries a host and a path and nothing else. The prefix asserted
-        // above is the whole authority, so the absence of a port is pinned by it too.
+        // The published authority carries no userinfo, query or fragment: what is left is the
+        // `host[:port]` a relying party dials and the path it appends to. The prefix asserted
+        // above is the whole authority, so the port it names is pinned by it too.
         for forbidden in ['@', '?', '#'] {
             assert!(
                 !issuer.contains(forbidden),

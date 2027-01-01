@@ -58,9 +58,10 @@ const CERTIFICATE_VALIDITY_DAYS: i64 = 395;
 /// requires the member.
 pub(crate) const EKS_CLUSTER_ROLE: &str = "arn:aws:iam::000000000000:role/eksClusterRole";
 
-/// Long enough past Amazon EKS's own cluster-activation span that the clock owes a fresh
-/// cluster `ACTIVE`, which is when it reports the security group it created for it.
-const PAST_EKS_ACTIVATION: Duration = Duration::from_millis(750);
+/// How long a suite waits for Amazon EKS to finish provisioning a cluster it ACCEPTED: far
+/// above the span EKS owes that activation, so the deadline is reached only when the cluster
+/// is not coming at all rather than when the host is slow.
+const EKS_ACTIVATION_DEADLINE: Duration = Duration::from_secs(60);
 
 /// An Amazon EKS client over the in-process callback the emulator routes on: no socket is
 /// opened, and the endpoint URL is only the address that transport routes by.
@@ -161,18 +162,31 @@ pub(crate) async fn create_container_cluster(emr: &Emr, name: &str, count: usize
         .await
         .expect("Amazon EKS must create the container cluster");
     // The group EKS creates for a cluster is reported with the rest of what provisioning
-    // produced, so the fixture waits for the clock EKS owes it.
-    std::thread::sleep(PAST_EKS_ACTIVATION);
-    let described = eks(emr, REGION)
-        .describe_cluster()
-        .name(name)
-        .send()
-        .await
-        .expect("Amazon EKS must report the cluster it created");
-    let vpc_config = described
-        .cluster()
-        .and_then(::aws_sdk_eks::types::Cluster::resources_vpc_config)
-        .expect("the cluster must report its VPC configuration");
+    // produced, so the fixture waits for the clock EKS owes it — by LOOKING AGAIN until the
+    // cluster reports that group, never by waiting out a span, with a deadline far above it.
+    let deadline = std::time::Instant::now() + EKS_ACTIVATION_DEADLINE;
+    let vpc_config = loop {
+        let described = eks(emr, REGION)
+            .describe_cluster()
+            .name(name)
+            .send()
+            .await
+            .expect("Amazon EKS must report the cluster it created");
+        let vpc_config = described
+            .cluster()
+            .and_then(::aws_sdk_eks::types::Cluster::resources_vpc_config)
+            .expect("the cluster must report its VPC configuration")
+            .clone();
+        if vpc_config.cluster_security_group_id().is_some() {
+            break vpc_config;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Amazon EKS never reported the security group it created for the container \
+             cluster {name:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     ClusterNetwork {
         subnet_ids: vpc_config.subnet_ids().to_vec(),
         security_group: vpc_config

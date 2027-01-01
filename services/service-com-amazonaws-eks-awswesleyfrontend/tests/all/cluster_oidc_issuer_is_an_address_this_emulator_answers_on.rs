@@ -6,10 +6,10 @@
 //! RULE under test: `Cluster$identity.oidc.issuer` is the cluster's federated IDENTITY and
 //! the URL whoever reads it FETCHES — IAM keys the cluster's OpenID Connect provider on it,
 //! and a holder of a projected service account token reads it to verify that token — so its
-//! authority is the service endpoint's HOST under the `oidc.` label EKS publishes a
-//! cluster's provider at and nothing else: no port and nothing a URL of this member may not
-//! carry, and never a host only AWS answers on. The documents under the issuer are served by
-//! PATH, so a fetch of the published URL reaches them.
+//! authority is an ADDRESS THIS EMULATOR ANSWERS ON: the `host[:port]` of the endpoint it is
+//! served at, never a label composed onto that host and never a host only AWS answers on. The
+//! documents under the issuer are served by PATH, so a fetch of the published URL reaches
+//! them.
 //!
 //! The documents' CONTENTS are the subject of `cluster_oidc_provider_documents.rs`, which
 //! addresses them by path; what this suite adds is the AUTHORITY half — that the announced
@@ -20,7 +20,7 @@
 //! The rows differ along what the rule generalises over: the form of the address the
 //! emulator is served at — a loopback literal with a port, a loopback NAME on another port,
 //! a name an operator serves it under, a bracketed IPv6 literal and a wildcard bind (two
-//! hosts no label composes onto, so the loopback name stands for them) — and an
+//! hosts no client dials a name at, so the loopback name stands for them) — and an
 //! emulator served on no address of its own.
 
 use serde_json::Value;
@@ -45,32 +45,32 @@ const ROWS: &[Served] = &[
     Served {
         case: "a loopback literal with a port",
         base: Some("https://127.0.0.1:45923"),
-        authority: "oidc.127.0.0.1",
+        authority: "localhost:45923",
     },
     Served {
         case: "the loopback named on another port",
         base: Some("https://localhost:9297"),
-        authority: "oidc.localhost",
+        authority: "localhost:9297",
     },
     Served {
         case: "a name an operator serves this emulator under",
         base: Some("https://emulator.test:8443"),
-        authority: "oidc.emulator.test",
+        authority: "emulator.test:8443",
     },
     Served {
-        case: "a bracketed IPv6 literal, which no label composes onto",
+        case: "a bracketed IPv6 literal, which no client dials a name at",
         base: Some("https://[::1]:9443"),
-        authority: "oidc.localhost",
+        authority: "localhost:9443",
     },
     Served {
         case: "the wildcard bind, which names no one interface",
         base: Some("https://0.0.0.0:9297"),
-        authority: "oidc.localhost",
+        authority: "localhost:9297",
     },
     Served {
         case: "an emulator served on no address of its own",
         base: None,
-        authority: "oidc.emulator.invalid",
+        authority: "emulator.invalid",
     },
 ];
 
@@ -95,10 +95,10 @@ fn authority_and_path(case: &str, issuer: &str) -> (String, String) {
     (rest[..slash].to_string(), rest[slash..].to_string())
 }
 
-/// RULE: see the module docs — the announced issuer's authority is the service endpoint's
-/// host under the provider's label, and a fetch of the member's own URL is served under it.
+/// RULE: see the module docs — the announced issuer's authority is an address this emulator
+/// answers on, and a fetch of the member's own URL is served under it.
 #[tokio::test]
-async fn the_announced_issuer_carries_the_provider_label_and_is_fetchable_verbatim() {
+async fn the_announced_issuer_is_an_address_of_this_emulator_and_is_fetchable_verbatim() {
     for Served {
         case,
         base,
@@ -115,15 +115,15 @@ async fn the_announced_issuer_carries_the_provider_label_and_is_fetchable_verbat
         );
         let (issuer, _kubeconfig) = announced_issuer(&router, REGION, cluster).await;
 
-        // The AUTHORITY: the endpoint host under the provider's own label, with nothing a
-        // URL of this member may not carry.
+        // The AUTHORITY: the address this emulator answers on, with nothing a dialler would
+        // have to repair.
         let (announced, path) = authority_and_path(case, &issuer);
         assert_eq!(
             announced, authority,
-            "case {case:?}: the issuer must be announced under the endpoint host's own \
-             provider label, got {issuer:?}"
+            "case {case:?}: the issuer must be announced under an address this emulator \
+             answers on, got {issuer:?}"
         );
-        for forbidden in ['@', '?', '#', '[', ':'] {
+        for forbidden in ['@', '?', '#', '[', ']'] {
             assert!(
                 !announced.contains(forbidden),
                 "case {case:?}: the issuer's authority must carry no {forbidden:?}, got \

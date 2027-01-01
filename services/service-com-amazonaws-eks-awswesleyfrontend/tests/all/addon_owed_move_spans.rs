@@ -27,8 +27,8 @@
 use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    addon_not_updatable_message, ComAmazonawsEksAwswesleyfrontendState, CLUSTER_ACTIVATION_DELAY,
-    DRIVEN_MOVE_SETTLEMENT_DELAY, OWED_MOVE_SETTLEMENT_WINDOW,
+    addon_not_updatable_message, ComAmazonawsEksAwswesleyfrontendState,
+    DRIVEN_MOVE_SETTLEMENT_DELAY, OWED_MOVE_SETTLEMENT_WINDOW, UPDATE_COMPLETION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -347,9 +347,9 @@ fn the_span_a_driven_move_is_owed_in_closes_before_the_next_request() {
          {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
     );
     assert_eq!(
-        DRIVEN_MOVE_SETTLEMENT_DELAY, CLUSTER_ACTIVATION_DELAY,
-        "and it is the span this service owes the other moves a client waits on, got \
-         {DRIVEN_MOVE_SETTLEMENT_DELAY:?} against {CLUSTER_ACTIVATION_DELAY:?}"
+        DRIVEN_MOVE_SETTLEMENT_DELAY, UPDATE_COMPLETION_DELAY,
+        "and it is the span this service owes the other moves a client drives a flow \
+         through, got {DRIVEN_MOVE_SETTLEMENT_DELAY:?} against {UPDATE_COMPLETION_DELAY:?}"
     );
     assert!(
         DRIVEN_MOVE_SETTLEMENT_DELAY <= OWED_MOVE_SETTLEMENT_WINDOW,

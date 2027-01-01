@@ -71,16 +71,43 @@ async fn create_cluster_in(router: &MultiServiceRouter, region: &str, name: &str
 
 /// Create a cluster in [`REGION`] and answer the Kubernetes version it reports,
 /// which is the only `version` a node group of it may name.
+///
+/// The cluster is handed back ACTIVE: a node group is created and changed on a
+/// cluster whose control plane is provisioned, so the setup waits for the
+/// `CREATING` -> `ACTIVE` move the clock owes the cluster. The move is reached by
+/// LOOKING AGAIN ([`read_until`]), never by sleeping a span out, so the suites
+/// built on this helper assert the state the calls reach rather than how fast the
+/// host gets there.
 pub(crate) async fn create_cluster(router: &MultiServiceRouter, name: &str) -> String {
     let answer = create_cluster_in(router, REGION, name).await;
     assert_eq!(
         answer.status, 200,
         "the cluster {name:?} a node group needs must be created, got {answer:?}"
     );
-    answer.body["cluster"]["version"]
+    let version = answer.body["cluster"]["version"]
         .as_str()
         .expect("CreateCluster reports the cluster's Kubernetes version")
-        .to_owned()
+        .to_owned();
+    read_until(
+        name,
+        "the cluster a node group is created on to report ACTIVE",
+        || describe_cluster_in(router, REGION, name),
+        |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+    )
+    .await;
+    version
+}
+
+/// `DescribeCluster`, which is what the setup above polls the cluster's status on.
+async fn describe_cluster_in(router: &MultiServiceRouter, region: &str, name: &str) -> Answer {
+    call(
+        router,
+        region,
+        "GET",
+        &format!("/clusters/{}", encode_label(name)),
+        "",
+    )
+    .await
 }
 
 pub(crate) async fn create_nodegroup_in(

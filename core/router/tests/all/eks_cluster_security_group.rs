@@ -339,7 +339,9 @@ fn eks_mints_the_cluster_security_group_in_ec2_and_releases_it_on_delete() {
                 // The group is part of what provisioning the control plane produces, so
                 // the cluster reports it from the moment it is `ACTIVE`: nothing sleeps
                 // for that due instant inside the emulator, so this polls the read
-                // rather than waiting on a span it would have to know.
+                // rather than waiting on a span it would have to know. The deadline is
+                // generous on purpose — what is asserted is the state the reads reach,
+                // never how fast the host reaches it.
                 let mut read = eks(
                     &router,
                     &runtime,
@@ -347,10 +349,10 @@ fn eks_mints_the_cluster_security_group_in_ec2_and_releases_it_on_delete() {
                     &format!("/clusters/{}", row.cluster),
                     None,
                 );
-                for _ in 0..40 {
-                    if read.body["cluster"]["status"] == serde_json::json!("ACTIVE") {
-                        break;
-                    }
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while read.body["cluster"]["status"] != serde_json::json!("ACTIVE")
+                    && std::time::Instant::now() < deadline
+                {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                     read = eks(
                         &router,

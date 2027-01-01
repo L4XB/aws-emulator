@@ -28,18 +28,22 @@
 use super::*;
 
 /// The window inside which every move this service's clock owes a record falls due: a
-/// CEILING on those spans rather than one of them, held well above the longest
-/// ([`PROMPT_MOVE_SPAN`], the span every one of them is owed in).
+/// CEILING on those spans rather than one of them, held above the longest
+/// ([`CLUSTER_ACTIVATION_DELAY`], the one span of this service that a client's next call
+/// does not close; every other is [`PROMPT_MOVE_SPAN`]).
 ///
 /// Nothing that is NOT one of this service's compressed transitions — a term, a validity
 /// period, a window measured in days — falls inside it, so an instant further out than
 /// this window is one no transition of this service is owed at. That is what makes it the
 /// instant a suite holds a due instant at to observe a record MID-MOVE: a move held past
 /// this window is one the clock has not reached, however fast or slow the host runs.
-pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = Duration::from_secs(3);
+pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = Duration::from_secs(5);
 
-/// WHEN this service owes a move a client DRIVES A FLOW THROUGH: a create that settles, a
-/// change, an activation, the asynchronous `Update` that tracks one.
+/// WHEN this service owes a move a client DRIVES A FLOW THROUGH: a change, an activation,
+/// the asynchronous `Update` that tracks one — every move of this service except the
+/// provisioning of a cluster's own control plane, which is owed the longer
+/// [`CLUSTER_ACTIVATION_DELAY`] because its completion is what publishes the cluster's
+/// connection surface.
 ///
 /// It is a POSITION IN THE REQUEST SEQUENCE rather than a length of time, which is what
 /// makes which status a caller reads a fact of the record rather than of how fast the host
@@ -73,14 +77,16 @@ pub const PROMPT_MOVE_SPAN: Duration = Duration::from_nanos(1);
 ///
 /// A client installs an add-on, reconfigures it, waits for the workload it runs and
 /// removes it again — several accepted calls in ONE session, each followed by the reads
-/// that observe what it started. So the span is the one this service owes the other moves
-/// a client waits on — a cluster's activation, a node group's, a cluster update's
-/// ([`CLUSTER_ACTIVATION_DELAY`], [`UPDATE_COMPLETION_DELAY`], all of them
-/// [`PROMPT_MOVE_SPAN`]) — rather than the longer one it owes a teardown
-/// ([`CLUSTER_DELETION_DELAY`]): an add-on's install, change and removal are no slower to
-/// settle than the cluster and node group they run on, so install, reconfigure and remove
-/// reach their verdicts inside one session rather than one poll interval each.
-pub const DRIVEN_MOVE_SETTLEMENT_DELAY: Duration = CLUSTER_ACTIVATION_DELAY;
+/// that observe what it started. So the span is the one this service owes every move a
+/// client waits on inside a flow — a node group's activation, a cluster update's
+/// ([`UPDATE_COMPLETION_DELAY`], all of them [`PROMPT_MOVE_SPAN`]) — rather than the
+/// longer one it owes a teardown ([`CLUSTER_DELETION_DELAY`]) or the provisioning of a
+/// cluster's own control plane ([`CLUSTER_ACTIVATION_DELAY`], the move whose completion
+/// publishes a connection surface a client must not see early): an add-on's install,
+/// change and removal are no slower to settle than the node group they run on, so
+/// install, reconfigure and remove reach their verdicts inside one session rather than
+/// one poll interval each.
+pub const DRIVEN_MOVE_SETTLEMENT_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// How long the asynchronous update of an ADD-ON reports `InProgress`, and the add-on it
 /// changes `UPDATING`, before the clock owes the change ([`AddonRecord::apply_update`]).

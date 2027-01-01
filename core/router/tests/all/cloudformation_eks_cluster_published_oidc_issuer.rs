@@ -3,11 +3,12 @@
 //! The OIDC issuer URL a CloudFormation stack's `AWS::EKS::Cluster` publishes, and what
 //! happens to it when the stack CHANGES that cluster in place.
 //!
-//! RULE under test: **the issuer a cluster publishes is the identity its OpenID Connect
-//! provider is keyed on** — IAM registers a provider for it and an IRSA token holder names it
-//! in a trust policy — so `Cluster$identity.oidc.issuer` carries the host this process is
-//! served at under the `oidc.` label Amazon EKS publishes a cluster's provider under, with
-//! nothing else: no port, no userinfo, no query, no fragment, and never a host
+//! RULE under test: **the issuer a cluster publishes is an address a relying party FETCHES**
+//! — IAM reads the document under it to register the cluster's provider and an IRSA token
+//! holder follows it to verify a token — so `Cluster$identity.oidc.issuer` carries an ADDRESS
+//! THIS EMULATOR ANSWERS ON, the `host[:port]` this process is served at, with nothing a
+//! dialler would have to repair: no userinfo, no query, no fragment, no label composed onto
+//! that host and never a host
 //! only AWS answers on —
 //! **and it keeps that value for the resource's whole
 //! life**,
@@ -366,29 +367,33 @@ async fn published_issuer(router: &MultiServiceRouter, case: &str, body: &str) -
     (issuer, cluster)
 }
 
-/// Hold the published issuer to the rule: its AUTHORITY is the host this emulator is SERVED
-/// at under the `oidc.` label Amazon EKS publishes a cluster's provider under, with no port
-/// and nothing a URL of this member may not hold — no userinfo, query or fragment — since the
-/// member is the identity every consumer keys that provider on, followed by the
-/// `/id/<32 hex characters>` path, and it is not a host only AWS answers on.
+/// Hold the published issuer to the rule: its AUTHORITY is the `host[:port]` of the address
+/// this emulator is SERVED at, with nothing a dialler would have to repair — no userinfo,
+/// query or fragment and no label composed onto the host — since the member is an address a
+/// relying party dials, followed by the `/id/<32 hex characters>` path, and it is not a host
+/// only AWS answers on.
 ///
-/// A bracketed IPv6 literal is no host a label composes onto, so such an address contributes
-/// the name RFC 6761 reserves for the loopback interface, which every resolver answers with
-/// the interface this process is reached on.
+/// A loopback address literal, bracketed or not, is announced under the name RFC 6761
+/// reserves for that interface, which every resolver answers with the interface this process
+/// is reached on, and the port it is reached at travels with it.
 fn assert_issuer_is_served_here(case: &str, issuer: &str, served_base: &str) {
     let authority = served_base.trim_start_matches("https://").trim_end_matches('/');
-    let host = match authority.rsplit_once(':') {
+    let (host, port) = match authority.rsplit_once(':') {
         Some((head, port)) if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) => {
-            head
+            (head, Some(port))
         }
-        _ => authority,
+        _ => (authority, None),
     };
-    let published_host = if host.starts_with('[') {
-        "localhost"
-    } else {
-        host
+    let named = host.trim_start_matches('[').trim_end_matches(']');
+    let published_host = match named.parse::<std::net::IpAddr>() {
+        Ok(address) if address.is_loopback() => "localhost",
+        _ => named,
     };
-    let prefix = format!("https://oidc.{published_host}/id/");
+    let published_authority = match port {
+        Some(port) => format!("{published_host}:{port}"),
+        None => published_host.to_string(),
+    };
+    let prefix = format!("https://{published_authority}/id/");
     assert!(
         issuer.starts_with(&prefix),
         "case {case:?}: expected the issuer published under {prefix}…, got {issuer:?}"
@@ -454,8 +459,8 @@ async fn assert_the_issuer_serves_its_provider(
     );
 }
 
-/// RULE: the issuer a stack's cluster publishes carries the labelled host of the address this
-/// emulator is served at, that address really serves the provider's two documents, and a
+/// RULE: the issuer a stack's cluster publishes carries the address this emulator is served
+/// at, that address really serves the provider's two documents, and a
 /// changed declaration of a cluster the stack already has is applied to that cluster IN PLACE
 /// — so the stack completes, the cluster keeps its identity, and the issuer it published goes
 /// on naming this emulator and serving those documents.

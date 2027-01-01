@@ -552,9 +552,11 @@ fn eks_resolves_its_subnets_against_ec2_and_its_connector_role_against_iam() {
             );
             // Nothing sleeps for the due instant inside the emulator: a READ after it
             // materialises the move, so this polls the read rather than waiting on a
-            // span it would have to know.
+            // span it would have to know. The deadline is generous on purpose — what is
+            // asserted is the state the reads reach, never how fast the host reaches it.
             let mut active = false;
-            for _ in 0..40 {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
                 let read = eks(
                     &router,
                     &runtime,
@@ -564,6 +566,9 @@ fn eks_resolves_its_subnets_against_ec2_and_its_connector_role_against_iam() {
                 );
                 if read.body["cluster"]["status"] == serde_json::json!("ACTIVE") {
                     active = true;
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));

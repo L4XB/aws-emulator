@@ -29,13 +29,6 @@ use super::*;
 /// AWS), so every document of that provider is addressed under the same two segments.
 pub const OIDC_ISSUER_PATH_SEGMENT: &str = "id";
 
-/// The DNS label Amazon EKS publishes a cluster's OIDC issuer under, ahead of the service
-/// endpoint host itself: the issuer's authority is `oidc.<the service endpoint host>`
-/// (`oidc.eks.<region>.amazonaws.com` beside the `eks.<region>.amazonaws.com` the control
-/// plane answers on), which is what tells a cluster's identity provider apart from its
-/// control plane in every consumer that keys on the authority.
-pub const OIDC_ISSUER_HOST_LABEL: &str = "oidc";
-
 /// The path under a cluster's issuer its JSON Web Key Set is published at, which is what
 /// the discovery document's `jwks_uri` announces: `<issuer>/keys`, the location Amazon EKS
 /// serves a cluster's key set on (recorded behaviour; the EKS model describes neither

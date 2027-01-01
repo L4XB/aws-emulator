@@ -363,17 +363,25 @@ pub fn authentication_mode_rank(mode: &str) -> Option<usize> {
 /// first `DescribeUpdate` it makes reads the terminal status.
 pub const UPDATE_COMPLETION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
-/// How long a newly created cluster reports `CREATING` before the clock owes it
+/// How long a newly created cluster reports `CREATING` — and so withholds every member
+/// that exists only once its control plane has been provisioned — before the clock owes it
 /// `ACTIVE`.
 ///
 /// CreateCluster's own documentation says only "In most cases, it takes several
-/// minutes to create a cluster" — no duration is published, so this span is
-/// CHOSEN rather than cited, and it is the one every move a client drives a flow
-/// through is owed in ([`PROMPT_MOVE_SPAN`]): non-zero, so the create answers with
-/// the `CREATING` cluster and the state errors that go with it, and closed before
-/// that caller's next request, so the first `DescribeCluster` it makes reads
-/// `ACTIVE`.
-pub const CLUSTER_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
+/// minutes to create a cluster", so this span is CHOSEN rather than cited. It is the one
+/// span of this service that is NOT compressed to the next request
+/// ([`PROMPT_MOVE_SPAN`]), because what the move carries is not only a status: reaching
+/// `ACTIVE` is what provisions the control plane, and the `endpoint`, `identity`,
+/// `certificateAuthority` and cluster security group a provisioned control plane has are
+/// withheld until then ([`ClusterRecord::to_cluster`]). A span that closed before the
+/// creating caller's very next request would publish that whole connection surface to a
+/// client whose cluster is still being created — telling a kubeconfig builder, an IRSA
+/// bootstrapper or a node-group path to proceed against a control plane that does not exist
+/// yet, which is exactly what Amazon EKS does not do and what its clients are written
+/// against. So the span outlasts a client's next call and is still short enough to be worth
+/// waiting for: every EKS client waits for this move anyway, because the real service takes
+/// minutes over it. The due instant is stored on the record; nothing sleeps for it.
+pub const CLUSTER_ACTIVATION_DELAY: Duration = Duration::from_secs(3);
 
 /// How long an accepted cluster deletion runs for: the window in which the
 /// cluster reports `DELETING` and remains describable, after which the clock
@@ -436,8 +444,9 @@ pub const UPDATE_PARAM_DISABLED_SERVICES: &str = "DisabledServices";
 ///
 /// `CreateCapability` publishes no duration for the provisioning it starts ("Amazon
 /// EKS provisions and manages the infrastructure required to run the capability
-/// outside of your cluster"), so this span is CHOSEN rather than cited, and matches
-/// [`CLUSTER_ACTIVATION_DELAY`]: non-zero, so the create answers with the `CREATING`
+/// outside of your cluster"), so this span is CHOSEN rather than cited, and is the one
+/// every move a client drives a flow through is owed in: non-zero, so the create answers
+/// with the `CREATING`
 /// capability, and closed before the next request that caller sends, so the first
 /// read a waiting client makes finds it settled ([`PROMPT_MOVE_SPAN`]). The due
 /// instant is stored on the record; nothing sleeps for it.
@@ -773,8 +782,8 @@ pub const DEFAULT_LIST_PAGE_SIZE: i32 = 100;
 /// it `ACTIVE`.
 ///
 /// `CreateNodegroup` publishes no duration for the transition, so this span is
-/// CHOSEN rather than cited, on the same grounds as
-/// [`CLUSTER_ACTIVATION_DELAY`]: the create answers with the `CREATING` node group,
+/// CHOSEN rather than cited, on the same grounds as every other move a client
+/// drives a flow through: the create answers with the `CREATING` node group,
 /// and the first read a waiting client makes finds it `ACTIVE`
 /// ([`PROMPT_MOVE_SPAN`]).
 pub const NODEGROUP_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
@@ -1006,8 +1015,8 @@ pub const FARGATE_PROFILE_STATUS_DELETING: &str = "DELETING";
 /// owes it `ACTIVE`.
 ///
 /// `CreateFargateProfile` publishes no duration for the provisioning, so this
-/// span is CHOSEN rather than cited — the same reasoning as
-/// [`CLUSTER_ACTIVATION_DELAY`] and the same span ([`PROMPT_MOVE_SPAN`]). The due
+/// span is CHOSEN rather than cited — the same reasoning as every other move a
+/// client drives a flow through, and the same span ([`PROMPT_MOVE_SPAN`]). The due
 /// instant is stored on the record; nothing sleeps for it.
 pub const FARGATE_PROFILE_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
 

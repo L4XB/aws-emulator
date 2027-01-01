@@ -504,16 +504,16 @@ async fn a_created_cluster_reads_back_exactly_as_stored() {
         );
         // A request that names no host of its own (the harness sends none) addresses no
         // endpoint of this emulator, and this emulator is served nowhere, so the cluster
-        // announces its issuer under the host such a deployment reports for itself, with
-        // the `oidc.` label EKS publishes a cluster's provider under and the `/id/` path it
-        // publishes the issuer at. The GRAMMAR of that authority over every endpoint form is
-        // `tests/all/oidc_issuer_authority_grammar.rs`, and that the documents under it are
-        // served is `tests/all/cluster_oidc_issuer_is_a_resolvable_address.rs`.
+        // announces its issuer under the host such a deployment reports for itself, over the
+        // `/id/` path EKS publishes a cluster's issuer at. The GRAMMAR of that authority over
+        // every endpoint form is `tests/all/oidc_issuer_authority_grammar.rs`, and that the
+        // documents under it are served is
+        // `tests/all/cluster_oidc_issuer_is_a_resolvable_address.rs`.
         assert!(
             described.cluster()["identity"]["oidc"]["issuer"]
                 .as_str()
                 .unwrap_or_default()
-                .starts_with("https://oidc.emulator.invalid/id/"),
+                .starts_with("https://emulator.invalid/id/"),
             "case {case:?}: an ACTIVE cluster reports its OIDC issuer, got {:?}",
             described.cluster()["identity"]
         );

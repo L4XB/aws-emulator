@@ -346,11 +346,10 @@ pub fn hold_insights_refresh(
 /// instant it was moved to.
 ///
 /// Same purpose as [`hold_cluster_update`], for the span a cluster's own creation runs in:
-/// every move this service's clock owes a record falls due inside the gap between the call
-/// that accepted it and that caller's NEXT request
-/// ([`service_com_amazonaws_eks_awswesleyfrontend::state::PROMPT_MOVE_SPAN`]), so a suite
+/// the instant the clock owes that move at is stored on the record, and a suite
 /// that has to observe a cluster WHILE its control plane is still being created — the
-/// `CREATING` status, and the state refusals that stand for it — holds that instant PAST
+/// `CREATING` status, the connection surface a provisioned control plane has and the state
+/// refusals that stand for it — holds that instant PAST
 /// the window every owed move falls due inside rather than racing the span. Moved into the
 /// past it is a cluster the clock has already settled.
 pub fn hold_cluster_activation(

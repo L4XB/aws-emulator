@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     ADDON_ACTIVATION_DELAY, ADDON_DELETION_DELAY, ADDON_UPDATE_COMPLETION_DELAY,
-    CLUSTER_ACTIVATION_DELAY, UPDATE_COMPLETION_DELAY,
+    DRIVEN_MOVE_SETTLEMENT_DELAY, UPDATE_COMPLETION_DELAY,
 };
 
 use crate::addon_catalog_publication::configuration_schema;
@@ -89,9 +89,9 @@ fn every_move_of_an_addon_flow_is_owed_in_the_span_this_service_owes_its_chosen_
              ({UPDATE_COMPLETION_DELAY:?}), got {span:?}"
         );
         assert_eq!(
-            span, CLUSTER_ACTIVATION_DELAY,
-            "case {case:?}: expected the span a cluster's own activation is owed in \
-             ({CLUSTER_ACTIVATION_DELAY:?}), got {span:?}"
+            span, DRIVEN_MOVE_SETTLEMENT_DELAY,
+            "case {case:?}: expected the span this service owes every move a client drives a \
+             flow through ({DRIVEN_MOVE_SETTLEMENT_DELAY:?}), got {span:?}"
         );
     }
 }

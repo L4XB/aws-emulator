@@ -5,10 +5,10 @@
 //!
 //! RULE under test: `Cluster$identity.oidc.issuer` — "the issuer URL for the OIDC identity
 //! provider" (`smithy_query(query="shape", shape="OIDC")`) — is the URL its reader
-//! FETCHES and the identity IAM keys the cluster's OpenID Connect provider on. So whichever
-//! operation answers with a Cluster publishes ONE authority — the service endpoint's host
-//! under the `oidc.` label EKS publishes a cluster's provider at, with no port and nothing
-//! else — and the provider's documents answer AT that authority: a GET of
+//! FETCHES, and IAM reads the document under it to register the cluster's OpenID Connect
+//! provider. So whichever operation answers with a Cluster publishes ONE authority — an
+//! ADDRESS THIS EMULATOR ANSWERS ON, the `host[:port]` of the endpoint the create reached —
+//! and the provider's documents answer AT that authority: a GET of
 //! `<issuer>/.well-known/openid-configuration` addressed as the member published it answers
 //! `200` with a document naming that same issuer and advertising a key set under the same
 //! authority, and that key set answers `200` too. Before there is a control plane there is no
@@ -17,9 +17,10 @@
 //! The rows differ along what the rule generalises over: WHICH operation answered with the
 //! Cluster whose issuer is then dialled — the read path and the teardown path, the two
 //! answers a relying party takes the member out of — and the FORM of the address the
-//! announcement is rooted at: a loopback literal with a port (whose port the announcement
-//! drops), a bracketed IPv6 literal, which no label composes onto and which is therefore
-//! announced under the loopback name, and a name an operator serves this emulator under.
+//! announcement is rooted at: a loopback literal with a port (announced under the name every
+//! resolver answers for that interface), a bracketed IPv6 literal, which no client dials a
+//! name at and which is therefore announced under that same name, and a name an operator
+//! serves this emulator under.
 //!
 //! Beside the three suites that share this member: `oidc_issuer_authority_grammar.rs` holds
 //! the published STRING to its grammar without fetching it,
@@ -62,19 +63,19 @@ const ROWS: &[Row] = &[
         case: "a create addressed at a loopback literal with a port",
         reached: Some("127.0.0.1:45923"),
         served: None,
-        authority: "oidc.127.0.0.1",
+        authority: "localhost:45923",
     },
     Row {
-        case: "a create addressed at a bracketed IPv6 literal, which no label composes onto",
+        case: "a create addressed at a bracketed IPv6 literal, which no client dials a name at",
         reached: Some("[::1]:9443"),
         served: None,
-        authority: "oidc.localhost",
+        authority: "localhost:9443",
     },
     Row {
         case: "a create that states no address, on an emulator served under an operator's name",
         reached: None,
         served: Some("https://emulator.test:8443"),
-        authority: "oidc.emulator.test",
+        authority: "emulator.test:8443",
     },
 ];
 
@@ -132,8 +133,8 @@ fn issuer_of(case: &str, what: &str, answer: &Answer) -> String {
         .to_string()
 }
 
-/// The authority of an announced `https` URL and the path under it, read the way a consumer
-/// that keys a provider on `<host><path>` reads them.
+/// The authority of an announced `https` URL and the path under it, read the way a relying
+/// party that dials the member and appends the discovery path reads them.
 fn authority_and_path(case: &str, what: &str, issuer: &str) -> (String, String) {
     let rest = issuer.strip_prefix("https://").unwrap_or_else(|| {
         panic!("case {case:?}: {what} must publish an https URL, got {issuer:?}")
@@ -161,8 +162,8 @@ async fn assert_announced_and_served(
     let (announced, path) = authority_and_path(case, what, issuer);
     assert_eq!(
         announced, authority,
-        "case {case:?}: {what} must announce the endpoint host under the provider's own \
-         label, got {issuer:?}"
+        "case {case:?}: {what} must announce an address this emulator answers on, got \
+         {issuer:?}"
     );
     assert!(
         path.starts_with("/id/"),
@@ -214,8 +215,7 @@ async fn assert_announced_and_served(
 }
 
 /// RULE: see the module docs — every answer that carries a Cluster announces one authority,
-/// the endpoint host under the provider's label, and the provider it announces is served
-/// under it.
+/// an address this emulator answers on, and the provider it announces is served under it.
 #[tokio::test]
 async fn every_cluster_answers_issuer_is_served_at_the_authority_it_announces() {
     for (index, row) in ROWS.iter().enumerate() {

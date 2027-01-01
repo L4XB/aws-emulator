@@ -188,13 +188,19 @@ fn a_capability_role_may_trust_any_principal_eks_publishes_for_one() {
                 );
             }
             // Nothing sleeps for a due instant inside the emulator: a READ after it
-            // materialises the move, so this polls the read.
+            // materialises the move, so this polls the read. The deadline is generous on
+            // purpose — what is asserted is the state the reads reach, never how fast the
+            // host reaches it.
             for host in hosts {
                 let mut active = false;
-                for _ in 0..40 {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
                     let read = eks(&router, &runtime, "GET", &format!("/clusters/{host}"), None);
                     if read.body["cluster"]["status"] == serde_json::json!("ACTIVE") {
                         active = true;
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));

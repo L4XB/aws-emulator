@@ -508,7 +508,7 @@ const MILLISECOND_TEMPLATE: &str = "0000-00-00T00:00:00.000Z";
 /// milliseconds since the epoch, or `None` when a single character of the template is
 /// missing, widened or narrowed. This is the `yyyy-MM-dd'T'HH:mm:ss.SSS'Z'` parser a
 /// fixed-millisecond producer invites, so a rendering one field short fails it outright.
-fn template_millis(rendered: &str) -> Option<i64> {
+pub(crate) fn template_millis(rendered: &str) -> Option<i64> {
     if rendered.len() != MILLISECOND_TEMPLATE.len() {
         return None;
     }
@@ -528,7 +528,7 @@ fn template_millis(rendered: &str) -> Option<i64> {
 
 /// A stored instant in milliseconds since the epoch, truncated to this service's
 /// precision the way a rendering of it is.
-fn stored_millis(instant: SystemTime) -> i64 {
+pub(crate) fn stored_millis(instant: SystemTime) -> i64 {
     i64::try_from(
         instant
             .duration_since(SystemTime::UNIX_EPOCH)

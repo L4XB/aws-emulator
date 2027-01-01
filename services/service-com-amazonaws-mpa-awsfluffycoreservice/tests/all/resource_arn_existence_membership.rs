@@ -81,7 +81,7 @@ const UNATTACHED_POLICY_NAME: &str = "NoPolicyOfThisNameIsInTheCatalog";
 const TAG_KEY: &str = "env";
 
 /// This service's Smithy model, the contract the membership is read from.
-fn model() -> Value {
+pub(crate) fn model() -> Value {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("smithy-model");
     let entries = std::fs::read_dir(&directory)
         .unwrap_or_else(|error| panic!("reading {}: {error}", directory.display()));
@@ -122,7 +122,7 @@ fn operation_names(model: &Value) -> BTreeSet<String> {
 }
 
 /// The `shapes` map of the model.
-fn shapes(model: &Value) -> &serde_json::Map<String, Value> {
+pub(crate) fn shapes(model: &Value) -> &serde_json::Map<String, Value> {
     model
         .get("shapes")
         .and_then(Value::as_object)
@@ -155,7 +155,7 @@ fn operations_keyed_by_the_generic_member(model: &Value) -> BTreeSet<String> {
 }
 
 /// The source of one module of this crate.
-fn source_of(relative: &str) -> String {
+pub(crate) fn source_of(relative: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))

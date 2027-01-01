@@ -17,8 +17,13 @@
 //! `CreationTime` and `LastUpdateTime`, an approver's `ResponseTime` and
 //! `LastActivityTime`, an identity source's `CreationTime`, a session's
 //! `InitiationTime` / `ExpirationTime` / `CompletionTime`, a deletion's
-//! `DeletionStartTime` / `DeletionCompletionTime`, and a policy version's
-//! `CreationTime` / `LastUpdatedTime`.
+//! `DeletionStartTime` / `DeletionCompletionTime`, a policy version's
+//! `CreationTime` / `LastUpdatedTime`, and a requested team version's
+//! `UpdateInitiationTime`, which a team read reports NESTED inside `PendingUpdate` rather
+//! than as a member of the response itself. The enumeration is the model's, not this
+//! module's opinion of it: `date_time_member_census.rs` reads the member set off
+//! `smithy-model/` and fails if this list and that set disagree, so a member the model
+//! declares cannot stay out of the rule a maintainer reads here.
 //!
 //! WHY IT IS APPLIED HERE. The JSON codec resolves a timestamp's wire form from the
 //! MEMBER schema alone (`vendor/smithy-schema-server/src/json.rs` reads

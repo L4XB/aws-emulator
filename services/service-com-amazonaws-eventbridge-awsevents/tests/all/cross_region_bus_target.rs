@@ -434,6 +434,14 @@ async fn a_bus_target_naming_no_bus_of_this_account_is_not_attempted() {
             "a bus of a Region the bus was not created in",
             bus_arn("ap-south-1", "receiving"),
         ),
+        (
+            "the right Region and name but a different owner",
+            format!("arn:aws:events:{OTHER_REGION}:111122223333:event-bus/receiving"),
+        ),
+        (
+            "the other account's default bus is not the local default",
+            format!("arn:aws:events:{OTHER_REGION}:111122223333:event-bus/default"),
+        ),
     ];
 
     for (case, target) in rows {

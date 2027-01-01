@@ -1125,7 +1125,7 @@ impl UnresolvedModel {
     /// The sentence `operation` answers this refusal with, for the identifier it was reached
     /// over.
     ///
-    /// An identifier this service could not read draws one of TWO sentences, and which one
+    /// An identifier this service could not read draws one of THREE sentences, and which one
     /// follows from the operation that read it and from how the caller SPELLED the value:
     ///
     /// * on the operations that word an ARN apart
@@ -1133,23 +1133,55 @@ impl UnresolvedModel {
     ///   ([`spelled_as_an_arn`]) is an ARN this service cannot use here — it names a resource
     ///   of a family the operation does not resolve the member against — and is reported as
     ///   that ([`PROVIDED_ARN_INVALID`]);
-    /// * every other value is an identifier of the model the operation reads that this
-    ///   service could not read, and the sentence for that class has no variable part
-    ///   ([`INVALID_MODEL_IDENTIFIER_MESSAGE`]) — whether the operation ADDRESSES that model
-    ///   or reads it out of a configuration the request carries.
+    /// * on the operations whose model identifiers arrive inside a CONFIGURATION that may name
+    ///   more than one of them ([`CONFIGURED_MODEL_IDENTIFIER_REFUSALS`]), the sentence NAMES
+    ///   the value it could not read ([`named_model_identifier_message`]), because that is the
+    ///   only thing in the answer that says WHICH of the models the configuration carried the
+    ///   service could not read;
+    /// * every other value is an identifier of the ONE model the operation addresses, which the
+    ///   request names in a member of its own, so the sentence for that class states the class
+    ///   alone ([`INVALID_MODEL_IDENTIFIER_MESSAGE`]).
     ///
     /// Every other reading is [`Self::message`]'s, whatever the operation.
     #[must_use]
     pub fn message_on(self, operation: &str, identifier: &str) -> String {
-        if matches!(self, Self::UnreadableIdentifier)
-            && spelled_as_an_arn(identifier)
-            && ARN_SPELLED_MODEL_IDENTIFIER_REFUSALS.contains(&operation)
-        {
-            return PROVIDED_ARN_INVALID.to_string();
+        if matches!(self, Self::UnreadableIdentifier) {
+            if spelled_as_an_arn(identifier)
+                && ARN_SPELLED_MODEL_IDENTIFIER_REFUSALS.contains(&operation)
+            {
+                return PROVIDED_ARN_INVALID.to_string();
+            }
+            if CONFIGURED_MODEL_IDENTIFIER_REFUSALS.contains(&operation) {
+                return named_model_identifier_message(identifier);
+            }
         }
         self.message(identifier)
     }
 }
+
+/// How a refusal that NAMES the model identifier it could not read words it: the sentence the
+/// class states ([`INVALID_MODEL_IDENTIFIER_MESSAGE`]) with the value the request carried in
+/// it, spelled exactly as the request wrote it and taken from nothing else.
+///
+/// RECORDED on the evaluation surface, whose models arrive inside `inferenceConfig`.
+#[must_use]
+pub fn named_model_identifier_message(identifier: &str) -> String {
+    format!("The provided model identifier {identifier} is invalid.")
+}
+
+/// The operations whose model identifiers arrive inside a CONFIGURATION that may name more than
+/// one model, and which therefore NAME the value they could not read
+/// ([`named_model_identifier_message`]) rather than stating the class alone.
+///
+/// A CATALOG keyed by the OPERATION, for the reason
+/// [`ARN_SPELLED_MODEL_IDENTIFIER_REFUSALS`] is: which layer reads a submitted identifier is a
+/// property of the operation. An operation that ADDRESSES one model reports it in a member of
+/// its own request, so its refusal has nothing to tell apart and states the class;
+/// `CreateEvaluationJob` reads its models out of `inferenceConfig`, which carries a LIST of
+/// them (`smithy_query(query="shape",shape="EvaluationInferenceConfig")`), so the sentence is
+/// the only place its caller reads which one was rejected. `simparity-wire-aws-v1` records that
+/// create answering the named sentence for a bare model id its catalogue offers no model under.
+const CONFIGURED_MODEL_IDENTIFIER_REFUSALS: &[&str] = &["CreateEvaluationJob"];
 
 /// The operations whose refusal of a model identifier this service could not read states the
 /// ARN sentence ([`PROVIDED_ARN_INVALID`]) for a value SPELLED as an ARN
@@ -1231,12 +1263,10 @@ pub const INVOCATION_MODEL_RESOURCES: &[&str] = &[
 /// missing, so it is read as the spelling it is like every other non-ARN one.
 ///
 /// HOW such a value is REFUSED is the reading every model-identifying member of this service
-/// shares ([`UnresolvedModel::message`]), the evaluation surface included: a spelling this
-/// service cannot read as a model is refused with the fixed
-/// [`INVALID_MODEL_IDENTIFIER_MESSAGE`], which quotes neither the member nor the value the
-/// request carried. The class is "the identifier provided cannot be read as a model" and the
-/// sentence states that class, so a caller branching on the wording reads ONE text wherever
-/// the class arises.
+/// shares ([`UnresolvedModel::message_on`]): a spelling this service cannot read as a model is
+/// refused as an un-usable input, and because this surface's models arrive inside a
+/// configuration that may name more than one of them, the sentence NAMES the value it could not
+/// read ([`CONFIGURED_MODEL_IDENTIFIER_REFUSALS`]).
 pub const EVALUATION_MODEL_RESOURCES: &[&str] = &[
     FOUNDATION_MODEL_RESOURCE_TYPE,
     INFERENCE_PROFILE_RESOURCE_TYPE,

@@ -8,10 +8,13 @@
 //! receipt handle names no dead-letter record of the addressed queue as an element of `Failed` —
 //! never as a refusal of the request — carrying the handle that entry supplied, the one
 //! `ErrorCode` of the four its member documents that is about the value the entry held
-//! (`InvalidArgumentException`), and ONE FIXED sentence for that whole class: `The receipt handle
-//! is not valid.`, which quotes nothing. How the value is written selects nothing here, and
-//! neither does how many entries the batch carried or where in it the entry sat — the entry's own
-//! `ReceiptHandle` member is where a client reads WHICH entry was refused.
+//! (`InvalidArgumentException`), and the sentence the FORM of that value earns it: a value
+//! written as one of the opaque tokens a receive hands a handle out as is quoted back as not a
+//! valid receipt handle, and any other value earns the fixed invalid-input sentence. That choice
+//! is made per ENTRY, from the entry's own value: how many entries the batch carried and where in
+//! it the entry sat select nothing, and neither does which batch of the surface reports it — the
+//! two acknowledgements, the two visibility updates and the restore all word this fault from the
+//! same two templates ([`crate::queue_absence_wording::unresolvable_handle_message`]).
 //!
 //! The rows span what the rule generalises over: how the value is WRITTEN (a word, a value
 //! carrying a character no encoded token does, a complete encoded token, a token of the very form
@@ -20,15 +23,14 @@
 //! entries the batch carries (each bound of the `@length` 1..10 its request-entry list publishes
 //! and a count between them), and the POSITION of the entry in the batch.
 //!
-//! The batches that word that fault PER VALUE instead — the two visibility updates and the
-//! restore — are [`crate::queue_unresolvable_handle_wording`]'s and
-//! [`crate::queue_absence_wording`]'s; this suite pins the one sentence of this operation.
+//! The other batches of the surface are [`crate::queue_unresolvable_handle_wording`]'s and
+//! [`crate::queue_absence_wording`]'s; this suite pins the dead-letter acknowledgement's entries.
 
 use serde_json::{json, Value};
 
 use crate::queue_absence_wording::{
-    active_queue, on_demand_stream, DEAD_LETTER_ACKNOWLEDGEMENT,
-    DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE, INVALID_ARGUMENT_EXCEPTION,
+    active_queue, on_demand_stream, unresolvable_handle_message, DEAD_LETTER_ACKNOWLEDGEMENT,
+    INVALID_ARGUMENT_EXCEPTION,
 };
 use crate::stream_tags::Emulator;
 
@@ -84,9 +86,10 @@ fn failed_entries(case: &str, response: &Value) -> Vec<(String, String, String)>
         .collect()
 }
 
-/// RULE: the one fixed sentence, whatever the entry's value is written like.
+/// RULE: the sentence the FORM of the entry's value earns it, over every way a caller can write
+/// one.
 #[tokio::test]
-async fn the_dead_letter_acknowledgement_states_one_sentence_for_every_written_form() {
+async fn the_dead_letter_acknowledgement_states_the_sentence_the_written_form_earns() {
     let emulator = Emulator::new();
     let stream = on_demand_stream(&emulator, "setup", "dead-letter-sentence").await;
     // A queue holding no record at all, so every value below is one it never issued rather than
@@ -115,17 +118,17 @@ async fn the_dead_letter_acknowledgement_states_one_sentence_for_every_written_f
             vec![(
                 handle.clone(),
                 INVALID_ARGUMENT_EXCEPTION.to_string(),
-                DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE.to_string(),
+                unresolvable_handle_message(&handle),
             )],
-            "case {case:?}: expected the entry reported in the operation's one sentence, got \
-             {answered}"
+            "case {case:?}: expected the entry reported in the sentence its value's form earns, \
+             got {answered}"
         );
     }
 }
 
 /// RULE read over a BATCH: the sentence belongs to the ENTRY, so a batch of any length reports one
 /// element per entry, in the order the request listed them, each echoing its own handle beside the
-/// same sentence — the count and the position select nothing.
+/// sentence that handle's own form earns — the count and the position select nothing.
 #[tokio::test]
 async fn every_entry_of_a_batch_of_any_length_reports_that_one_sentence() {
     let emulator = Emulator::new();
@@ -167,15 +170,15 @@ async fn every_entry_of_a_batch_of_any_length_reports_that_one_sentence() {
                 (
                     handle.clone(),
                     INVALID_ARGUMENT_EXCEPTION.to_string(),
-                    DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE.to_string(),
+                    unresolvable_handle_message(handle),
                 )
             })
             .collect();
         assert_eq!(
             failed_entries(&case, &answered),
             expected,
-            "case {case:?}: expected every entry reported from its own handle in the one \
-             sentence, got {answered}"
+            "case {case:?}: expected every entry reported from its own handle in the sentence \
+             that handle's form earns, got {answered}"
         );
         assert_eq!(
             answered["Successful"].as_array().map(Vec::len),

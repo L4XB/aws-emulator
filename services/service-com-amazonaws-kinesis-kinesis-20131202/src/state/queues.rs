@@ -231,9 +231,9 @@ pub enum RecordEntry {
     /// record is on the queue's other record path, which another operation addresses
     /// ([`receipt_handle_of_the_other_path_message`]).
     OnTheOtherPath(QueueRecordPath),
-    /// No record of this queue is held under that handle at all — which each batch family words
-    /// its own way ([`record_entry_failure_message`],
-    /// [`dead_letter_acknowledgement_entry_message`]).
+    /// No record of this queue is held under that handle at all — which every batch family words
+    /// the same way, from the FORM of the value the entry carried
+    /// ([`record_entry_failure_message`]).
     HandleNotValid,
 }
 

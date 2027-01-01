@@ -115,29 +115,10 @@ pub struct ServiceRecord {
     /// renders, resolved once by the write that settled it ([`created_az_rebalancing`],
     /// [`az_rebalancing_after_update`]).
     ///
-    /// The member's doc: "For create service requests, when no value is specified for
-    /// AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
-    /// service requests, when no value is specified ... Amazon ECS defaults to the existing
-    /// service's AvailabilityZoneRebalancing value. If the service never had an
-    /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
-    ///
-    /// The create resolves the value every report of the service renders, while whether a
-    /// request ever SET one is kept beside it
-    /// ([`ServiceRecord::availability_zone_rebalancing_set`]): an update that names none
-    /// defaults to the value the service had set, and to `DISABLED` for a service that never
-    /// had one ([`az_rebalancing_after_update`]).
+    /// The create settles it from the value the request named and the service's own task
+    /// placement, and an update that names no value leaves it exactly as it is — "Amazon ECS
+    /// defaults to the existing service's AvailabilityZoneRebalancing value".
     pub availability_zone_rebalancing: String,
-    /// Whether a REQUEST ever set this service's `availabilityZoneRebalancing`, as against the
-    /// create resolving the member's own default for the answer it gave.
-    ///
-    /// The member's doc tells the two apart: a create that names no value is answered `ENABLED`,
-    /// and an update that names none "defaults to the existing service's
-    /// AvailabilityZoneRebalancing value. If the service never had an
-    /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED" — so the
-    /// create's default is the value the create REPORTS rather than a value set on the service,
-    /// and the never-set clause is reached by exactly the services whose requests have all left
-    /// the member out ([`az_rebalancing_after_update`]).
-    pub availability_zone_rebalancing_set: bool,
     /// Who manages this service (`Service$resourceManagementType`): the CUSTOMER for a
     /// service a client created through `CreateService`, and Amazon ECS for the one an
     /// Express service is served by ([`RESOURCE_MANAGEMENT_ECS`]), which ECS creates and

@@ -28,8 +28,8 @@
 //! the scheduling strategy it asked for with that strategy's own deployment-configuration
 //! defaults, the placement strategy it stated and no other, and
 //! `availabilityZoneRebalancing` — Amazon ECS moving its tasks between Availability Zones,
-//! whose create default carries no condition on where those tasks go, so a create that names
-//! no value is answered `ENABLED` whatever placement it states.
+//! which a create that names no value is left with where it states no task placement of its own
+//! and without where it does.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front door
 //! a client uses, so a value not computed from the stored record cannot pass.
@@ -483,7 +483,8 @@ async fn a_created_service_reports_the_placement_it_stated_and_nothing_else() {
             // spelling the request carried: the recorded create of a service that binpacks on
             // memory reports it so.
             placement_strategy: json!([{ "type": "binpack", "field": "MEMORY" }]),
-            rebalancing: ENABLED,
+            // The service states where its tasks go, so the create settles the rebalancing off.
+            rebalancing: DISABLED,
         },
         ReadBackRow {
             case: "a service that spreads over an attribute of the candidates",
@@ -499,7 +500,7 @@ async fn a_created_service_reports_the_placement_it_stated_and_nothing_else() {
             placement_strategy: json!([
                 { "type": "spread", "field": "attribute:ecs.availability-zone" },
             ]),
-            rebalancing: ENABLED,
+            rebalancing: DISABLED,
         },
         ReadBackRow {
             case: "a daemon that narrows its candidates",
@@ -515,22 +516,24 @@ async fn a_created_service_reports_the_placement_it_stated_and_nothing_else() {
             maximum_percent: 100,
             minimum_healthy_percent: 0,
             placement_strategy: json!([]),
-            rebalancing: ENABLED,
+            // The daemon narrows its candidates with a placement constraint, which is task
+            // placement of the service's own, so the create settles the rebalancing off.
+            rebalancing: DISABLED,
         },
         ReadBackRow {
-            // The other value of the enum, beside a placement the service states itself: the
+            // The on position beside a placement the service states itself: the
             // value a request NAMES is the value the record carries, so the rows above report
-            // the create's own default rather than one constant for every service.
-            case: "a service that packs its tasks and asks for the off position",
+            // the default their own placement earns rather than one constant for every service.
+            case: "a service that packs its tasks and asks for the on position",
             members: json!({
                 "placementStrategy": [{ "type": "binpack", "field": "Memory" }],
-                "availabilityZoneRebalancing": DISABLED,
+                "availabilityZoneRebalancing": ENABLED,
             }),
             scheduling_strategy: "REPLICA",
             maximum_percent: 200,
             minimum_healthy_percent: 100,
             placement_strategy: json!([{ "type": "binpack", "field": "MEMORY" }]),
-            rebalancing: DISABLED,
+            rebalancing: ENABLED,
         },
     ];
 

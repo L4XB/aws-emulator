@@ -90,7 +90,7 @@ pub(crate) fn written_as_a_token(value: &str) -> bool {
 /// The sentence any operation of the record surface reports for an entry carrying `handle`, a value
 /// the addressed queue holds no record under: a value written as one of those tokens is quoted
 /// back, and any other value earns the fixed invalid-input sentence — the same choice on every
-/// operation of the VISIBILITY-UPDATE and RESTORE family and on either record path.
+/// batch of the surface and on either record path.
 pub(crate) fn unresolvable_handle_message(handle: &str) -> String {
     if written_as_a_token(handle) {
         quoted_handle_message(handle)
@@ -99,26 +99,9 @@ pub(crate) fn unresolvable_handle_message(handle: &str) -> String {
     }
 }
 
-/// The batch operation that words this fault as a CLASS rather than per value: the dead-letter
-/// acknowledgement.
+/// The batch that addresses the queue's DEAD-LETTER records, named here because several suites
+/// drive both record paths from one table.
 pub(crate) const DEAD_LETTER_ACKNOWLEDGEMENT: &str = "AcknowledgeDeadLetterQueueRecords";
-
-/// The ONE fixed sentence the dead-letter acknowledgement states for every receipt handle it holds
-/// no dead-letter record under, whatever that value is written like — spelled out here rather than
-/// borrowed from the crate, so the case pins the WORDING a client matches on. It quotes nothing: the
-/// entry's own `ReceiptHandle` member is where a client reads which entry was refused.
-pub(crate) const DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
-
-/// The sentence `operation` reports for an entry whose `handle` names no record it can act on: the
-/// dead-letter acknowledgement's own fixed sentence ([`DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE`]), and
-/// for every other batch of the surface the sentence the FORM of the value earns
-/// ([`unresolvable_handle_message`]).
-pub(crate) fn entry_message_on(operation: &str, handle: &str) -> String {
-    match operation == DEAD_LETTER_ACKNOWLEDGEMENT {
-        true => DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE.to_string(),
-        false => unresolvable_handle_message(handle),
-    }
-}
 
 /// The `@length` maximum of `QueueName` (`smithy_query(query="shape",shape="QueueName")` -> len
 /// 1..128, pattern `^[a-zA-Z0-9_.-]+$`), which is the longest resource identifier a queue ARN of
@@ -549,7 +532,7 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
 /// One batch therefore carries several spellings of each form beside each other, so no slot's report
 /// can turn on the form a SIBLING slot carried or on where in the batch it sat: every slot is
 /// reported in the sentence its OWN value earns from the operation it reached
-/// ([`entry_message_on`]).
+/// ([`unresolvable_handle_message`]).
 fn unissued_slot_handle(position: usize) -> String {
     match position % 6 {
         0 => format!("unissued-handle-{position:02}"),
@@ -622,7 +605,7 @@ async fn every_slot_of_a_batch_states_its_own_sentence_whatever_the_batch_carrie
                     "case {case}: expected {INVALID_ARGUMENT_EXCEPTION} in slot {position}, got \
                      {response}"
                 );
-                let expected = entry_message_on(operation, &carried);
+                let expected = unresolvable_handle_message(&carried);
                 assert_eq!(
                     slot["ErrorMessage"].as_str(),
                     Some(expected.as_str()),
@@ -703,7 +686,7 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
     for (row, handle) in handles {
         for (operation, template) in batch_operations() {
             let case = format!("{operation}/{row}");
-            let expected = entry_message_on(operation, &handle);
+            let expected = unresolvable_handle_message(&handle);
             let mut body = request(&template, &held);
             body["Entries"][0]["ReceiptHandle"] = json!(handle);
             let response = emulator.ok(&case, operation, &body).await;
@@ -774,7 +757,7 @@ async fn each_family_words_every_value_form_as_its_own_rule_says() {
     for value in &values {
         for (operation, template) in batch_operations() {
             let case = format!("{operation}/a value of {} characters", value.len());
-            predicted.insert(entry_message_on(operation, value));
+            predicted.insert(unresolvable_handle_message(value));
             let mut body = request(&template, &queue);
             body["Entries"][0]["ReceiptHandle"] = json!(value);
             let response = emulator.ok(&case, operation, &body).await;
@@ -790,7 +773,7 @@ async fn each_family_words_every_value_form_as_its_own_rule_says() {
                     panic!("case {case}: expected a sentence on the entry, got {response}")
                 })
                 .to_string();
-            let expected = entry_message_on(operation, value);
+            let expected = unresolvable_handle_message(value);
             assert_eq!(
                 message, expected,
                 "case {case}: expected {expected:?}, got {message:?}"

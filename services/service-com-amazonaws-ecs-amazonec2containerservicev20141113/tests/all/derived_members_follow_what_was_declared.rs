@@ -17,16 +17,14 @@
 //!    the agent capability that serves them and the runtime API version that endpoint is
 //!    served at, and a revision that leaves the feature off does
 //!    not.
-//! 2. `Service$availabilityZoneRebalancing` is resolved from the value a request SET
+//! 2. `Service$availabilityZoneRebalancing` is settled by the create and kept by an update
+//!    that names no value
 //!    (`smithy_query(query="doc", shape="Service", member="availabilityZoneRebalancing")`:
 //!    "For create service requests, when no value is specified for
 //!    AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
 //!    service requests, when no value is specified for AvailabilityZoneRebalancing, Amazon
-//!    ECS defaults to the existing service's AvailabilityZoneRebalancing value. If the
-//!    service never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
-//!    DISABLED."), so an update that names no value reports the value a REQUEST set on the
-//!    service — and `DISABLED` for a service no request ever set one on, the create's own
-//!    default being what the create ANSWERS rather than a value set on the service.
+//!    ECS defaults to the existing service's AvailabilityZoneRebalancing value."), so an
+//!    update that names no value reports the value the service already carries.
 //!
 //! The rows span what each rule generalises over: for the attributes, the network mode the
 //! revision runs in (every member of `NetworkMode` plus the registration that declares none,
@@ -284,12 +282,12 @@ struct RebalancingRow {
 
 const REBALANCING_ROWS: &[RebalancingRow] = &[
     RebalancingRow {
-        case: "neither call names a value: the update reaches the never-set clause",
+        case: "neither call names a value: the update keeps what the create settled",
         created_with: None,
         updated_with: None,
         update_carries: Some("desiredCount"),
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     RebalancingRow {
         case: "neither call names a value, the update carrying nothing else either",
@@ -297,7 +295,7 @@ const REBALANCING_ROWS: &[RebalancingRow] = &[
         updated_with: None,
         update_carries: None,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     RebalancingRow {
         case: "the create names the off position, which the update keeps",
@@ -351,11 +349,10 @@ async fn described_rebalancing(
     )
 }
 
-/// RULE 2: an update that names no `availabilityZoneRebalancing` defaults the member to the
-/// value a REQUEST set on the service — and to `DISABLED` for a service no request ever set one
-/// on — and the value it leaves is what every later read reports.
+/// RULE 2: an update that names no `availabilityZoneRebalancing` leaves the member at the value
+/// the service already carries, and the value it leaves is what every later read reports.
 #[tokio::test]
-async fn an_update_naming_no_rebalancing_resolves_against_what_a_request_set() {
+async fn an_update_naming_no_rebalancing_keeps_the_value_the_service_carries() {
     let router = service();
     create_cluster(&router, CLUSTER, "setup").await;
     register_definition(&router, FAMILY, "setup").await;

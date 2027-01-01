@@ -19,17 +19,20 @@
 //!   that operation does not resolve the member against — is a value this service cannot
 //!   read as the model the operation addresses, which is an INPUT fault: 400
 //!   `ValidationException` carrying the sentence Amazon Bedrock states for that class,
-//!   [`INVALID_MODEL_IDENTIFIER`] on every API that reads one model
+//!   [`INVALID_MODEL_IDENTIFIER`] on every API that ADDRESSES one model
 //!   (`crate::state::INVALID_MODEL_IDENTIFIER_MESSAGE`) — except on the operations recorded
 //!   wording an ARN apart from an identifier of another spelling, where a value SPELLED as an
 //!   ARN reports the ARN this service cannot use ([`PROVIDED_ARN_INVALID`]) and every other
-//!   spelling keeps the model sentence. WHICH
+//!   spelling keeps the model sentence, and except on the operations whose models arrive
+//!   inside a CONFIGURATION that may name more than one of them, where the same sentence NAMES
+//!   the value it could not read ([`named_model_identifier`]) because that is the only thing
+//!   in the answer that says which of them it was. WHICH
 //!   operations those are, is recorded, one of several layers that read a submitted
 //!   identifier being in front of each (`crate::state`'s catalogs): the custom model's DELETE
 //!   words an ARN apart and its READ does not, over one member and one spelling.
 //!
-//! Neither sentence quotes the caller's value except where the resource it reports absent
-//! IS that ARN; and none of them
+//! No sentence quotes the caller's value except where the resource it reports absent
+//! IS that ARN or the surface names the value it could not read; and none of them
 //! is emulator prose about the account or the region.
 //!
 //! `CreateModelCustomizationJob` adds one reading in front of its own resolution: a
@@ -71,6 +74,14 @@ const INVALID_MODEL_IDENTIFIER: &str = "The provided model identifier is invalid
 /// (`crate::state::PROVIDED_ARN_INVALID`), pinned here for the same reason — the trailing full
 /// stop included.
 const PROVIDED_ARN_INVALID: &str = "The provided ARN is invalid.";
+
+/// The same class sentence with the value NAMED in it, which is what a surface whose models
+/// arrive inside a configuration that may name more than one of them states
+/// (`crate::state::named_model_identifier_message`) — written out here rather than read off the
+/// crate, for the reason [`INVALID_MODEL_IDENTIFIER`] is.
+fn named_model_identifier(identifier: &str) -> String {
+    format!("The provided model identifier {identifier} is invalid.")
+}
 
 /// The not-found sentence of a `custom-model`.
 const CUSTOM_MODEL_NOT_FOUND: &str = "Custom model not found.";
@@ -390,7 +401,7 @@ fn cases() -> Vec<Case> {
             identifier: "acme.not-a-model-v1".to_string(),
             status: 400,
             code: "ValidationException",
-            message: INVALID_MODEL_IDENTIFIER.to_string(),
+            message: named_model_identifier("acme.not-a-model-v1"),
         },
         Case {
             case: "CreateEvaluationJob by a foundation-model ARN no row carries",
@@ -415,7 +426,7 @@ fn cases() -> Vec<Case> {
             identifier: retired.to_string(),
             status: 400,
             code: "ValidationException",
-            message: INVALID_MODEL_IDENTIFIER.to_string(),
+            message: named_model_identifier(retired),
         },
         Case {
             case: "CreateModelInvocationJob by a base model offered no longer",
@@ -502,14 +513,16 @@ async fn an_identifier_that_resolves_to_no_model_is_refused_as_the_spelling_it_i
 }
 
 /// The sentence stated for a value this service cannot READ as a model is the one the row
-/// expects on every surface: FIXED text everywhere, over the value the caller sent where the
+/// expects on every surface: FIXED text, over the value the caller sent where the
 /// surface names it. Asserted over every row of the table that is such a reading — five
 /// operations and every spelling the rule spans — rather than over a chosen one, because the
 /// sentence belongs to the class of failure and not to one request.
 ///
-/// Both sentences of the class are fixed: the model identifier this service could not read, and
-/// — on the operations recorded wording an ARN apart from it — the ARN it cannot use. No row
-/// carries any part of the request beyond the ARN a missing-resource reading reports absent.
+/// All three sentences of the class are fixed text: the model identifier this service could not
+/// read, the same sentence naming the value on a surface that names it, and — on the operations
+/// recorded wording an ARN apart from it — the ARN it cannot use. No row carries any part of the
+/// request beyond the value a naming surface quotes and the ARN a missing-resource reading
+/// reports absent.
 #[tokio::test]
 async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surface() {
     let emu = emulator();
@@ -530,16 +543,24 @@ async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surf
             "case {:?} ({}): expected the sentence {expected:?}, got {stated:?}",
             case.case, case.identifier
         );
+        let names_the_value = named_model_identifier(&case.identifier);
         assert!(
-            stated == INVALID_MODEL_IDENTIFIER || stated == PROVIDED_ARN_INVALID,
+            stated == INVALID_MODEL_IDENTIFIER
+                || stated == PROVIDED_ARN_INVALID
+                || stated == names_the_value,
             "case {:?}: expected one of the sentences for the class, got {stated:?}",
             case.case
         );
-        // Neither sentence has a variable part, so neither carries the value it was stated
-        // for nor anything else of the request.
+        // The value is quoted only by the surfaces that NAME it, and no sentence carries
+        // anything else of the request.
         assert!(
-            !stated.contains(case.identifier.as_str()) && !stated.contains(ACCOUNT),
-            "case {:?}: the sentence for the class carries no part of the request, got \
+            stated == names_the_value || !stated.contains(case.identifier.as_str()),
+            "case {:?}: only a surface that names the value may quote it, got {stated:?}",
+            case.case
+        );
+        assert!(
+            !stated.contains(ACCOUNT),
+            "case {:?}: the sentence carries no part of the request beyond the value, got \
              {stated:?}",
             case.case
         );
@@ -550,10 +571,11 @@ async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surf
     );
 }
 
-/// RULE: the sentence an EVALUATION states for a `modelIdentifier` it cannot read as a model is
-/// the one every model-identifying member of this service states for that class — every
-/// spelling the member admits that resolves to no model earns that same fixed sentence, which
-/// carries no part of the request.
+/// RULE: the sentence an EVALUATION states for a `modelIdentifier` it cannot read as a model
+/// NAMES the value it could not read — its models arrive inside an `inferenceConfig` that may
+/// carry more than one of them, so the sentence is the only place its caller reads which one was
+/// rejected — and every spelling the member admits that resolves to no model earns that same
+/// sentence over its own value.
 ///
 /// The rows differ along the spelling the inference configuration carried: a bare id of a
 /// provider namespace nothing publishes, a bare id of a model the catalogue once offered and
@@ -564,7 +586,7 @@ async fn an_unreadable_identifier_is_refused_by_one_fixed_sentence_on_every_surf
 /// reaches the reading under test rather than the boundary. So what the test pins is the class of
 /// failure rather than one request's value.
 #[tokio::test]
-async fn an_evaluation_words_an_unreadable_identifier_the_same_way_whatever_it_spelled() {
+async fn an_evaluation_names_the_identifier_it_could_not_read_whatever_it_spelled() {
     let emu = emulator();
     let spellings = [
         "acme.not-a-model-v1".to_string(),
@@ -584,9 +606,10 @@ async fn an_evaluation_words_an_unreadable_identifier_the_same_way_whatever_it_s
             reply.status, reply.body
         );
         let message = message(&reply);
+        let expected = named_model_identifier(identifier);
         assert_eq!(
-            message, INVALID_MODEL_IDENTIFIER,
-            "case {identifier:?}: expected {INVALID_MODEL_IDENTIFIER:?}, got {message:?}"
+            message, expected,
+            "case {identifier:?}: expected {expected:?}, got {message:?}"
         );
     }
 }

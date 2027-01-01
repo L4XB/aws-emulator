@@ -12,14 +12,11 @@
 //! > to the existing service's AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! A create that names no value ANSWERS with the member's own create default — `ENABLED` — but
-//! the service has no value SET from it: the doc's two sentences are about different things, the
-//! first about what the create answers and the second about what an update resolves against. So
-//! an update that names none defaults to the value a REQUEST set on the service, and to
-//! `DISABLED` for a service no request ever set one on, whatever the create answered; from then
-//! on that resolved value IS the existing service's value, so the updates after it keep it. An
-//! update that names a value sets it, whatever the service carried, and a further update that
-//! names none changes nothing from then on.
+//! An update that names no value therefore leaves the service with the value it already carries
+//! — whichever write settled it, the create that resolved the member for the service included —
+//! and an update that names one sets it, whatever the service carried, from then on. The
+//! never-set clause names no service this emulator can hold: every service here was created
+//! through `CreateService`, which settles the member for it.
 //!
 //! The rows span what the rule generalises over: which call names the member (neither, the
 //! create only, the update only, both), each value of the enum
@@ -68,12 +65,12 @@ struct Row {
 
 const ROWS: &[Row] = &[
     Row {
-        case: "neither call names the member: the update reaches the never-set clause",
+        case: "neither call names the member: the update keeps what the create settled",
         created_with: None,
         updated_with: None,
         update_also: None,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "neither call names the member, the update carrying a desired count",
@@ -81,7 +78,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: Some("desiredCount"),
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "the create STATES the create default, so the update keeps it",
@@ -158,11 +155,11 @@ fn reported(document: &Value, case: &str) -> String {
     string(document, "availabilityZoneRebalancing", case)
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` defaults the member to the value
-/// a REQUEST set on the service — and to `DISABLED` for a service no request ever set one on —
+/// RULE: an update that names no `availabilityZoneRebalancing` leaves the member at the value
+/// the service already carries — "the existing service's AvailabilityZoneRebalancing value" —
 /// and that value is what every later read reports.
 #[tokio::test]
-async fn an_update_that_names_no_rebalancing_resolves_against_what_a_request_set() {
+async fn an_update_that_names_no_rebalancing_keeps_the_value_the_service_carries() {
     let router = service();
     create_cluster(&router, CLUSTER, "setup").await;
     register_definition(&router, FAMILY, "setup").await;
@@ -238,11 +235,9 @@ async fn an_update_that_names_no_rebalancing_resolves_against_what_a_request_set
     }
 }
 
-/// RULE, over a RUN of updates: an update that names no `availabilityZoneRebalancing` defaults
-/// the member to the value a REQUEST set on the service — and to `DISABLED` for a service no
-/// request ever set one on — and that resolved value is the existing service's value from then
-/// on, so however many updates naming none follow it the value does not move, until a request
-/// names another value and that one from then on.
+/// RULE, over a RUN of updates: an update that names no `availabilityZoneRebalancing` leaves the
+/// member at the value the service already carries, so however many updates naming none follow
+/// it the value does not move, until a request names another value — and that one from then on.
 ///
 /// The rows span what the create left (nothing, so the create's own default, and each value of
 /// the enum stated outright) and the number of updates that name none (one, and a run of them),
@@ -259,8 +254,8 @@ async fn a_run_of_updates_that_name_no_rebalancing_moves_the_value_not_at_all() 
     // name none leave it reporting, what the update in the middle of the run names and so what
     // the updates after it report).
     let rows: [(Option<&str>, &str, &str, &str); 6] = [
-        (None, ENABLED, DISABLED, DISABLED),
-        (None, ENABLED, DISABLED, ENABLED),
+        (None, ENABLED, ENABLED, DISABLED),
+        (None, ENABLED, ENABLED, ENABLED),
         (Some(ENABLED), ENABLED, ENABLED, DISABLED),
         (Some(ENABLED), ENABLED, ENABLED, ENABLED),
         (Some(DISABLED), DISABLED, DISABLED, ENABLED),

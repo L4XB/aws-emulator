@@ -15,11 +15,11 @@
 //! > DISABLED."
 //!
 //! So the create answers with the value it resolves — the one its request named, else the
-//! member's own create default, which carries no condition on where the service's tasks go and
-//! which the create ANSWERS rather than SETS — and an update that names none defaults to
-//! "the existing service's AvailabilityZoneRebalancing value", the value a REQUEST set, and to
-//! `DISABLED` where "the service never had an AvailabilityZoneRebalancing value set", whatever
-//! else that update changes and whatever placement it states.
+//! default the service's own task placement earns it: a service that states where its tasks go
+//! (a placement strategy or a placement constraint) is left with the rebalancing off, and one
+//! that states no placement takes the documented create default. An update that names none
+//! defaults to "the existing service's AvailabilityZoneRebalancing value", whatever else that
+//! update changes and whatever placement IT states.
 //! `CreateService`,
 //! `DescribeServices`, `UpdateService`
 //! and `DeleteService` all answer with the same `Service` record, so all four report the one
@@ -127,7 +127,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: desired_count,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that names no value, the update stating a placement strategy",
@@ -136,7 +136,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: spread,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that names no value, the update changing nothing but the deployment",
@@ -145,7 +145,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: deployment_configuration,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that states where its tasks pack, moved onto another revision",
@@ -153,7 +153,7 @@ const ROWS: &[Row] = &[
         create_also: binpack,
         updated_with: None,
         update_also: other_revision,
-        expect_created: ENABLED,
+        expect_created: DISABLED,
         expect_after_update: DISABLED,
     },
     Row {
@@ -162,7 +162,7 @@ const ROWS: &[Row] = &[
         create_also: member_of,
         updated_with: None,
         update_also: desired_count,
-        expect_created: ENABLED,
+        expect_created: DISABLED,
         expect_after_update: DISABLED,
     },
     Row {
@@ -198,7 +198,7 @@ const ROWS: &[Row] = &[
         create_also: binpack,
         updated_with: Some(ENABLED),
         update_also: nothing,
-        expect_created: ENABLED,
+        expect_created: DISABLED,
         expect_after_update: ENABLED,
     },
 ];
@@ -221,8 +221,9 @@ async fn describe(router: &MultiServiceRouter, service_name: &str, case: &str) -
 }
 
 /// RULE: the `availabilityZoneRebalancing` every call that reports the service renders is the
-/// one its record holds — an update that names none resolves it against what a REQUEST set on
-/// the service, whatever else that update changes, and a request naming a value sets it.
+/// one its record holds — settled by the create from the value its request named and the task
+/// placement it stated, and kept by an update that names none, whatever else that update
+/// changes.
 #[tokio::test]
 async fn every_view_of_a_service_reports_the_rebalancing_value_it_carries() {
     let router = service();

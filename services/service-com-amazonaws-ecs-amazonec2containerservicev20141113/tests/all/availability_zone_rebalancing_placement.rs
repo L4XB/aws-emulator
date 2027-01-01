@@ -2,17 +2,18 @@
 
 //! What `availabilityZoneRebalancing` a create that NAMES NONE leaves a service with.
 //!
-//! The rule under test: the member states its create default with no condition on where the
-//! service's tasks run — "For create service requests, when no value is specified for
-//! AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED" — so every service a
-//! create that names no value leaves behind is REPORTED `ENABLED`, wherever its tasks are
-//! placed. `DISABLED` is the value of a service whose own request stated it. That create default
-//! is what the create ANSWERS rather than a value SET on the service, so an update that names
-//! none resolves against what a REQUEST set — "the existing service's AvailabilityZoneRebalancing
-//! value", and `DISABLED` where "the service never had an AvailabilityZoneRebalancing value set"
-//! — wherever the service is placed, which is what neither reading depends on.
+//! The rule under test: where a create STATES NO TASK PLACEMENT of its own, the member's
+//! documented create default holds whatever capacity the service's tasks run on — "For create
+//! service requests, when no value is specified for AvailabilityZoneRebalancing, Amazon ECS
+//! defaults the value to ENABLED" — so every service these creates leave behind is REPORTED
+//! `ENABLED`. `DISABLED` is the value of a service whose own request stated it (the value a
+//! create that states task placement takes is
+//! `availability_zone_rebalancing_on_stated_placement.rs`'s rule). Whatever the create settled,
+//! an update that names no value leaves the service with it — "Amazon ECS defaults to the
+//! existing service's AvailabilityZoneRebalancing value" — wherever the service is placed,
+//! which is what neither reading depends on.
 //!
-//! The rows differ along WHERE the service is placed, which is exactly what neither the
+//! The rows differ along WHICH CAPACITY the service runs on, which is exactly what neither the
 //! create's default nor the update's depends on: a launch type the create names (the one
 //! Amazon ECS places itself and the one it places on the cluster's own capacity), a capacity
 //! provider strategy
@@ -195,9 +196,8 @@ async fn create_and_assert(
     );
 
     // "For update service requests, when no value is specified ... Amazon ECS defaults
-    // to the existing service's AvailabilityZoneRebalancing value. If the service never had an
-    // AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED": an unrelated
-    // update resolves against what a REQUEST set, wherever the service is placed.
+    // to the existing service's AvailabilityZoneRebalancing value": an unrelated update leaves
+    // the service with the value it carries, wherever the service is placed.
     let updated = ok(
         router,
         "UpdateService",
@@ -294,16 +294,16 @@ async fn a_create_that_names_no_rebalancing_enables_it_wherever_the_service_is_p
     ];
 
     for (index, row) in rows.iter().enumerate() {
-        // A create that names NO value: the member's documented create default, whatever
-        // this row's placement is — and an update that names none reaches the never-set
-        // clause, wherever the service is placed.
+        // A create that names NO value and states no task placement: the member's documented
+        // create default, whatever capacity this row runs on — and an update that names none
+        // leaves the service with it, wherever the service is placed.
         create_and_assert(
             &router,
             row,
             &format!("rebalance{index}"),
             None,
             ENABLED,
-            DISABLED,
+            ENABLED,
         )
         .await;
         // And a create that NAMES the other value of the enum keeps that one, so the row

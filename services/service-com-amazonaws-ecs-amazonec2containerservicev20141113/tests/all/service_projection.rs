@@ -26,8 +26,8 @@
 //!    created it.
 //! 5. The members Amazon ECS materialises into a service are resolved once, when the record
 //!    is written, so EVERY operation that answers with a `Service` renders that one record:
-//!    `availabilityZoneRebalancing` (`ENABLED` where the create named none, and resolved by an
-//!    update that names none against what a REQUEST set),
+//!    `availabilityZoneRebalancing` (`ENABLED` where the create named none and stated no task
+//!    placement of its own, and kept by an update that names none),
 //!    the
 //!    resolved `platformVersion`, the long-ARN form the task
 //!    set Amazon ECS mints names its service by, and every instant the record carries,
@@ -1151,8 +1151,8 @@ fn reported_instants(service_view: &Value, case: &str) -> Vec<(String, Value)> {
 ///
 /// * `availabilityZoneRebalancing` — "For create service requests, when no value is
 ///   specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED",
-///   which is what the create ANSWERS; an update that names none defaults to the value a
-///   REQUEST set on the service, and to the documented never-set value where none did;
+///   which is what the create settles for a service that states no task placement of its own;
+///   an update that names none keeps the value the service carries;
 /// * `platformVersion` — the version the service's tasks are placed with, which for a
 ///   service whose tasks come from a task set is the concrete version the `LATEST` alias
 ///   resolves to for the revision's operating system, never the alias;
@@ -1193,7 +1193,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "LATEST",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "DISABLED",
+            expect_rebalancing_after_update: "ENABLED",
         },
         ServiceRecordRow {
             case: "an ECS-controlled service that pinned a version and disabled rebalancing",
@@ -1215,7 +1215,7 @@ async fn every_operation_that_answers_with_a_service_renders_the_one_stored_reco
             requested_rebalancing: None,
             expect_version: "1.4.0",
             expect_rebalancing: "ENABLED",
-            expect_rebalancing_after_update: "DISABLED",
+            expect_rebalancing_after_update: "ENABLED",
         },
         ServiceRecordRow {
             case: "a CodeDeploy-controlled Windows service that named the alias",

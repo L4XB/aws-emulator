@@ -67,11 +67,6 @@ fn quoted_handle_message(handle: &str) -> String {
     format!("The input receipt handle \"{handle}\" is not a valid receipt handle.")
 }
 
-/// The sentence an ACKNOWLEDGEMENT of the queue's DEAD-LETTER records states for such a value: ONE
-/// fixed sentence for that whole class, whatever the value is written like — which is that
-/// operation's own wording and not the one the visibility updates state.
-const ACKNOWLEDGED_HANDLE_IS_INVALID: &str = "The receipt handle is not valid.";
-
 /// The sentence a handle this queue DID issue whose record has left flight earns. Entirely fixed
 /// text as well: the entry reports the handle it carried in its own member.
 const RECORD_NOT_AVAILABLE: &str =
@@ -796,7 +791,10 @@ async fn every_queue_arn_clause_states_its_own_form_of_the_refusal() {
         vec![(
             "handle-this-queue-never-issued".to_string(),
             ENTRY_INVALID_ARGUMENT.to_string(),
-            ACKNOWLEDGED_HANDLE_IS_INVALID.to_string(),
+            // A value carrying characters no encoded token does, so the acknowledgement states
+            // the fixed invalid-input sentence — the same choice every batch of this surface
+            // makes from the value's own form.
+            INPUT_HANDLE_IS_INVALID.to_string(),
         )],
         "case {case:?}: expected the unissued handle reported per entry, got {answered}"
     );

@@ -2987,10 +2987,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             propagate_tags: Some(service.propagate_tags.clone()),
             enable_execute_command: service.enable_execute_command,
             // `Service$availabilityZoneRebalancing`: the service's effective value, as
-            // stored — settled by the create ("For create service requests, when no value is
-            // specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to
-            // ENABLED") and kept by every update that names none, so no view of the record
-            // substitutes a default of its own.
+            // stored — settled by the create ([`created_az_rebalancing`]) and kept by every
+            // update that names none, so no view of the record substitutes a default of its
+            // own.
             availability_zone_rebalancing: Some(service.availability_zone_rebalancing.clone()),
             resource_management_type: Some(service.resource_management_type().to_string()),
             // The version the service reports, as stored: the modelled default, which no

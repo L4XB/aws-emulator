@@ -3,11 +3,9 @@
 //! The rules this module derives rather than stores, each over a SET of inputs: which
 //! of a queue's records each receive path serves, where in the stream delivery begins, and which
 //! receipt handles a queue can act on — a value it holds no record under resolves on NO path,
-//! whatever it is written like, and the entry carrying it is reported in the sentence its batch
-//! family words that fault with: the visibility updates and the restore in the one the FORM of the
-//! value selects ([`unresolvable_receipt_handle_message`]), the dead-letter acknowledgement in the
-//! ONE fixed sentence that whole class earns from it
-//! ([`dead_letter_acknowledgement_entry_message`]), while a handle this queue
+//! whatever it is written like, and the entry carrying it is reported in the sentence the FORM of
+//! the value selects ([`unresolvable_receipt_handle_message`]), whichever batch of the surface
+//! reports it, while a handle this queue
 //! DID issue whose record has left flight earns the other sentence a visibility update states
 //! ([`RECORD_NOT_AVAILABLE_FOR_VISIBILITY_MESSAGE`]). The same
 //! wording is pinned on the wire — through real requests, over every batch operation and every
@@ -533,10 +531,9 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_its_se
                     "case {case:?}: expected nothing to restore, got a record restored"
                 );
             }
-            // ...and the sentences that miss is reported in, spelled out here rather than borrowed
-            // from the producer. The visibility updates and the restore read the value's form
-            // alone, whichever path the operation addresses, while the dead-letter acknowledgement
-            // states ONE fixed sentence for the whole class.
+            // ...and the sentence that miss is reported in, spelled out here rather than borrowed
+            // from the producer. Every batch of the surface reads the value's form alone,
+            // whichever path the operation addresses.
             let expected = if written_as_a_token {
                 quoted(&value)
             } else {
@@ -546,13 +543,6 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_its_se
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the entry to state {expected:?}, got {stated:?}"
-            );
-            let acknowledged =
-                dead_letter_acknowledgement_entry_message(RecordEntry::HandleNotValid);
-            assert_eq!(
-                acknowledged, "The receipt handle is not valid.",
-                "case {case:?}: expected the dead-letter acknowledgement's own fixed sentence, \
-                 got {acknowledged:?}"
             );
             // The contrast on the same queue: the handle it DID issue names its record on that
             // path, so the misses above are misses of the VALUE and not of the path.

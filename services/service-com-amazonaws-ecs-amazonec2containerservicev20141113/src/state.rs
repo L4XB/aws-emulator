@@ -338,6 +338,11 @@ pub use request_arn::{
 mod service_records;
 pub use service_records::*;
 
+/// What `availabilityZoneRebalancing` a create settles for a service and what an update leaves
+/// it with.
+mod availability_zone_rebalancing;
+pub use availability_zone_rebalancing::*;
+
 /// The task definition one configuration of an EXPRESS service runs: the revision Amazon ECS
 /// registers for a configuration that states a container, and what a revision the caller
 /// manages has to say for itself.
@@ -3120,68 +3125,6 @@ pub fn standalone_task_tags(
         }
     }
     tags
-}
-
-/// `availabilityZoneRebalancing` a CREATE takes when the request names none — the
-/// member's doc: "For create service requests, when no value is specified for
-/// AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED."
-pub const AZ_REBALANCING_ENABLED: &str = "ENABLED";
-
-/// The other value of the `AvailabilityZoneRebalancing` enum, which a service carries when a
-/// request stated it ([`created_az_rebalancing`]).
-pub const AZ_REBALANCING_DISABLED: &str = "DISABLED";
-
-/// The `availabilityZoneRebalancing` a CREATE leaves a service REPORTING: the value the
-/// request named, else the member's own create default.
-///
-/// The member's doc gives that default with NO condition on it — "For create service requests,
-/// when no value is specified for AvailabilityZoneRebalancing, Amazon ECS defaults the value to
-/// ENABLED" ([`AZ_REBALANCING_ENABLED`]) — so that is what every service a create naming no
-/// value leaves behind is reported with, wherever its tasks are placed and whatever its request
-/// states about where they go; [`AZ_REBALANCING_DISABLED`] is the value of a service whose own
-/// request stated it.
-///
-/// Resolved ONCE, by the create: the value it settles is stored on the record
-/// ([`ServiceRecord::availability_zone_rebalancing`]), so the value a create's answer carries
-/// and the value every later read of the same record reports cannot drift. Whether a request
-/// SET that value is kept beside it
-/// ([`ServiceRecord::availability_zone_rebalancing_set`]), because the create's own default is
-/// the value the create REPORTS rather than a value the service had set — which is what the
-/// next update that names none resolves against ([`az_rebalancing_after_update`]).
-pub fn created_az_rebalancing(requested: Option<&str>) -> String {
-    requested.unwrap_or(AZ_REBALANCING_ENABLED).to_string()
-}
-
-/// The `availabilityZoneRebalancing` an UPDATE leaves a service with: the value the request
-/// named, else the value the service had SET, else the value the member's doc treats a service
-/// that never had one as.
-///
-/// The member's own doc states the update case and the never-set case together: "For update
-/// service requests, when no value is specified for AvailabilityZoneRebalancing, Amazon ECS
-/// defaults to the existing service's AvailabilityZoneRebalancing value. If the service never
-/// had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED." So the
-/// two readings are told apart by whether a REQUEST ever set the member
-/// ([`ServiceRecord::availability_zone_rebalancing_set`]) rather than by what the record
-/// reports: the create's own default is the value the create ANSWERS with
-/// ([`created_az_rebalancing`]), not a value the service had set, so a service every request of
-/// which left the member out is exactly the service that "never had a value set" and an update
-/// naming none resolves it to [`AZ_REBALANCING_DISABLED`]. An update that names a value sets it,
-/// and from then on an update naming none defaults to that.
-///
-/// `set` is whether the service had a value set; the answer's second half is whether it has one
-/// from now on, which every update leaves true — the value this update resolved IS the existing
-/// service's value for the next one.
-pub fn az_rebalancing_after_update(
-    requested: Option<&str>,
-    carried: &str,
-    set: bool,
-) -> (String, bool) {
-    let resolved = match (requested, set) {
-        (Some(named), _) => named,
-        (None, true) => carried,
-        (None, false) => AZ_REBALANCING_DISABLED,
-    };
-    (resolved.to_string(), true)
 }
 
 /// `maximumPercent` of a `REPLICA` service's deployment configuration when the request

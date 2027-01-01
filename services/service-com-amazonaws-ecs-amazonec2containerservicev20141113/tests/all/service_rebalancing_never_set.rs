@@ -3,8 +3,8 @@
 //! What an UPDATE that names no `availabilityZoneRebalancing` leaves a service with, whatever
 //! else that update carries.
 //!
-//! RULE: `availabilityZoneRebalancing` is resolved from the value a REQUEST set on the
-//! service —
+//! RULE: `availabilityZoneRebalancing` is settled by the create and KEPT by an update that
+//! names no value —
 //! as the member's own documentation says
 //! (`smithy_query(query="doc", shape="Service", member="availabilityZoneRebalancing")`):
 //!
@@ -13,22 +13,19 @@
 //! > AvailabilityZoneRebalancing value. If the service never had an
 //! > AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
 //!
-//! Every service REPORTS a value: a create that named none is ANSWERED with the create's own
-//! default ("when no value is specified ... Amazon ECS defaults the value to ENABLED") without
-//! the service ever having had a value SET — the two sentences are about different things, the
-//! first about what a create answers and the second about what an update resolves against. So an
-//! update that names none defaults to the value a REQUEST set, and for a service no request ever
-//! set one on the closing sentence is what it reaches: `DISABLED`, whatever else that update
-//! carries and whatever the create answered. From then on that resolved value is the existing
-//! service's value, so a further update naming none keeps it.
+//! Every service this emulator holds was created through `CreateService`, which settles the
+//! member for it — from the value the request named, else the default its own task placement
+//! earns it — so the closing sentence names no service here and an update that names none
+//! leaves the value exactly as it is, whatever else that update carries. From then on that value
+//! is still the existing service's value, so a further update naming none keeps it too.
 //!
 //! The rows span what the rule generalises over: whether the create named a value and which of
 //! the two the enum declares (`smithy_query(query="shape",
 //! shape="AvailabilityZoneRebalancing")` = [ENABLED, DISABLED]), and WHICH member the update
 //! carries instead of rebalancing — a count, a forced redeployment, a grace period, the
-//! deployment parameters — because what the update leaves is resolved from what a request SET,
-//! not from what else the update asks for. Every row's service lives in the one cluster and
-//! is read back through a single `DescribeServices` naming all of them, so a value reported
+//! deployment parameters — because what the update leaves is the value the service carries,
+//! not a reading of what else the update asks for. Every row's service lives in the one cluster
+//! and is read back through a single `DescribeServices` naming all of them, so a value reported
 //! from anything but that service's own record cannot pass.
 //!
 //! Every case goes through the shared wire harness in [`crate::ecs_wire`], the same front
@@ -56,14 +53,15 @@ const FAMILY: &str = "rebalanceneversetfamily";
 struct Row {
     case: &'static str,
     /// The `availabilityZoneRebalancing` the CREATE names, or `None` when it names none — the
-    /// service it leaves reports the create's own default.
+    /// service it leaves reports the default its own placement earns it, and these rows state
+    /// no placement.
     created_with: Option<&'static str>,
     /// The members the UPDATE carries; it never names rebalancing.
     update_carries: fn() -> Value,
     /// What the create, and a read taken before the update, must report.
     expect_created: &'static str,
-    /// What the update, and every read after it, must report: the value a REQUEST set on the
-    /// service, else the value the member's doc treats a service that never had one as.
+    /// What the update, and every read after it, must report: the value the service already
+    /// carries.
     expect_updated: &'static str,
 }
 
@@ -95,28 +93,28 @@ const ROWS: &[Row] = &[
         created_with: None,
         update_carries: desired_count,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that named no value, re-rolled by the update",
         created_with: None,
         update_carries: force_new_deployment,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that named no value, given a grace period by the update",
         created_with: None,
         update_carries: grace_period,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that named no value, re-configured by the update",
         created_with: None,
         update_carries: deployment_configuration,
         expect_created: ENABLED,
-        expect_updated: DISABLED,
+        expect_updated: ENABLED,
     },
     Row {
         case: "a create that SET the on position, scaled by the update",
@@ -186,11 +184,11 @@ fn reported_for(records: &[(String, String)], name: &str, case: &str) -> String 
         .unwrap_or_else(|| panic!("case {case:?}: no record for {name:?} in {records:?}"))
 }
 
-/// RULE: an update that names no `availabilityZoneRebalancing` defaults the member to the value
-/// a REQUEST set on the service, and to `DISABLED` for a service no request ever set one on —
-/// whatever else that update carries, and for every service independently.
+/// RULE: an update that names no `availabilityZoneRebalancing` leaves the member at the value
+/// the service already carries — whatever else that update carries, and for every service
+/// independently.
 #[tokio::test]
-async fn an_update_that_names_none_resolves_against_what_a_request_set() {
+async fn an_update_that_names_none_keeps_the_value_the_service_carries() {
     let router = service();
     let setup = "setup";
     create_cluster(&router, CLUSTER, setup).await;

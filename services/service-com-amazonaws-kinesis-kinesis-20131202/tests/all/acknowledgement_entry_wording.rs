@@ -6,13 +6,11 @@
 //! RULE: `AcknowledgeQueueRecords` and `AcknowledgeDeadLetterQueueRecords` answer HTTP 200 and
 //! report such a handle as an entry of `Failed` — never as a refusal of the request — carrying the
 //! handle the entry supplied, the one `ErrorCode` of the four its member documents that is about the
-//! value the entry held (`InvalidArgumentException`), and the sentence its own operation states for
-//! that fault: the live-path acknowledgement the sentence the FORM of the value earns — a value
-//! written as one of the opaque tokens a receive hands a handle out as is quoted back as not a valid
-//! receipt handle, and any other value earns the fixed invalid-input sentence — and the dead-letter
-//! acknowledgement ONE fixed sentence for that whole class, quoting nothing, whatever the value the
-//! entry carried is written like and whoever issued it
-//! ([`crate::queue_absence_wording::entry_message_on`]).
+//! value the entry held (`InvalidArgumentException`), and the sentence the FORM of that value earns
+//! it: a value written as one of the opaque tokens a receive hands a handle out as is quoted back as
+//! not a valid receipt handle, and any other value earns the fixed invalid-input sentence — the same
+//! two templates on both acknowledgements, whoever issued the value
+//! ([`crate::queue_absence_wording::unresolvable_handle_message`]).
 //!
 //! The rows span what the rule generalises over: a handle a SIBLING queue of the same data stream
 //! genuinely issued, a value written in the token alphabet that no receive handed out, a value
@@ -58,14 +56,11 @@ fn written_as_a_token(value: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '='))
 }
 
-/// The sentence an entry earns from `operation` for a value the addressed queue holds no record
+/// The sentence an entry earns for a value the addressed queue holds no record
 /// under — spelled out here, rather than borrowed from the crate, so the case pins the WORDING a
-/// client matches on: the live-path acknowledgement selects on the FORM of the value and on nothing
-/// else, and the dead-letter acknowledgement states one fixed sentence for the class.
-fn unresolvable_handle_message(operation: &str, handle: &str) -> String {
-    if operation == "AcknowledgeDeadLetterQueueRecords" {
-        return "The receipt handle is not valid.".to_string();
-    }
+/// client matches on: every acknowledgement selects on the FORM of the value and on nothing
+/// else.
+fn unresolvable_handle_message(handle: &str) -> String {
     if written_as_a_token(handle) {
         format!("The input receipt handle \"{handle}\" is not a valid receipt handle.")
     } else {
@@ -307,7 +302,7 @@ async fn an_acknowledgement_words_an_unresolvable_handle_as_the_record_surface_d
         for operation in ACKNOWLEDGEMENTS {
             let case = format!("{case} / {row} / {operation}");
             // The one sentence that value earns from this operation.
-            let expected = unresolvable_handle_message(operation, &handle);
+            let expected = unresolvable_handle_message(&handle);
             let answered = emulator
                 .ok(
                     &case,
@@ -355,11 +350,11 @@ async fn an_unresolvable_entry_is_reported_beside_the_live_entries_a_batch_serve
     let forged = [
         (
             "Zm9yZ2VkLXR3bw==".to_string(),
-            unresolvable_handle_message("AcknowledgeQueueRecords", "Zm9yZ2VkLXR3bw=="),
+            unresolvable_handle_message("Zm9yZ2VkLXR3bw=="),
         ),
         (
             "forged-by-the-caller".to_string(),
-            unresolvable_handle_message("AcknowledgeQueueRecords", "forged-by-the-caller"),
+            unresolvable_handle_message("forged-by-the-caller"),
         ),
     ];
     let answered = emulator
@@ -524,7 +519,7 @@ async fn the_entries_an_acknowledgement_batch_serves_take_effect_beside_the_refu
                     BatchEntry::Unresolvable(value) => Some((
                         (*value).to_string(),
                         ENTRY_INVALID_ARGUMENT.to_string(),
-                        unresolvable_handle_message("AcknowledgeQueueRecords", value),
+                        unresolvable_handle_message(value),
                     )),
                 })
                 .collect::<Vec<_>>(),

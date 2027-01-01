@@ -137,6 +137,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides before this service changes anything: a caller whose identity-based
+        // policies do not allow this action on the resource the request addresses is refused
+        // and every stored tag is left exactly as it was. The tags the request APPLIES are
+        // part of that decision (`aws:RequestTag/<key>` and `aws:TagKeys`), so a grant may
+        // be written about which tags a caller may set as well as which resource it may tag
+        // (`crate::service::authorization`).
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.resource_arn,
+            crate::service::authorization::RequestContext {
+                applied_tags: &input.tags,
+                ..crate::service::authorization::RequestContext::default()
+            },
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(TagResourceErrorModeled::InternalServerException(
                 InternalServerException {

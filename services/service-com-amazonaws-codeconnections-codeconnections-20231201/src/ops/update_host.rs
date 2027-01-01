@@ -145,6 +145,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // IAM decides before this service changes anything: a caller whose identity-based
+        // policies do not allow this action on the host the request addresses is refused and
+        // the host is left exactly as it was (`crate::service::authorization`).
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.host_arn,
+            crate::service::authorization::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateHostErrorModeled::InternalServerException(
                 InternalServerException {

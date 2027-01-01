@@ -154,7 +154,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A pure report over the stored connections.
-        let _ = ctx;
+        // IAM decides before this service reads anything: a listing addresses no single
+        // resource, so the grant is judged against every resource of this service in the
+        // caller's account and Region, and a caller nothing allows it to is refused rather
+        // than told what the account holds (`crate::service::authorization`).
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::account_resources(ctx),
+            crate::service::authorization::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListConnectionsErrorModeled::InternalServerException(
                 InternalServerException {

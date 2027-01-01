@@ -152,7 +152,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `RepositorySyncDefinition` is, in the shape's own words, "the definition for a
         // repository with a sync configuration", so each one is projected from a stored
         // configuration of that link and sync type.
-        let _ = ctx;
+        // IAM decides before this service reads anything: a caller whose identity-based
+        // policies do not allow this action on the repository link the request addresses is
+        // refused, and nothing of that link's sync definitions is reported
+        // (`crate::service::authorization`).
+        let addressed =
+            crate::service::authorization::repository_link_arn(ctx, &input.repository_link_id);
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &addressed,
+            crate::service::authorization::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 ListRepositorySyncDefinitionsErrorModeled::InternalServerException(

@@ -2,6 +2,16 @@
 
 //! @op GetConnection
 //!
+//! ## Authorization comes first
+//!
+//! IAM decides whether the caller may make this call BEFORE the connection is resolved: the
+//! action is `codeconnections:GetConnection`, the resource is the connection ARN the request
+//! carried, and the condition context carries that connection's own tags
+//! (`aws:ResourceTag/<key>`), so a grant scoped to tagged connections reads exactly those. A
+//! caller whose identity-based policies do not allow that is answered
+//! `AccessDeniedException` (HTTP 403) and is told nothing about the connection — not even
+//! whether it exists. See [`crate::service::authorization`].
+//!
 //! ## `OwnershipType`, a member this service answers with and its model does not declare
 //!
 //! The published 2023-12-01 model declares `Connection` with `ConnectionName`,
@@ -155,8 +165,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A pure report: it resolves the ARN in state and renders the stored row.
-        let _ = ctx;
+        // IAM decides before this service reads anything: a caller whose identity-based
+        // policies do not allow this action on the connection the request addresses is
+        // refused, and nothing of that connection is reported — including whether it is
+        // there at all (`crate::service::authorization`).
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.connection_arn,
+            crate::service::authorization::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
+        // Past the gate a pure report: it resolves the ARN in state and renders the stored
+        // row.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetConnectionErrorModeled::InternalServerException(
                 InternalServerException {

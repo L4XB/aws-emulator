@@ -146,7 +146,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A pure report: it resolves the id in state and renders the stored row.
-        let _ = ctx;
+        // IAM decides before this service reads anything: a caller whose identity-based
+        // policies do not allow this action on the repository link the request addresses is
+        // refused, and nothing of that link is reported (`crate::service::authorization`).
+        let addressed =
+            crate::service::authorization::repository_link_arn(ctx, &input.repository_link_id);
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &addressed,
+            crate::service::authorization::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetRepositoryLinkErrorModeled::InternalServerException(
                 InternalServerException {

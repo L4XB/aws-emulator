@@ -154,7 +154,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // A pure report: it renders the blockers this service holds for the requested
         // `(SyncType, ResourceName)` pair. Nothing here writes.
-        let _ = ctx;
+        // IAM decides before this service reads anything: this request addresses a sync
+        // configuration, which this API names by a `(SyncType, ResourceName)` pair rather
+        // than by an ARN, so the grant is judged against every resource of this service in
+        // the caller's account and Region (`crate::service::authorization`).
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::account_resources(ctx),
+            crate::service::authorization::RequestContext::default(),
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetSyncBlockerSummaryErrorModeled::InternalServerException(
                 InternalServerException {

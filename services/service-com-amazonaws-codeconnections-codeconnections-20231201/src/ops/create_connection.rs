@@ -2,6 +2,16 @@
 
 //! @op CreateConnection
 //!
+//! ## Authorization comes first
+//!
+//! IAM decides whether the caller may make this call BEFORE anything is resolved or
+//! created: the action is `codeconnections:CreateConnection`, the resource is every resource
+//! of this service in the caller's account and Region (the connection a create mints has no
+//! ARN yet), and the condition context carries the provider the request asks for
+//! (`codeconnections:ProviderType`) beside the tags it applies. A caller whose
+//! identity-based policies do not allow that is answered `AccessDeniedException` (HTTP 403)
+//! and nothing is created. See [`crate::service::authorization`].
+//!
 //! ## What the create RESOLVES onto the connection
 //!
 //! The provider a connection talks to is a fact about the connection, not about which
@@ -204,6 +214,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let tags = input.tags.unwrap_or_default();
+
+        // IAM decides before this service creates anything: the connection a create would
+        // mint has no ARN yet, so the grant is judged against every resource of this service
+        // in the caller's account and Region, under the condition keys this request states
+        // about itself — the provider it asks for and the tags it applies — and a caller
+        // nothing allows it to is refused with nothing created and nothing to clean up
+        // (`crate::service::authorization`).
+        //
+        // The provider reported for the condition key is the one the connection would really
+        // have: the value the request states, or — for a create that names only a host — the
+        // provider of that host, which is where the resolution below takes it from too. A
+        // create whose provider is not known at all reports no value for the key, which
+        // leaves a statement conditioned on it undecided rather than guessing one.
+        let provider_asked_for = match input.provider_type.clone() {
+            Some(provider) => Some(provider),
+            None => input.host_arn.as_deref().and_then(|host_arn| {
+                state
+                    .lock()
+                    .hosts
+                    .get(host_arn)
+                    .map(|host| host.provider_type.clone())
+            }),
+        };
+        let service_keys: Vec<(&str, String)> = provider_asked_for
+            .into_iter()
+            .map(|provider| (crate::service::authorization::PROVIDER_TYPE_KEY, provider))
+            .collect();
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::account_resources(ctx),
+            crate::service::authorization::RequestContext {
+                applied_tags: &tags,
+                service_keys: &service_keys,
+                ..crate::service::authorization::RequestContext::default()
+            },
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
 
         let mut store = state.lock();
 

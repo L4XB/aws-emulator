@@ -172,6 +172,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let tags = input.tags.unwrap_or_default();
 
+        // IAM decides before this service creates anything: the link a create would mint
+        // has no ARN yet, so the grant is judged against every resource of this service in
+        // the caller's account and Region, under the tags the request applies, and a caller
+        // nothing allows it to is refused with nothing created
+        // (`crate::service::authorization`).
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::account_resources(ctx),
+            crate::service::authorization::RequestContext {
+                applied_tags: &tags,
+                ..crate::service::authorization::RequestContext::default()
+            },
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         // INPUT VALIDATION precedes resolution. The public model constrains
         // `ConnectionArn` only as a generic ARN
         // (`^arn:aws(-[\w]+)*:.+:.+:[0-9]{12}:.+$`), so a host or repository-link ARN

@@ -188,6 +188,17 @@ pub enum Scaffolded<E> {
     /// model carries are inert on its wire protocol — and with the error shape's
     /// name as the wire error code.
     Modeled(E),
+    /// The request was refused because IAM does not authorize the caller to perform the
+    /// action it asked for. Renders as HTTP 403 with the error code
+    /// `AccessDeniedException`, carrying the modelled shape of that name.
+    ///
+    /// It does NOT travel through [`wire_status`], and that is the point: authorization is
+    /// decided at the IAM layer, ahead of the service looking at the request at all, so AWS
+    /// answers this refusal with 403 whatever envelope the service itself speaks — which is
+    /// what the recorded refusals of this service carry. The decision is
+    /// `crate::service::authorization`, the one gate every operation of this crate takes, so
+    /// one status and one code answer it whichever operation was called.
+    AccessDenied(crate::ops::types::AccessDeniedException),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
     ///
@@ -224,12 +235,25 @@ impl<E> Scaffolded<E> {
     pub fn validation(message: impl Into<String>) -> Self {
         Self::ValidationException(ValidationException::new(message))
     }
+
+    /// Refuse the request with the IAM authorization failure `refusal`, as
+    /// `crate::service::authorization` words it.
+    pub fn access_denied(refusal: crate::ops::types::AccessDeniedException) -> Self {
+        Self::AccessDenied(refusal)
+    }
 }
 
 /// The status this service puts on every client error: the client-error status of the
 /// RPC protocol it speaks. The error shape travels in the body's `__type`, not in the
 /// status line.
 const CLIENT_ERROR_STATUS: u16 = 400;
+
+/// The status an IAM authorization failure is answered with: the `@httpError` the model
+/// records for `AccessDeniedException` (`smithy_query(query="shape",
+/// shape="AccessDeniedException")`), which is also the status AWS answers such a refusal
+/// with on every protocol, because the decision is taken at the IAM layer ahead of this
+/// service's own error envelope. See [`Scaffolded::AccessDenied`].
+pub const ACCESS_DENIED_STATUS: u16 = 403;
 
 /// The HTTP status THIS service answers with for a modeled error whose status in the
 /// model is `modeled`.
@@ -269,6 +293,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => write!(f, "{e}"),
             Self::Modeled(e) => write!(f, "{e}"),
+            Self::AccessDenied(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
         }
     }
@@ -281,6 +306,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
+            Self::AccessDenied(e) => e.source(),
             Self::ValidationException(e) => e.source(),
         }
     }
@@ -295,6 +321,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
+            Self::AccessDenied(e) => e,
             Self::ValidationException(e) => e,
         }
     }
@@ -303,6 +330,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
+            // The MODELLED shape's own schema, so the refusal renders the members the model
+            // declares for it rather than a synthetic stand-in.
+            Self::AccessDenied(_) => &crate::ops::types::SCHEMA_ACCESS_DENIED_EXCEPTION,
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
         }
     }
@@ -315,6 +345,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
+            Self::AccessDenied(_) => "AccessDeniedException",
             Self::ValidationException(_) => "ValidationException",
         }
     }
@@ -330,6 +361,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => wire_status(e.http_status()),
+            // The status AWS answers an IAM authorization failure with, whatever envelope
+            // the service speaks: see the variant's own documentation.
+            Self::AccessDenied(_) => ACCESS_DENIED_STATUS,
             Self::ValidationException(_) => CLIENT_ERROR_STATUS,
         }
     }
@@ -341,6 +375,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // envelope carries the signal on the query protocols too.
             Self::NotImplemented(_) => None,
             Self::Modeled(e) => e.query_error_code(),
+            // The modelled shape carries no `awsQueryError` trait, and this service speaks
+            // no query protocol either.
+            Self::AccessDenied(_) => None,
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
         }

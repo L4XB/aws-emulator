@@ -167,6 +167,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let tags = input.tags.unwrap_or_default();
 
+        // IAM decides before this service creates anything: the host a create would mint
+        // has no ARN yet, so the grant is judged against every resource of this service in
+        // the caller's account and Region, under the condition keys this request states
+        // about itself — the provider it asks for and the tags it applies — and a caller
+        // nothing allows it to is refused with nothing created
+        // (`crate::service::authorization`).
+        let service_keys = [(
+            crate::service::authorization::PROVIDER_TYPE_KEY,
+            input.provider_type.clone(),
+        )];
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::account_resources(ctx),
+            crate::service::authorization::RequestContext {
+                applied_tags: &tags,
+                service_keys: &service_keys,
+                ..crate::service::authorization::RequestContext::default()
+            },
+        )
+        .map_err(crate::scaffolded::Scaffolded::access_denied)?;
+
         // INPUT VALIDATION precedes everything the store does. The public model holds
         // `ProviderEndpoint` only to a length and the `.*` pattern, so a value that is no
         // URL at all reaches this handler; this service holds the member to the FORM its

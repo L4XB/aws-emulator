@@ -115,6 +115,7 @@ pub mod authorization;
 /// decimal carrying a fractional part, which the framework's writer does not do.
 pub mod decimal_floats;
 pub mod edge;
+pub mod vpc_origin_tls;
 /// What the edge REPORTS about the viewer traffic it served: the per-distribution CloudWatch
 /// series every answer it serves is counted into.
 pub mod edge_metrics;

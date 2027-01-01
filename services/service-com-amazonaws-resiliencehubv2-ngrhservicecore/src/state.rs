@@ -63,7 +63,9 @@
 //!
 //! [`parameter_values`] holds the FORM the values of one of those parameters take, where the
 //! template publishes one, so the create and the update of a test hold a configuration's
-//! values to one reading of it.
+//! values to one reading of it, and [`parameter_keys`] holds the constraints the KEY of such
+//! a parameter carries — the one part of a shape the validating walk in front of a handler
+//! reports nothing about, so the handler applies it.
 //!
 //! [`test_template_catalog`] holds the templates this service PUBLISHES — each row's fault
 //! actions and parameter schema, as the service publishes them — and
@@ -115,6 +117,7 @@ mod eks_input_sources;
 mod input_sources;
 mod invoker_role;
 mod not_found;
+mod parameter_keys;
 mod parameter_values;
 mod policies;
 mod scoring;
@@ -182,6 +185,7 @@ pub use not_found::{
     POLICY_RESOURCE_TYPE, SERVICE_FUNCTION_RESOURCE_TYPE, SERVICE_RESOURCE_TYPE,
     SYSTEM_RESOURCE_TYPE,
 };
+pub use parameter_keys::parameter_key_rejection;
 pub use parameter_values::{ParameterValueGrammar, INVALID_DEPENDENCY_MESSAGE};
 pub use scoring::{
     band_for, default_scoring_configuration, resilience_score, score_thresholds_rejection,

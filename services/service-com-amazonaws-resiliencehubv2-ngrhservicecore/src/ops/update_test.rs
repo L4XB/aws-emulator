@@ -168,6 +168,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // The KEY constraints of the parameter map, which the validating walk in front of this
+        // handler reports nothing about (`crate::state::parameter_key_rejection`): a key
+        // outside the API's own syntax names no parameter any template could declare, so it
+        // is refused before anything is resolved against the store.
+        if let Some(refusal) = crate::state::parameter_key_rejection(input.parameters.as_ref()) {
+            return Err(UpdateTestErrorModeled::ValidationException(refusal).into());
+        }
+
         // A test lives inside its service's record, so the parent is resolved first: a
         // `serviceArn` naming no service is a missing SERVICE, which is a different refusal
         // from a service that holds no test under this id.

@@ -21,11 +21,13 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly. EDITED HERE: every modelled operation is served behind this service's
+//!   front door, which refuses a value the request BODY carried in the words of the
+//!   layer that read it (`front_door`, `body_refusal`) and hands every other request
+//!   to the very operation the generated routing table names.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. EDITED HERE: the half of a request the door does not read —
+//!   a value bound to the request LINE — is worded by `request_line_refusal`.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -45,18 +47,22 @@ use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
 use service_common::no_content_responses::without_content;
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
+mod body_refusal;
+mod front_door;
+mod request_line_refusal;
 mod schema_findings;
 
 /// The wire error code this service refuses an invalid request with — the client-input
 /// error its model declares for every one of its operations (`ValidationException`,
 /// `@error("client")`, `@httpError(400)`), which is also the code the framework's own
-/// default names for such a refusal. Restated beside the message because
-/// [`Service::override_refusal`] replaces code and message together.
-const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
+/// default names for such a refusal. Restated beside the message because both seams that
+/// word a refusal ([`Service::override_refusal`] and the front door's own report) replace
+/// code and message together.
+pub(crate) const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 
 /// Whether the request these `parts` came from matches this service's SigV4 signing name
 /// AND the URI path space its own model publishes (`crate::ROUTE_PATH_SEGMENTS`, derived
@@ -97,6 +103,12 @@ fn claims_route_key_and_own_path(parts: &http::request::Parts) -> bool {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same modelled operations the generated table holds, each served behind this
+    /// service's front door and built from the SAME shared engine, so a door and the operation
+    /// behind it read and write the one store ([`front_door`]). Keyed by the routing key the
+    /// protocol resolves, and held on the service because [`Service::override_operation`]
+    /// hands back a borrow of `self`.
+    front_door: OperationRoutingTable,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -105,6 +117,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
+            front_door: front_door::operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -230,8 +243,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // parse) instead of serving either.
         //
         // AWS separates the two by API version in the URI path, which is what this claim
-        // uses: this model is `restJson1` with every one of its 73 operations bound under
-        // the single literal first segment `v2` (`smithy_query(query="digest")`), so the
+        // uses: this model is `restJson1` with every one of its operations bound under
+        // the single literal first segment `v2` (`smithy_query(query="digest")`; how many
+        // operations that is, is stated once, by the surface test below), so the
         // generated `ROUTE_PATH_SEGMENTS` is `["v2"]` and the claim is the route key AND
         // one of this model's own first path segments, leaving the V1 path space
         // (`/list-apps`, `/create-resiliency-policy`, …) to V1 alone.
@@ -242,42 +256,28 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every modelled operation is served behind this service's front door, which refuses
+        // a value the request's BODY carried in the words of the layer that read it
+        // ([`front_door`], [`body_refusal`]) and hands every other request to the very
+        // operation the generated table names. A request whose routing key this table cannot
+        // resolve is declined, so the generated table answers it exactly as before.
+        let operation = self.definition().protocol().routing_key(req).ok()?;
+        self.front_door.get(operation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this service
-        // reword it.
+        // required member, or a value outside a declared bound) that reached the operation
+        // behind the door — which is the half of a request the door does not read: a value
+        // bound to the REQUEST LINE, and the body classes the door's own report declines.
         //
-        // This service does not state a constraint violation in the common AWS framework
-        // form that counts the errors and names the member: it validates a request against
-        // the operation's modelled input as a SCHEMA and reports what that validation found
-        // as the validator's own bracketed report, one finding per rule the request broke,
-        // worded for the CLASS of rule — whichever operation and whichever member carried
-        // the value. `schema_findings` owns that report, over the shared sentences
-        // (`service_common::validation_message`) every service stating this layer's findings
-        // builds them from, so the two cannot drift. It answers `None` for a refusal holding
-        // a violation that layer states no finding for, so such a refusal keeps the
-        // framework's wording whole rather than reading half in one voice and half in the
-        // other.
-        //
-        // The CODE is restated with the message, because a message without its matching
-        // code is worse than leaving both alone.
-        let Refusal::Invalid(violations) = refusal else {
-            // An authentication refusal is the framework's 403 to word, not ours.
-            return None;
-        };
-        let message = schema_findings::constraint_report(violations)?;
-        Some(Refused {
-            code: VALIDATION_EXCEPTION_CODE.to_string(),
-            message,
-        })
+        // This service states those in the envelope AWS words a refusal of its own with,
+        // naming the member and the requirement it broke, with the two renderings its
+        // recordings show ([`request_line_refusal`]). A value the request carried in its BODY
+        // is not worded here at all: the door in front of the operation answered it in the
+        // words of the validator that read it ([`body_refusal`]), so it never reaches this
+        // seam.
+        request_line_refusal::stated(refusal)
     }
 
     fn override_routing_error(
@@ -306,5 +306,70 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // consume it on `None`.
         let _ = error;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The one thing about the wiring above that no wire test can see: that the
+    //! hand-maintained list in [`front_door`] is the WHOLE surface.
+
+    use super::*;
+
+    /// The model that generated this crate, as it ships beside it. Read at test time rather
+    /// than embedded: it is megabytes of JSON no non-test build needs.
+    const MODEL_PATH: &str = "smithy-model/com-amazonaws-resiliencehubv2-ngrhservicecore.json";
+
+    /// How many operations this service's model declares
+    /// (`smithy_query(query="list_operations")`).
+    ///
+    /// Stated so the test below is a statement of this service's surface: a model that grows
+    /// or shrinks fails here rather than quietly leaving a new operation outside the door.
+    const MODELLED_OPERATIONS: usize = 82;
+
+    /// RULE over the whole surface: every operation the MODEL declares is served behind this
+    /// service's front door, under the same key the generated routing table is keyed by.
+    ///
+    /// The names come from the model rather than from a second hand-written list, so an
+    /// operation added to the model and not to `serve_behind_the_door!` fails here — instead
+    /// of silently falling back to the generated table, where a refused body would be worded
+    /// by the seam that cannot tell a body value from a request-line one — and a key spelled
+    /// differently from the generated table's fails here rather than silently never being
+    /// reached by `override_operation`.
+    #[test]
+    fn every_modelled_operation_is_served_behind_the_door() {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+        let operations: Vec<&str> = shapes
+            .iter()
+            .filter(|(_, shape)| shape["type"] == "operation")
+            .filter_map(|(id, _)| id.rsplit('#').next())
+            .collect();
+        assert_eq!(
+            operations.len(),
+            MODELLED_OPERATIONS,
+            "case the model's surface: expected {MODELLED_OPERATIONS} operations, got {}",
+            operations.len()
+        );
+
+        let service = EmulatedService::new(Arc::new(::engine::InMemoryEngine::new()));
+        for operation in operations {
+            assert!(
+                service.entry.routing_table().get(operation).is_some(),
+                "case {operation}: the generated table keys an operation by its shape name; \
+                 this one resolved to nothing, so the door's key spelling is wrong"
+            );
+            assert!(
+                service.front_door.get(operation).is_some(),
+                "case {operation}: every modelled operation is served behind the front door; \
+                 this one is missing from the list in `front_door`, so a refused body of it \
+                 would be worded by the seam behind the door instead"
+            );
+        }
     }
 }

@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this service states a request value one of the rules its request schema declares
-//! refused, before any handler ran.
+//! How this service states a BODY value one of the rules its published request schema
+//! declares refused, before any handler ran.
 //!
 //! # The rule
 //!
-//! This service validates a request against the operation's modelled input as a SCHEMA and
-//! reports what that validation found as the validator's own REPORT — a bracketed,
+//! This service validates a request's body against the operation's modelled input as a SCHEMA
+//! and reports what that validation found as the validator's own REPORT — a bracketed,
 //! comma-separated list of findings ([`message::bracketed_findings`]) — rather than as the
 //! AWS-wide `N validation error(s) detected: Value '…' at '…' failed to satisfy
-//! constraint: …` sentence. Each finding is worded for the CLASS of rule the value broke
-//! ([`message::schema_finding`]): a string outside its length bounds quotes itself, its
+//! constraint: …` sentence that service states for the half of a request it judges itself
+//! ([`super::request_line_refusal`]). Each finding is worded for the CLASS of rule the value
+//! broke ([`message::schema_finding`]): a string outside its length bounds quotes itself, its
 //! length and the bound; a number outside its range states the bound and the value; a value
 //! outside a regular expression or an enumerated set states the expression or the set. The
 //! bound, the expression and the value set come from the MODEL and the value from the
 //! request, so the report is built from the two things a caller can act on.
+//!
+//! The value a finding quotes, and the length it measures, are the value the REQUEST carried,
+//! whole: this layer is handed each violation beside the caller's own value
+//! ([`SubmittedEcho`], restored by the door in front of the operation) rather than the
+//! rendering the framework's walk stored for it, which elides a long value to a bounded
+//! prefix and a byte count — text AWS never emits, and a length a caller cannot trim to.
 //!
 //! One finding is about the VALIDATOR rather than about a value: a body property whose
 //! declared type carries a JSON Schema `format` attribute the validator implements no check
@@ -36,6 +43,11 @@
 //!
 //! # What this does NOT word
 //!
+//! WHICH half of a request reaches this layer, and which body positions are judged by one of
+//! this service's other two body layers instead — a member its published schema states no
+//! rule for, and a member the model types as a union — is [`super::body_refusal`]'s: this
+//! module words the findings and nothing else.
+//!
 //! A refusal a HANDLER words — an ARN naming nothing stored, a name a live resource already
 //! holds, a `clientToken` offered for a second, different create — is not a schema finding:
 //! the request satisfied every rule the schema declares and was refused on this service's
@@ -47,10 +59,10 @@
 //!
 //! ALL OR NOTHING. A refusal carrying one violation this layer states no finding for keeps
 //! the framework's whole envelope rather than being reported half in one voice and half in
-//! the other, which is why [`constraint_report`] answers `None` for it. A `@required`
+//! the other, which is why [`findings`] answers `None` for it. A `@required`
 //! member the request left out is such a violation: a JSON Schema states the properties an
-//! object is missing as one finding naming them as the SCHEMA spells them, which the refusal
-//! seam — handed the violations alone, without the operation whose input schema spells them
+//! object is missing as one finding naming them as the SCHEMA spells them, which this layer
+//! — handed the violations alone, without the operation whose input schema spells them
 //! — cannot build.
 
 use std::collections::BTreeMap;
@@ -58,6 +70,7 @@ use std::sync::LazyLock;
 
 use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::constraints::path;
+use service_common::validation::SubmittedEcho;
 use service_common::validation_message::{self as message, FormatPosition};
 use smithy_server_runtime::Violation;
 
@@ -176,19 +189,45 @@ fn numeric_format(shape_type: ShapeType) -> Option<NumericFormat> {
     }
 }
 
-/// The whole report `violations` is stated as, or `None` to leave the refusal to the
+/// The whole report `refused` is stated as, or `None` to leave the refusal to the
 /// framework's own envelope.
 ///
 /// The findings are listed in the order the validating walk found the violations, each with
 /// the `format` finding its member's declared type owes beside it ([`unchecked_format`]).
-pub(super) fn constraint_report(violations: &[Violation]) -> Option<String> {
-    // The ONE envelope and the ONE dispatch from a violation class to the sentence this
-    // layer states about it, so nothing here can word a finding differently from another
-    // service handed the same violation — and a class that dispatch states nothing for
-    // leaves the whole refusal to the framework's envelope.
-    message::schema_constraint_report(violations, &|violation| {
-        unchecked_format(violation).map(|format| (format.attribute, format.position))
-    })
+///
+/// The sentence each class takes is the SHARED statement of it
+/// ([`message::schema_finding`]), so nothing here can word a finding differently from another
+/// service handed the same violation, and a class that dispatch states nothing for leaves the
+/// whole refusal to the framework's envelope. What is assembled here is the order the two
+/// findings about one numeric member are listed in, which is this service's own
+/// ([`NumericFormat`]); the shared whole-report entry point
+/// (`message::schema_constraint_report`) states the value as the framework's walk STORED it,
+/// which is what a layer handed the violations alone holds of it, where this one is handed
+/// the value the caller SUBMITTED.
+pub(super) fn findings(refused: &[(Violation, SubmittedEcho)]) -> Option<String> {
+    if refused.is_empty() {
+        return None;
+    }
+    let mut findings: Vec<String> = Vec::with_capacity(refused.len());
+    for (violation, echo) in refused {
+        let format = unchecked_format(violation);
+        if let Some(NumericFormat {
+            attribute,
+            position: FormatPosition::Leading,
+        }) = format
+        {
+            findings.push(message::format_attribute_not_supported(attribute));
+        }
+        findings.push(message::schema_finding(violation, echo)?);
+        if let Some(NumericFormat {
+            attribute,
+            position: FormatPosition::Trailing,
+        }) = format
+        {
+            findings.push(message::format_attribute_not_supported(attribute));
+        }
+    }
+    Some(message::bracketed_findings(&findings))
 }
 
 /// The `format` the schema of the member `violation` is about declares and the validator
@@ -215,6 +254,16 @@ mod tests {
             value: value.map(str::to_string),
             sensitive: false,
         }
+    }
+
+    /// `violation` beside the value the door restored for it: the value the request carried,
+    /// whole, which is what this layer is handed.
+    fn refused(violation: Violation) -> (Violation, SubmittedEcho) {
+        let echo = match violation.value.as_deref() {
+            Some(value) => SubmittedEcho::Rendered(value.to_string()),
+            None => SubmittedEcho::Absent,
+        };
+        (violation, echo)
     }
 
     /// RULE: the `format` attribute a member owes follows the TYPE this model declares it
@@ -276,7 +325,9 @@ mod tests {
             ("a violation whose value is withheld", vec![withheld]),
         ];
         for (case, violations) in rows {
-            let report = constraint_report(&violations);
+            let refused: Vec<(Violation, SubmittedEcho)> =
+                violations.into_iter().map(refused).collect();
+            let report = findings(&refused);
             assert!(
                 report.is_none(),
                 "case {case:?}: expected no report, got {report:?}"
@@ -313,7 +364,7 @@ mod tests {
             ),
         ];
         for (case, violation, expected) in rows {
-            let report = constraint_report(&[violation])
+            let report = findings(&[refused(violation)])
                 .unwrap_or_else(|| panic!("case {case:?}: must be reported"));
             assert_eq!(
                 report, expected,

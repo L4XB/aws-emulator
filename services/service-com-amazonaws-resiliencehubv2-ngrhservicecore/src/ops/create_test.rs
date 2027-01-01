@@ -174,6 +174,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
+        // The KEY constraints of the parameter map, which the validating walk in front of this
+        // handler reports nothing about (`crate::state::parameter_key_rejection`): a map's key
+        // is the one part of a shape the generated schemas do not carry, so the handler
+        // applies the key shape's own constraints — and applies them BEFORE the template's
+        // reading of which parameters it declares, since a key outside the API's own syntax
+        // names no parameter any template could declare.
+        if let Some(refusal) = crate::state::parameter_key_rejection(input.parameters.as_ref()) {
+            return Err(CreateTestErrorModeled::ValidationException(refusal).into());
+        }
+
         let service_arn = input.service_arn;
 
         // A test is created FOR a service, so the parent must exist before anything is

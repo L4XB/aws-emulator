@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDBClusterGroupSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDBClusterGroupSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation takes a snapshot of a DB cluster group — "the snapshot contains a
+//! consistent snapshot of each member DB cluster" — and persists it in this service's store,
+//! which is what `DescribeDBClusterGroupSnapshots` reports and `DeleteDBClusterGroupSnapshot`
+//! removes. It is the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDBClusterGroupSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +150,137 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDBClusterGroupSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDBClusterGroupSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDBClusterGroupSnapshot"))
+        // RDS is regional: a snapshot is taken of a group of the Region the request was signed
+        // for, and it is visible from — and named by an ARN of — that one Region.
+        let region = crate::state::request_region(ctx)
+            .map_err(CreateDBClusterGroupSnapshotError::validation)?;
+        // Both identifiers "are stored as a lowercase string", so each is folded before it is
+        // stored, echoed or looked up — which is what makes a later describe or delete that
+        // spells one differently address the one record. Their shapes are the `@length` and
+        // `@pattern` their members publish, already refused before this handler runs.
+        let group_named = crate::state::db_cluster_group_key(&input.db_cluster_group_identifier);
+        let snapshot_key = crate::state::db_cluster_group_snapshot_key(
+            &input.db_cluster_group_snapshot_identifier,
+        );
+        // `Tags` publishes no bound of its own and every tag is STORED, so the list is bounded
+        // before anything is resolved or stored, the way this service bounds every other stored
+        // request list.
+        let requested_tags = input.tags.unwrap_or_default();
+        crate::state::check_created_tags(&requested_tags, crate::state::tag_key_origin(ctx))
+            .map_err(CreateDBClusterGroupSnapshotError::invalid_parameter_value)?;
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a snapshot nothing took.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // The transitions the clock already made due, so the snapshot is taken of the group as
+        // it really stands and a snapshot identifier a delete has freed is free again here.
+        store.settle_due_transitions(&region);
+
+        // The group this call takes the snapshot OF is resolved FIRST: the operation models
+        // `DBClusterGroupNotFoundFault` for exactly this, and a group that does not exist has
+        // nothing to snapshot, whatever the other members say.
+        let Some(group) = store.resolve_db_cluster_group(&region, &group_named) else {
+            return Err(
+                CreateDBClusterGroupSnapshotErrorModeled::DBClusterGroupNotFoundFault(
+                    DBClusterGroupNotFoundFault {
+                        message: Some(
+                            crate::state::DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        // A snapshot is taken of a group that is up: one still being created, having a change
+        // applied, being upgraded or on its way out is the modelled group-state fault rather
+        // than a snapshot of a group that was not there to read consistently. The status the
+        // clock has yet to settle is real, so a snapshot asked for immediately after the create
+        // is refused exactly as the real service refuses it.
+        if !group.is_available() {
+            let status = group.status.clone();
+            return Err(
+                CreateDBClusterGroupSnapshotErrorModeled::InvalidDBClusterGroupStateFault(
+                    InvalidDBClusterGroupStateFault {
+                        message: Some(
+                            crate::state::db_cluster_group_not_available_for_snapshot_message(
+                                &status,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        // "A DB cluster group snapshot with the specified identifier already exists" is the
+        // modelled already-exists fault: a second snapshot under one identifier would otherwise
+        // overwrite the first, losing the group state it holds. Read and written under ONE hold
+        // of the store's guard, so of N creates racing on one identifier exactly one is
+        // admitted.
+        if store.holds_cluster_group_snapshot(&region, &snapshot_key) {
+            return Err(
+                CreateDBClusterGroupSnapshotErrorModeled::DBClusterGroupSnapshotAlreadyExistsFault(
+                    DBClusterGroupSnapshotAlreadyExistsFault {
+                        message: Some(
+                            crate::state::DB_CLUSTER_GROUP_SNAPSHOT_ALREADY_EXISTS_MESSAGE
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The Region's DB cluster group snapshot allowance: the store cannot be grown without
+        // bound, and the modelled fault says exactly this ("the request would result in you
+        // exceeding the allowed number of DB cluster group snapshots").
+        if store.cluster_group_snapshot_room_is_exhausted(&region) {
+            return Err(
+                CreateDBClusterGroupSnapshotErrorModeled::DBClusterGroupSnapshotQuotaExceededFault(
+                    DBClusterGroupSnapshotQuotaExceededFault {
+                        message: Some(
+                            crate::state::db_cluster_group_snapshot_quota_message(&region),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // `DBClusterGroup$CopyTagsToSnapshot` — "specifies whether to copy all tags from the DB
+        // cluster group to snapshots of the DB cluster group" — so the snapshot carries the
+        // group's tags when the group asks for it, and the request's own `Tags` on top of them:
+        // a key the request names wins, since it is the one the caller asked this snapshot to
+        // carry (`crate::state::snapshot_tags_of_source`, the one rule for every snapshot taken
+        // of a source resource).
+        let tags = crate::state::snapshot_tags_of_source(
+            group.copy_tags_to_snapshot,
+            &requested_tags,
+            &group.tags,
+        );
+        crate::state::check_tags(&tags)
+            .map_err(CreateDBClusterGroupSnapshotError::invalid_parameter_value)?;
+        // "The snapshot contains a consistent snapshot of each member DB cluster": the members
+        // are read off those clusters' own records, under this one hold of the guard, so the
+        // snapshot records the members the group really had at this instant.
+        let members = store.cluster_group_member_snapshots(group);
+        let snapshot = crate::state::DbClusterGroupSnapshotRecord::of_group(
+            group,
+            &snapshot_key,
+            members,
+            tags,
+        );
+        // The answer is the record this call stored, so a following describe reports the same
+        // snapshot.
+        let db_cluster_group_snapshot = snapshot.to_wire();
+        store
+            .db_cluster_group_snapshots
+            .insert((region, snapshot_key), snapshot);
+
+        Ok(CreateDBClusterGroupSnapshotOutput {
+            db_cluster_group_snapshot: Some(db_cluster_group_snapshot),
+        })
     }
 }

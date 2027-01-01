@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDBClusterGroupSnapshot
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDBClusterGroupSnapshot`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation removes a DB cluster group snapshot from this service's store,
+//! after which every read of its identifier is the modelled not-found fault. It is the ONLY
+//! file to touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDBClusterGroupSnapshot::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +137,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDBClusterGroupSnapshot` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDBClusterGroupSnapshotErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDBClusterGroupSnapshot"))
+        // RDS is regional: the snapshot is looked for in the Region the request was signed for.
+        let region = crate::state::request_region(ctx)
+            .map_err(DeleteDBClusterGroupSnapshotError::validation)?;
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a fabricated success.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // The transitions the clock already made due, so the status this delete is held to is
+        // the one the snapshot really stands in.
+        store.settle_due_transitions(&region);
+
+        // The snapshot is named by identifier or by ARN; one that names nothing in this Region
+        // is the modelled 404, so a caller deleting a snapshot twice is told the second call
+        // found nothing rather than answered as if it had deleted it again.
+        let key = store
+            .resolve_cluster_group_snapshot_key(&region, &input.db_cluster_group_snapshot_identifier)
+            .ok_or_else(not_found)?;
+        // A key this store resolved and a lookup under it can only disagree if the record is
+        // not where the resolve said it was, which answers the same modelled 404 as a snapshot
+        // that was never there: a disagreement is a "not found", never a panic.
+        let Some(record) = store
+            .db_cluster_group_snapshots
+            .get(&(region.clone(), key.clone()))
+        else {
+            return Err(not_found());
+        };
+        // A snapshot still being taken cannot be deleted as a finished one: RDS answers the
+        // modelled snapshot-state fault, which is what a caller that acts immediately after
+        // asking for the snapshot sees.
+        if !record.is_available() {
+            let status = record.status.clone();
+            return Err(
+                DeleteDBClusterGroupSnapshotErrorModeled::InvalidDBClusterGroupSnapshotStateFault(
+                    InvalidDBClusterGroupSnapshotStateFault {
+                        message: Some(crate::state::db_cluster_group_snapshot_state_message(
+                            &key, &status, "deleted",
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+        let Some(removed) = store.db_cluster_group_snapshots.remove(&(region, key)) else {
+            return Err(not_found());
+        };
+
+        // The snapshot is answered as this call LEAVES it — `deleting`, "Amazon RDS is deleting
+        // the snapshot" — and its record is already gone from the store, so every read that
+        // follows is the modelled not-found fault.
+        Ok(DeleteDBClusterGroupSnapshotOutput {
+            db_cluster_group_snapshot: Some(removed.to_wire_deleting()),
+        })
     }
+}
+
+/// The modelled 404 for an identifier that names no stored DB cluster group snapshot.
+///
+/// One sentence for every front door that answers this fault, naming nothing of the request;
+/// see `crate::state::DB_CLUSTER_GROUP_SNAPSHOT_NOT_FOUND_MESSAGE`.
+fn not_found() -> DeleteDBClusterGroupSnapshotError {
+    DeleteDBClusterGroupSnapshotError::from(
+        DeleteDBClusterGroupSnapshotErrorModeled::DBClusterGroupSnapshotNotFoundFault(
+            DBClusterGroupSnapshotNotFoundFault {
+                message: Some(
+                    crate::state::DB_CLUSTER_GROUP_SNAPSHOT_NOT_FOUND_MESSAGE.to_string(),
+                ),
+            },
+        ),
+    )
 }

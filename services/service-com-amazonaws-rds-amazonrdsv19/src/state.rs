@@ -94,7 +94,8 @@ use crate::ops::types::{
     CreateDBClusterEndpointOutput, CreateDBShardGroupOutput,
     DBCapacityReservation, DBCapacityReservationCommitmentInfo,
     DBCluster, DBClusterAutomatedBackup, DBClusterGroup, DBClusterGroupAutomatedBackup,
-    DBClusterGroupMember, DBClusterGroupPendingModifiedValues, DBClusterMember,
+    DBClusterGroupMember, DBClusterGroupMemberSnapshot, DBClusterGroupPendingModifiedValues,
+    DBClusterGroupSnapshot, DBClusterMember,
     DBClusterOptionGroupStatus,
     DBClusterParameterGroup, DBClusterRole, DBClusterSnapshot, DBClusterSnapshotAttribute,
     DBClusterSnapshotAttributesResult, DBInstance, DBInstanceAutomatedBackup,
@@ -450,6 +451,10 @@ pub use cluster_automated_backups::*;
 // the `retained` record a delete that asked to keep them leaves behind.
 mod cluster_group_automated_backups;
 pub use cluster_group_automated_backups::*;
+// The SNAPSHOTS of a DB CLUSTER GROUP: the record a create takes of one, carrying the group's
+// backup settings and one entry per member DB cluster as they stood at that instant.
+mod cluster_group_snapshots;
+pub use cluster_group_snapshots::*;
 // The ROUTING ENDPOINT of a DB cluster group: the one resolution of the placement a create or a
 // modify asks for, against the services that own subnets and security groups.
 mod cluster_group_routing;
@@ -874,6 +879,16 @@ pub struct ComAmazonawsRdsAmazonrdsv19State {
     /// ([`DbClusterGroupRecord::automated_backup_to_wire`]), so a group and its backups can
     /// never disagree about its backup settings.
     pub db_cluster_group_automated_backups: BTreeMap<RegionalKey, RetainedClusterGroupBackupRecord>,
+    /// The SNAPSHOTS of DB cluster groups by `(region, db_cluster_group_snapshot_key)` — the
+    /// identifier folded by [`db_cluster_group_snapshot_key`], because
+    /// `DBClusterGroupSnapshotIdentifier` "is stored as a lowercase string". Ordered, so
+    /// `DescribeDBClusterGroupSnapshots` pages deterministically within a region.
+    ///
+    /// `CreateDBClusterGroupSnapshot` inserts here — bounded by
+    /// [`DB_CLUSTER_GROUP_SNAPSHOT_QUOTA_PER_REGION`] per region and by [`MAX_REGIONS`] regions
+    /// — and `DeleteDBClusterGroupSnapshot` removes a record, after which every read of its
+    /// identifier is the modelled not-found fault.
+    pub db_cluster_group_snapshots: BTreeMap<RegionalKey, DbClusterGroupSnapshotRecord>,
     /// DB capacity reservations by `(region, DBCapacityReservationIdentifier)` — the
     /// `dbcr-` identifier this service MINTED, so a caller cannot choose a key; the NAME it
     /// chose is resolved against the same region's range
@@ -1307,6 +1322,9 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         // ([`Self::settle_db_cluster_groups`]): a group's routing endpoint reaches its own
         // status with the group, so the two are settled together.
         self.settle_db_cluster_groups(region, now);
+        // And the SNAPSHOTS taken of those groups, which reach `available` on their own
+        // ([`Self::settle_cluster_group_snapshots`]).
+        self.settle_cluster_group_snapshots(region, now);
         // A DB capacity reservation settles against two clocks: the state the create owed
         // it, and the expiry its own `EndDate` makes due. Neither removes the record, so
         // this walk collects no keys.
@@ -2567,6 +2585,7 @@ impl ComAmazonawsRdsAmazonrdsv19State {
         note_regional_keys(&mut known, &self.db_shard_groups);
         note_regional_keys(&mut known, &self.db_cluster_groups);
         note_regional_keys(&mut known, &self.db_cluster_group_automated_backups);
+        note_regional_keys(&mut known, &self.db_cluster_group_snapshots);
         note_regional_keys(&mut known, &self.db_capacity_reservations);
         note_regional_keys(&mut known, &self.reserved_db_instances);
         note_regional_keys(&mut known, &self.blue_green_deployments);

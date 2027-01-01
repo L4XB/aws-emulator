@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDBClusterGroupSnapshots
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDBClusterGroupSnapshots`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: this operation reports the DB cluster group snapshots this service's store
+//! holds — the records `CreateDBClusterGroupSnapshot` wrote and `DeleteDBClusterGroupSnapshot`
+//! removes — selected and paged as its own members ask. It is the ONLY file to touch for this
+//! operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDBClusterGroupSnapshots::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! broken".
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +155,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDBClusterGroupSnapshots` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDBClusterGroupSnapshotsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDBClusterGroupSnapshots"))
+        let region = crate::state::request_region(ctx)
+            .map_err(DescribeDBClusterGroupSnapshotsError::validation)?;
+        // "Default: If you don't specify this parameter, the response includes up to 100
+        // records. Constraints: Minimum 20, maximum 100."
+        let page_size = crate::state::check_max_records(input.max_records)
+            .map_err(DescribeDBClusterGroupSnapshotsError::invalid_parameter_value)?;
+        let filters = input.filters.unwrap_or_default();
+        check_filter_names(&filters)
+            .map_err(DescribeDBClusterGroupSnapshotsError::invalid_parameter_value)?;
+        // Reached only with no filter at all, since the check above refuses every name this
+        // report has no meaning for; it stays so the filter-term bound still holds the day a
+        // filter name becomes supported.
+        crate::state::check_filter_terms(&filters)
+            .map_err(DescribeDBClusterGroupSnapshotsError::validation)?;
+
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // 501 is the honest answer, never a fabricated empty list.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+        let mut store = state.lock();
+        // A report materialises the transitions the clock already made due: the ones owed at
+        // this instant whether or not anybody called.
+        store.settle_due_transitions(&region);
+
+        // RDS is regional: a request sees only the DB cluster group snapshots of the Region it
+        // was signed for. `DBClusterGroupSnapshotIdentifier` — "if you specify it, Amazon RDS
+        // returns only information about that snapshot" — names one of them by identifier or by
+        // ARN; one that names nothing in state is the modelled 404 rather than an empty page,
+        // which is what lets a client tell "no such snapshot" from "no snapshots".
+        let candidates: Vec<&crate::state::DbClusterGroupSnapshotRecord> =
+            match &input.db_cluster_group_snapshot_identifier {
+                Some(requested) => {
+                    vec![store
+                        .resolve_cluster_group_snapshot(&region, requested)
+                        .ok_or_else(snapshot_not_found)?]
+                }
+                None => store.cluster_group_snapshots_in(&region),
+            };
+
+        // `DBClusterGroupIdentifier` narrows the page to one group's snapshots: "if you specify
+        // it, Amazon RDS returns only snapshots of that DB cluster group". It models no
+        // group-not-found error of its own, so a value naming no group matches no snapshot — an
+        // empty page, not a refusal. The identifier "is stored as a lowercase string", so it is
+        // compared folded, by identifier or by the group's ARN.
+        let group_named = input.db_cluster_group_identifier.as_deref().map(|named| {
+            crate::state::db_cluster_group_key(crate::state::arn_resource_name_of(named))
+        });
+        let reported: Vec<(String, DBClusterGroupSnapshot)> = candidates
+            .into_iter()
+            .filter(|record| {
+                group_named
+                    .as_ref()
+                    .is_none_or(|wanted| record.group_identifier == *wanted)
+            })
+            // `SnapshotType` selects by how the snapshot came to be, over the values
+            // `DBClusterGroupSnapshotType` publishes — a value outside them is refused at this
+            // service's boundary, before this handler runs. Every snapshot this store holds was
+            // asked for by a caller, so it is `manual`; `automated` selects none (the automated
+            // backups of a DB cluster group are reported as backups of their own, by
+            // `DescribeDBClusterGroupAutomatedBackups`) and so does `awsbackup` (nothing here
+            // takes a backup on that service's behalf).
+            .filter(|record| {
+                input
+                    .snapshot_type
+                    .as_ref()
+                    .is_none_or(|wanted| record.snapshot_type == *wanted)
+            })
+            .map(|record| (record.snapshot_identifier.clone(), record.to_wire()))
+            .collect();
+
+        // A `Marker` is placed in the report's own order and the page resumes BEYOND it; a
+        // token this codec could not have produced is refused: see `crate::state::paginate`.
+        let page = crate::state::paginate(reported, input.marker.as_deref(), page_size)
+            .map_err(DescribeDBClusterGroupSnapshotsError::invalid_parameter_value)?;
+        Ok(DescribeDBClusterGroupSnapshotsOutput {
+            db_cluster_group_snapshots: Some(page.items),
+            marker: page.next_marker,
+        })
+    }
+}
+
+/// The modelled 404 for an identifier that names no stored DB cluster group snapshot.
+///
+/// One sentence for every front door that answers this fault, naming nothing of the request;
+/// see `crate::state::DB_CLUSTER_GROUP_SNAPSHOT_NOT_FOUND_MESSAGE`.
+fn snapshot_not_found() -> DescribeDBClusterGroupSnapshotsError {
+    DescribeDBClusterGroupSnapshotsError::from(
+        DescribeDBClusterGroupSnapshotsErrorModeled::DBClusterGroupSnapshotNotFoundFault(
+            DBClusterGroupSnapshotNotFoundFault {
+                message: Some(
+                    crate::state::DB_CLUSTER_GROUP_SNAPSHOT_NOT_FOUND_MESSAGE.to_string(),
+                ),
+            },
+        ),
+    )
+}
+
+/// Refuse a filter this operation does not support.
+///
+/// Its `Filters` member documents no filter name at all — "a filter that specifies one or more
+/// DB cluster group snapshots to describe", with no supported-name list, unlike the describe
+/// operations of this service that publish one — so there is no name whose meaning this report
+/// could implement. A filter is refused rather than ignored, because ignoring it would report
+/// snapshots the caller excluded.
+fn check_filter_names(filters: &[Filter]) -> Result<(), String> {
+    match filters.first() {
+        None => Ok(()),
+        Some(filter) => Err(crate::state::unrecognized_filter_name_message(
+            &filter.name,
+        )),
     }
 }

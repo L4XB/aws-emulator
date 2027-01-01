@@ -42,14 +42,16 @@ use service_com_amazonaws_wafv2_awswaf_20190729::state::{
     ManagedRuleGroupDescriptor, MANAGED_RULE_GROUP_CATALOGUE,
 };
 
-use crate::captcha_integration_endpoint::asserted_published_form;
+use crate::captcha_integration_endpoint::{asserted_published_form, captcha_form, sdk_form};
 use crate::managed_rule_groups::{managed_statement, required_group_configs};
-use crate::web_acl_lifecycle::{visibility, Waf};
+use crate::web_acl_lifecycle::{endpoint_region, visibility, Waf};
 
-/// The base an emulator mounted in a test process and served on no port of its own reports
-/// for itself (`smithy_server_runtime::UNSERVED_URL_BASE`), which is therefore the base it
-/// announces its own addresses at for every call of the rows that use [`Waf::new`].
-const UNSERVED_BASE: &str = ::smithy_server_runtime::UNSERVED_URL_BASE;
+/// The `host[:port]` of this emulator's own the published integration labels stand in front of
+/// for an emulator mounted in a test process and served on no port of its own: the host its
+/// unserved base names (`smithy_server_runtime::UNSERVED_URL_BASE`), which is no address at all
+/// and so carries no port. It is the address every call of the rows that use [`Waf::new`] is
+/// answered at.
+const UNSERVED_DOMAIN: &str = "emulator.invalid";
 
 /// How many lowercase hex characters the account's integration id carries — the width the
 /// recorded `ApplicationIntegrationURL` publishes it at, spelled out here independently of
@@ -58,9 +60,14 @@ const INTEGRATION_ID_LENGTH: usize = 12;
 
 /// The base address the emulator of
 /// [`a_web_acl_integration_url_is_the_accounts_integration_address`] is served at, which is
-/// the address the URL it publishes carries: the member names an integration this emulator
-/// SERVES, so it is published on the address the read was answered at.
+/// the address the URL it publishes is written over: the member names an integration this
+/// emulator SERVES, so it is published over the address the read was answered at.
 const SERVED_BASE: &str = "https://wafv2-integration.invalid";
+
+/// The `host[:port]` of this emulator's own the published labels stand in front of for a call
+/// answered at [`SERVED_BASE`]: a name an operator serves this emulator under is a zone of its
+/// own, and that base names no port.
+const SERVED_DOMAIN: &str = "wafv2-integration.invalid";
 
 /// One `AssociationConfig` to save and read back.
 struct AssociationRow {
@@ -205,10 +212,11 @@ async fn get_web_acl(waf: &Waf, scope: &str, name: &str, id: &str) -> Value {
 }
 
 /// The integration id the URL `url` publishes, asserting the published form through the
-/// sibling suite's own reading of it: the base `base` this emulator announced for the read,
-/// then the account's integration id twice, which is the SDK form `GetWebACL` publishes.
-fn asserted_integration_id(url: &str, base: &str, case: &str) -> String {
-    let id = asserted_published_form(url, base, 2, case);
+/// sibling suite's own reading of it: WAF's integration host grammar for the endpoint Region of
+/// `scope` over the address `domain` this emulator announced for the read, then the account's
+/// integration id twice, which is the SDK form `GetWebACL` publishes.
+fn asserted_integration_id(url: &str, scope: &str, domain: &str, case: &str) -> String {
+    let id = asserted_published_form(url, &sdk_form(endpoint_region(scope), domain), case);
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
@@ -308,7 +316,7 @@ async fn an_association_config_reads_back_as_it_was_saved() {
             let url = read["ApplicationIntegrationURL"]
                 .as_str()
                 .unwrap_or_default();
-            asserted_integration_id(url, UNSERVED_BASE, case);
+            asserted_integration_id(url, row.scope, UNSERVED_DOMAIN, case);
         }
     }
 }
@@ -504,7 +512,8 @@ async fn the_integration_url_follows_the_rule_groups_a_web_acl_runs() {
         if integrates {
             asserted_integration_id(
                 read["ApplicationIntegrationURL"].as_str().unwrap_or_default(),
-                UNSERVED_BASE,
+                scope,
+                UNSERVED_DOMAIN,
                 &case,
             );
         }
@@ -543,7 +552,7 @@ async fn a_web_acl_integration_url_is_the_accounts_integration_address() {
     let url = read["ApplicationIntegrationURL"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the read must report an URL, got {read}"));
-    let id_in_url = asserted_integration_id(url, SERVED_BASE, case);
+    let id_in_url = asserted_integration_id(url, scope, SERVED_DOMAIN, case);
 
     // An emulator served at ANOTHER address publishes the SAME integration, at its own
     // address: the integration is the account's, and where this process answers is where
@@ -574,7 +583,7 @@ async fn a_web_acl_integration_url_is_the_accounts_integration_address() {
             panic!("case {elsewhere_case:?}: the read must report an URL, got {read_elsewhere}")
         });
     let id_elsewhere_in_url =
-        asserted_integration_id(url_elsewhere, UNSERVED_BASE, elsewhere_case);
+        asserted_integration_id(url_elsewhere, scope, UNSERVED_DOMAIN, elsewhere_case);
     assert_eq!(
         id_elsewhere_in_url, id_in_url,
         "case {elsewhere_case:?}: the integration the URL names is the account's, got \
@@ -591,7 +600,7 @@ async fn a_web_acl_integration_url_is_the_accounts_integration_address() {
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the listing must report an URL, got {listed}"));
     assert_eq!(
-        asserted_published_form(listed_url, SERVED_BASE, 1, case),
+        asserted_published_form(listed_url, &captcha_form(endpoint_region(scope), SERVED_DOMAIN), case),
         id_in_url,
         "case {case:?}: both operations report the account's one integration, got \
          {listed_url:?} against {url:?}"

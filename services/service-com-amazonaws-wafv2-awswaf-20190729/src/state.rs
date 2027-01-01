@@ -47,6 +47,9 @@ mod association_config;
 /// The account's CAPTCHA application integration: the URL a client loads it from, and the
 /// documents this emulator serves there.
 mod captcha_integration;
+/// The hosts that integration is PUBLISHED under, as the resolvers of this emulator answer
+/// them.
+mod integration_names;
 /// What one rule list costs to run, in web ACL capacity units.
 mod capacity;
 /// The managed rule groups this service publishes.
@@ -120,6 +123,7 @@ pub use description::*;
 pub use events::*;
 pub use guardrails_roles::*;
 pub use identifier_refusals::*;
+pub use integration_names::*;
 pub use ip_set_addresses::*;
 pub use managed_products::*;
 pub use managed_rule_group_configs::*;

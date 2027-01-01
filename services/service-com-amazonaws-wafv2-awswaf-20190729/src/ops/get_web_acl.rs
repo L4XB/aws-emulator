@@ -310,17 +310,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The URL to use in SDK integrations … This is only populated if you are
             // using a rule group in your web ACL that integrates with your
             // applications in this way": the URL is the account's own integration
-            // address in the SDK form (`crate::state::sdk_integration_url`), composed on
-            // the base THIS CALL was answered at so a client can load the challenge
-            // script from it, and it is reported only for a web ACL that integrates with
-            // the application it protects — one running a managed rule group in a
-            // configuration that asks the application to run WAF's client SDK, or asking
-            // WAF to inject that SDK itself (`crate::state::uses_application_integration`).
+            // published in the SDK form of WAF's host grammar
+            // (`crate::state::sdk_integration_url`) — the integration id, the Region whose
+            // namespace holds this web ACL and the SDK integration's own label — written
+            // over a domain and port of this emulator's own for the call that reported it,
+            // so a client can load the challenge script from it, and it is reported only
+            // for a web ACL that integrates with the application it protects — one running
+            // a managed rule group in a configuration that asks the application to run
+            // WAF's client SDK, or asking WAF to inject that SDK itself
+            // (`crate::state::uses_application_integration`).
             application_integration_url: crate::state::uses_application_integration(
                 &entry.web_acl,
             )
             .then(|| {
-                crate::state::sdk_integration_url(&crate::service::requests::announced_base(ctx))
+                crate::state::sdk_integration_url(
+                    &crate::service::requests::announced_base(ctx),
+                    &entry.region,
+                )
             }),
         })
     }

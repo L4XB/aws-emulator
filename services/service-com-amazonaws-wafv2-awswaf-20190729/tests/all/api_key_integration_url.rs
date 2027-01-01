@@ -13,9 +13,10 @@
 //! WHERE that URL is answered, and that the integration is served at the path it
 //! names, is the sibling suite `crate::captcha_integration_endpoint`'s subject; this
 //! one asserts the published FORM through that suite's own reading of it, so the two
-//! cannot disagree: the base this emulator announces its own addresses at for the call,
-//! carrying the account's TWELVE-character lowercase hex integration id as its single
-//! path segment with a trailing slash.
+//! cannot disagree: WAF's integration host grammar — the account's TWELVE-character lowercase
+//! hex integration id, the Region of the namespace the call addressed and the CAPTCHA
+//! integration's own label — over the address this emulator announced for the call, with that
+//! same id as its single path segment and a trailing slash.
 //!
 //! Each suite asserts that over a TABLE spanning the class: both scopes (and so both
 //! endpoint regions), a scope with no keys, with one and with several, and every way
@@ -25,8 +26,8 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{SCOPE_CLOUDFRONT, SCOPE_REGIONAL};
 
-use crate::captcha_integration_endpoint::asserted_published_form;
-use crate::web_acl_lifecycle::Waf;
+use crate::captcha_integration_endpoint::{asserted_published_form, captcha_form};
+use crate::web_acl_lifecycle::{endpoint_region, Waf};
 
 /// How many lowercase hex characters the integration id WAF publishes the CAPTCHA
 /// integration under carries: the recorded `ApplicationIntegrationURL` carries a
@@ -36,9 +37,15 @@ use crate::web_acl_lifecycle::Waf;
 const INTEGRATION_ID_LENGTH: usize = 12;
 
 /// The address the emulator of every row here is served at, which is the address the
-/// published integration URL carries: the member names an integration this emulator SERVES,
-/// so it is published on the address the call was answered at.
+/// published integration URL is written over: the member names an integration this emulator
+/// SERVES, so it is published over the address the call was answered at.
 const SERVED_BASE: &str = "https://127.0.0.1:38103";
+
+/// The `host[:port]` of this emulator's own the published labels stand in front of for a call
+/// answered at [`SERVED_BASE`]: the zone a resolver answers with the interface this emulator's
+/// listeners are bound on — an address literal names no zone of its own — and the port it is
+/// served on.
+const SERVED_DOMAIN: &str = "localhost:38103";
 
 /// The bounds `PaginationLimit` allows
 /// (`smithy_query(query="shape",shape="PaginationLimit")` → `range 1..100`).
@@ -69,10 +76,15 @@ fn integration_url(page: &Value, case: &str) -> String {
 }
 
 /// The integration id a URL of the published form carries, asserting that form through
-/// the sibling suite's reading of it: the account's integration id as the single path segment
-/// under the base this emulator announced for the call.
-fn asserted_integration_id(url: &str, case: &str) -> String {
-    let id = asserted_published_form(url, SERVED_BASE, 1, case);
+/// the sibling suite's reading of it: WAF's integration host grammar for `scope`'s own endpoint
+/// Region over the address this emulator announced for the call, and the account's integration
+/// id as the single path segment.
+fn asserted_integration_id(url: &str, scope: &str, case: &str) -> String {
+    let id = asserted_published_form(
+        url,
+        &captcha_form(endpoint_region(scope), SERVED_DOMAIN),
+        case,
+    );
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
@@ -111,7 +123,7 @@ async fn every_listing_reports_the_integration_url() {
                 "case {case:?}: the listing must report the scope's keys, got {page}"
             );
             let url = integration_url(&page, &case);
-            let id = asserted_integration_id(&url, &case);
+            let id = asserted_integration_id(&url, scope, &case);
 
             // The URL is the account's, not the listing's: the same value on every
             // call, and the same integration id on the listing of the other scope,
@@ -128,7 +140,7 @@ async fn every_listing_reports_the_integration_url() {
                 SCOPE_REGIONAL
             };
             let other_url = integration_url(&list(&waf, other, None, None).await, &case);
-            let other_id = asserted_integration_id(&other_url, &case);
+            let other_id = asserted_integration_id(&other_url, other, &case);
             assert_eq!(
                 other_id, id,
                 "case {case:?}: the integration id is the account's, so both scopes \
@@ -161,7 +173,7 @@ async fn every_page_of_a_listing_reports_the_integration_url() {
                 expected,
                 "case {case:?}: every page must carry the account's integration URL"
             );
-            asserted_integration_id(&expected, &case);
+            asserted_integration_id(&expected, scope, &case);
             pages += 1;
             assert!(
                 pages <= 5,

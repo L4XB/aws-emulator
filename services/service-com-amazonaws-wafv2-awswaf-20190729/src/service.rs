@@ -363,6 +363,12 @@ impl EmulatedService<::engine::InMemoryEngine> {
         // The one engine every crate that mounts this service names, spelled once so the
         // operation list below reads as it did when this constructor was generic.
         type Eng = ::engine::InMemoryEngine;
+        // The hosts this account's client application integration is PUBLISHED under
+        // (`crate::state::application_integration_url`), recorded on this engine so every
+        // resolver of this emulator answers them with the address the integration is served at
+        // ([`captcha_integration`]): a member a client FETCHES names a host something here has
+        // to answer.
+        crate::state::register_published_integration_names(&*engine);
         // The table every request this service serves is routed through: each row records
         // its call as a management event of the account and names the request its answer
         // answered ([`management_events`]), and the kind beside each row — `reports` for an

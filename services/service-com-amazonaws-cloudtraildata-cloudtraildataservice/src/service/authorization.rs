@@ -160,7 +160,8 @@ pub fn judged_resource(req: &RtRequest) -> String {
     channel_reference_named(req.uri()).unwrap_or_else(|| ANY_CHANNEL.to_string())
 }
 
-/// The channel reference `uri` names, or `None` when it names none.
+/// The channel reference `uri` names, or `None` when it names none — the shared reading of
+/// a named value ([`bound_nonempty`]), asked for the channel parameter.
 ///
 /// The raw query string is read through the tree's reader of a query-BOUND member
 /// (`service_common::bound_query_parameter`), which binds one exactly as the protocol's own
@@ -168,14 +169,14 @@ pub fn judged_resource(req: &RtRequest) -> String {
 /// binds the member here just as it does there, and the FIRST binding of that name wins —
 /// the one the deserializer keeps.
 fn channel_reference_named(uri: &str) -> Option<String> {
-    let reference = channel_reference_bound(uri)?;
-    (!reference.is_empty()).then_some(reference)
+    bound_nonempty(uri, CHANNEL_ARN_PARAMETER)
 }
 
-/// The value `uri` BINDS to the channel reference, read exactly as
-/// [`channel_reference_named`] reads one — `None` only when the parameter is not bound at
-/// all, and `Some("")` for one bound with NO value, which is a value the member's modelled
-/// expression is held to rather than an absent member.
+/// The value `uri` BINDS to the channel reference, read through the same reader
+/// [`channel_reference_named`] reads one through ([`bound_parameter`]) without the verdict
+/// on top of it — `None` only when the parameter is not bound at all, and `Some("")` for one
+/// bound with NO value, which is a value the member's modelled expression is held to rather
+/// than an absent member.
 ///
 /// The two readings part only there, and each is what its own caller needs: a request that
 /// binds an empty reference addresses no channel for the decision above to judge
@@ -189,11 +190,27 @@ pub(crate) fn channel_reference_bound(uri: &str) -> Option<String> {
 /// value — a request that carries no external id at all, which is what a clause over
 /// [`crate::state::EXTERNAL_ID_CONDITION_KEY`] is then decided for.
 ///
-/// Read exactly as the channel reference is ([`channel_reference_named`]), so the gate
-/// decides a policy's condition against the very value the handler holds that policy to.
+/// Read through the very reading the channel reference is read through
+/// ([`bound_nonempty`], which [`channel_reference_named`] also asks) rather than a second
+/// copy of it, so the gate decides a policy's condition against the very value the handler
+/// holds that policy to and the two members cannot drift apart.
 fn external_id_named(uri: &str) -> Option<String> {
-    let supplied = bound_parameter(uri, EXTERNAL_ID_PARAMETER)?;
-    (!supplied.is_empty()).then_some(supplied)
+    bound_nonempty(uri, EXTERNAL_ID_PARAMETER)
+}
+
+/// The value `uri` names under the query parameter `name`, or `None` when it names none:
+/// the parameter not bound at all, or bound with NO value (an empty pair or a bare key),
+/// which carries nothing.
+///
+/// This is the one place that verdict is reached, so every member this gate reads off the
+/// request line treats a value-less binding the same way and a change to that treatment is
+/// made once. The reading underneath it ([`bound_parameter`]) is what parts from it:
+/// it keeps `Some("")` for a binding carrying no value, which is what a caller needing the
+/// bound value itself — rather than the value it names — is handed
+/// ([`channel_reference_bound`]).
+fn bound_nonempty(uri: &str, name: &str) -> Option<String> {
+    let bound = bound_parameter(uri, name)?;
+    (!bound.is_empty()).then_some(bound)
 }
 
 /// The value `uri` BINDS to the query parameter `name`, read through the tree's reader of a
@@ -865,6 +882,94 @@ mod tests {
             assert_eq!(
                 judged, expected,
                 "case {case:?}: expected the resource {expected:?} for {uri:?}, got {judged:?}"
+            );
+        }
+    }
+
+    /// RULE: every member this gate reads off the request line names a value through ONE
+    /// reading of a named value, so a parameter bound with no value — an empty pair or a
+    /// bare key — names nothing for each of them alike, while the reading underneath that
+    /// verdict still hands a caller the empty value the request bound.
+    #[test]
+    fn a_value_less_binding_names_nothing_for_every_member_this_gate_reads() {
+        // (case, the query string with `{name}` standing for the member's own parameter,
+        //  the value that member NAMES, the value BOUND under it)
+        let rows: &[(&str, &str, Option<&str>, Option<&str>)] = &[
+            ("the parameter absent", "", None, None),
+            ("another parameter only", "unrelated=value", None, None),
+            ("bound a value", "{name}=kept", Some("kept"), Some("kept")),
+            (
+                "bound a percent-encoded value, as an SDK writes one",
+                "{name}=a%2Fb",
+                Some("a/b"),
+                Some("a/b"),
+            ),
+            ("bound with no value", "{name}=", None, Some("")),
+            ("bound as a bare key", "{name}", None, Some("")),
+            (
+                "bound with no value among other parameters",
+                "unrelated=x&{name}=&trailing=y",
+                None,
+                Some(""),
+            ),
+            (
+                "bound with no value first, a value second: the first binding wins",
+                "{name}=&{name}=second",
+                None,
+                Some(""),
+            ),
+            (
+                "bound a value first, no value second",
+                "{name}=first&{name}=",
+                Some("first"),
+                Some("first"),
+            ),
+            (
+                "bound a single space, which is a value and not an empty binding",
+                "{name}=%20",
+                Some(" "),
+                Some(" "),
+            ),
+        ];
+        for (case, template, named, bound) in rows {
+            let request_uri = |parameter: &str| {
+                let query = template.replace("{name}", parameter);
+                if query.is_empty() {
+                    "/PutAuditEvents".to_string()
+                } else {
+                    format!("/PutAuditEvents?{query}")
+                }
+            };
+            // The channel reference, read where the gate judges the resource: a reference it
+            // names is the resource, and naming none addresses no channel.
+            let channel_uri = request_uri(CHANNEL_ARN_PARAMETER);
+            let mut req = ::aws_smithy_runtime_api::http::Request::new(SdkBody::empty());
+            req.set_uri(channel_uri.clone()).expect("a request URI");
+            let judged = judged_resource(&req);
+            let expected_resource = named.unwrap_or(ANY_CHANNEL);
+            assert_eq!(
+                judged, expected_resource,
+                "case {case:?}: expected the resource {expected_resource:?} for \
+                 {channel_uri:?}, got {judged:?}"
+            );
+            // The external id, read where the gate decides a resource policy's condition.
+            let external_uri = request_uri(EXTERNAL_ID_PARAMETER);
+            let supplied = external_id_named(&external_uri);
+            assert_eq!(
+                supplied.as_deref(),
+                *named,
+                "case {case:?}: expected the external id {named:?} for {external_uri:?}, \
+                 got {supplied:?}"
+            );
+            // The reading the verdict sits on top of parts from it exactly there: it keeps
+            // the empty value a request bound, which the boundary then holds to the member's
+            // modelled expression.
+            let held = channel_reference_bound(&channel_uri);
+            assert_eq!(
+                held.as_deref(),
+                *bound,
+                "case {case:?}: expected the bound value {bound:?} for {channel_uri:?}, \
+                 got {held:?}"
             );
         }
     }

@@ -39,10 +39,15 @@ use crate::ops::types::{MetricGroupRequest, MetricGroupResponse, ValidationExcep
 /// `MetricGroupRequestList` is `@uniqueItems` — "Each metric group can appear only
 /// once" (`smithy_query(query="shape", shape="MetricGroupRequestList")`) — so a list
 /// naming a group twice is a member outside a modelled constraint, refused before
-/// anything is written and worded exactly as the boundary constraint walk words that
-/// class ([`crate::service::validation::fields_that_did_not_validate`]). The walk
-/// itself does not reach it: it compares the renderings of a list's elements, and
-/// this list's elements are structures, which it records none for.
+/// anything is written. The boundary walk does not reach it: it compares the
+/// renderings of a list's elements, and this list's elements are structures, which it
+/// records none for.
+///
+/// The machine-readable members are the ones that walk states for a violated
+/// `@uniqueItems` ([`crate::service::validation::fields_that_did_not_validate`]): the
+/// `@required` `reason` and a `fieldList` entry naming the member and the requirement
+/// it failed. The SENTENCE is the service's own for this class
+/// ([`DUPLICATE_METRIC_GROUP_MESSAGE`]), not the constraint walk's envelope.
 ///
 /// `member` is the input member the list arrived in ([`crate::state::METRIC_GROUPS_MEMBER`]
 /// on every operation that accepts one), so the refusal names what the caller has to
@@ -59,15 +64,27 @@ pub fn duplicated_metric_group(
     if !names_one_twice {
         return None;
     }
-    crate::service::validation::fields_that_did_not_validate(&[Violation {
+    let mut refusal = crate::service::validation::fields_that_did_not_validate(&[Violation {
         path: member.to_string(),
         kind: ViolationKind::UniqueItems,
         // The violated requirement is about the LIST and not about one value of it,
         // and this service echoes no rejected value back to the caller anyway.
         value: None,
         sensitive: false,
-    }])
+    }])?;
+    refusal.message = DUPLICATE_METRIC_GROUP_MESSAGE.to_string();
+    Some(refusal)
 }
+
+/// Aurora DSQL's sentence for a `metricGroups` that names one group twice: two fixed
+/// sentences, the condition and what to do about it.
+///
+/// The whole text belongs to the error class, so there is nothing of the request to
+/// interpolate — the condition is about the list as a whole rather than about one
+/// value of it, so the sentence names neither the member nor the repeated group (both
+/// are reported in `fieldList` instead).
+const DUPLICATE_METRIC_GROUP_MESSAGE: &str = "The metric group list contains duplicate metric \
+     groups. Specify each metric group only once and try again.";
 
 /// The metric groups a request's `metricGroups` asks for: one entry per group it
 /// names, deduplicated and sorted ([the module docs](self)).
@@ -256,6 +273,11 @@ mod tests {
                     .any(|field| field.name == member),
                 "case {named:?}: the refusal must name {member}, got {:?}",
                 refusal.field_list
+            );
+            assert_eq!(
+                refusal.message, DUPLICATE_METRIC_GROUP_MESSAGE,
+                "case {named:?}: expected {DUPLICATE_METRIC_GROUP_MESSAGE:?}, got {:?}",
+                refusal.message
             );
             assert!(
                 !refusal.message.is_empty() && !refusal.reason.is_empty(),

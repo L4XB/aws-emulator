@@ -3534,8 +3534,29 @@ fn matches_pattern(pattern: &str, candidate: &str) -> bool {
 pub const WITNESS_REGION_MEMBER: &str = "multiRegionProperties.witnessRegion";
 
 /// The requirement a `multiRegionProperties.witnessRegion` has to satisfy, as the
-/// refusal words it.
+/// refusal's `fieldList` entry words it.
 const WITNESS_REGION_REQUIREMENT: &str = "must name a Region other than the cluster's own Region";
+
+/// The same member path as [`WITNESS_REGION_MEMBER`], spelled the way Aurora DSQL
+/// spells it inside the SENTENCE of this refusal: hyphenated rather than in the
+/// model's camel case.
+const WITNESS_REGION_MESSAGE_PATH: &str = "multi-region-properties.witness-region";
+
+/// Aurora DSQL's sentence for a witness Region that is the cluster's own Region.
+///
+/// Fixed text that belongs to the error class: the `Invalid input '<path>: <value>'`
+/// prefix this service opens a rejected-member sentence with, the explanation of why
+/// the configuration cannot stand, and the remediation the caller acts on. The only
+/// variable part is the Region the request named, which the sentence quotes twice —
+/// once as the value of the member it arrived in and once as the witness the
+/// explanation is about.
+fn witness_region_message(witness: &str) -> String {
+    format!(
+        "Invalid input '{WITNESS_REGION_MESSAGE_PATH}: {witness}'. Aurora DSQL can't create \
+         the multi-region cluster because the witness Region '{witness}' must be different \
+         from the cluster Region. Choose a different AWS Region and try again."
+    )
+}
 
 /// Check a `multiRegionProperties` against the one constraint this service enforces
 /// on it itself: a multi-Region cluster's WITNESS Region is a third Region that
@@ -3554,6 +3575,12 @@ const WITNESS_REGION_REQUIREMENT: &str = "must name a Region other than the clus
 /// Region names are compared ignoring surrounding whitespace and ASCII case: those
 /// differences spell the same Region, and a refusal that a different spelling slips
 /// past would persist exactly the configuration the constraint forbids.
+///
+/// The refusal carries the service's own sentence for that class
+/// ([`witness_region_message`]) with the Region the request named interpolated into
+/// it, and names the member in `fieldList` the way the model spells it, so a client
+/// reads the same sentence Aurora DSQL answers and the same member path it would have
+/// to fix.
 pub fn validate_witness_region(
     properties: Option<&MultiRegionProperties>,
     cluster_region: &str,
@@ -3563,11 +3590,14 @@ pub fn validate_witness_region(
         return Ok(());
     };
     if witness.trim().eq_ignore_ascii_case(cluster_region.trim()) {
-        return Err(invalid_member_value(
-            WITNESS_REGION_MEMBER,
-            WITNESS_REGION_REQUIREMENT,
-            witness,
-        ));
+        return Err(ValidationException {
+            message: witness_region_message(witness),
+            reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+            field_list: Some(vec![ValidationExceptionField {
+                name: WITNESS_REGION_MEMBER.to_string(),
+                message: WITNESS_REGION_REQUIREMENT.to_string(),
+            }]),
+        });
     }
     Ok(())
 }

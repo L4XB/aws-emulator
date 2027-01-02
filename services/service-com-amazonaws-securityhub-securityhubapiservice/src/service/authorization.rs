@@ -309,48 +309,75 @@ impl<I, Eng: Send + Sync + 'static> Requiring<I, Eng> {
         if self.malformed.is_some_and(|malformed| malformed(svc, req)) {
             return None;
         }
-        let state = crate::state::service_state(&*self.engine)?;
-        let key = crate::state::hub_key(ctx);
-        if state.lock().hubs_v2.contains_key(&key) {
-            return None;
-        }
-        // The codec the request is SERVED in, resolved the way the framework's own dispatch
-        // resolves it, so the refusal renders in the envelope and media type every other
-        // failure of this service carries.
-        let protocol = svc
-            .override_protocol()
-            .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
-        let rendered = match self.precondition {
-            Precondition::Unauthorized(action) => protocol.serialize_error(
-                &crate::scaffolded::Enveloped::new(
-                    &AccessDeniedException {
-                        message: Some(not_authorized(&caller_principal(), action)),
-                        // The shape declares `Code` beside `Message`, and this service fills
-                        // it with the exception's own name, as every other failure of it
-                        // does.
-                        code: Some(ACCESS_DENIED_EXCEPTION.to_string()),
-                    },
-                    ACCESS_DENIED_EXCEPTION,
-                ),
-                &SCHEMA_ACCESS_DENIED_EXCEPTION,
-                ACCESS_DENIED_EXCEPTION,
-                ACCESS_DENIED_STATUS,
-            ),
-            Precondition::Conflict => protocol.serialize_error(
-                &crate::scaffolded::Enveloped::new(
-                    &ConflictException {
-                        message: Some(crate::state::hub_v2_not_enabled_message(&key.0)),
-                        code: Some(CONFLICT_EXCEPTION.to_string()),
-                    },
-                    CONFLICT_EXCEPTION,
-                ),
-                &SCHEMA_CONFLICT_EXCEPTION,
-                CONFLICT_EXCEPTION,
-                CONFLICT_STATUS,
-            ),
-        };
-        Some(rendered.unwrap_or_else(|_| unrendered_refusal(self.precondition)))
+        // Everything past reaching the store is the same code for every operation this gate
+        // serves, so it is ONE body rather than one per operation: only the reach into the
+        // store names this service's engine type, and the answer is decided there
+        // ([`refused_for_the_absent_subscription`]). A binary that links this crate carries
+        // one gate, not one per operation of it.
+        refused_for_the_absent_subscription(
+            &crate::state::service_state(&*self.engine)?,
+            self.precondition,
+            svc,
+            req,
+            ctx,
+        )
     }
+}
+
+/// What the gate answers a call whose account holds no V2 subscription, decided from the
+/// store it reached: `None` when the account holds one — in which case what stands behind
+/// the gate is served and decides the rest.
+///
+/// Not generic in anything: the operation served and the engine it was built from decide
+/// nothing here, so this is one body for the whole service rather than a copy per operation
+/// ([`Requiring::refused`] is what reaches the store and calls it).
+fn refused_for_the_absent_subscription(
+    state: &::engine::ServiceState<crate::state::ComAmazonawsSecurityhubSecurityhubapiserviceState>,
+    precondition: Precondition,
+    svc: &dyn Service,
+    req: &RtRequest,
+    ctx: &OperationContext<'_>,
+) -> Option<RtResponse> {
+    let key = crate::state::hub_key(ctx);
+    if state.lock().hubs_v2.contains_key(&key) {
+        return None;
+    }
+    // The codec the request is SERVED in, resolved the way the framework's own dispatch
+    // resolves it, so the refusal renders in the envelope and media type every other
+    // failure of this service carries.
+    let protocol = svc
+        .override_protocol()
+        .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
+    let rendered = match precondition {
+        Precondition::Unauthorized(action) => protocol.serialize_error(
+            &crate::scaffolded::Enveloped::new(
+                &AccessDeniedException {
+                    message: Some(not_authorized(&caller_principal(), action)),
+                    // The shape declares `Code` beside `Message`, and this service fills
+                    // it with the exception's own name, as every other failure of it
+                    // does.
+                    code: Some(ACCESS_DENIED_EXCEPTION.to_string()),
+                },
+                ACCESS_DENIED_EXCEPTION,
+            ),
+            &SCHEMA_ACCESS_DENIED_EXCEPTION,
+            ACCESS_DENIED_EXCEPTION,
+            ACCESS_DENIED_STATUS,
+        ),
+        Precondition::Conflict => protocol.serialize_error(
+            &crate::scaffolded::Enveloped::new(
+                &ConflictException {
+                    message: Some(crate::state::hub_v2_not_enabled_message(&key.0)),
+                    code: Some(CONFLICT_EXCEPTION.to_string()),
+                },
+                CONFLICT_EXCEPTION,
+            ),
+            &SCHEMA_CONFLICT_EXCEPTION,
+            CONFLICT_EXCEPTION,
+            CONFLICT_STATUS,
+        ),
+    };
+    Some(rendered.unwrap_or_else(|_| unrendered_refusal(precondition)))
 }
 
 /// The refusal for a request whose codec could not write the error document: the status and

@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListStandardsControlAssociations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListStandardsControlAssociations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListStandardsControlAssociations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports, for ONE security control, its enablement status in each standard the
+//! caller's hub has enabled: every standards subscription whose standard publishes that
+//! control, carrying the status that subscription holds for it — `ENABLED` as enabling
+//! the standard left it, or what a later call changed it to — paged by `MaxResults` /
+//! `NextToken`.
 //!
 //! ## Shape of an operation
 //!
@@ -125,6 +122,29 @@ impl From<ListStandardsControlAssociationsErrorModeled> for ListStandardsControl
     }
 }
 
+/// `MaxResults`' upper bound (`@range(min: 1, max: 100)` on `MaxResults`).
+const MAX_RESULTS_LIMIT: usize = 100;
+
+/// The page size used when the caller names none: "If this parameter isn't provided in
+/// the request, the results include the first 25 standard and control associations"
+/// (`MaxResults`' own documentation).
+const DEFAULT_PAGE_SIZE: usize = 25;
+
+/// Marker this list's opaque `NextToken` carries, so a token minted for another
+/// list — or a value a caller invented — is rejected rather than read as an offset.
+const NEXT_TOKEN_PREFIX: &str = "securityhub:standards-control-associations:";
+
+/// A `NextToken` resuming at `offset` in the hub's standard order.
+fn encode_next_token(offset: usize) -> String {
+    crate::state::encode_list_token(NEXT_TOKEN_PREFIX, offset)
+}
+
+/// The offset a `NextToken` resumes at, or `None` when it is not one this operation
+/// minted.
+fn decode_next_token(token: &str) -> Option<usize> {
+    crate::state::decode_list_token(NEXT_TOKEN_PREFIX, token)
+}
+
 /// The `ListStandardsControlAssociations` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -161,18 +181,139 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListStandardsControlAssociations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListStandardsControlAssociationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListStandardsControlAssociations"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListStandardsControlAssociationsError::Modeled(
+                ListStandardsControlAssociationsErrorModeled::InternalException(
+                    InternalException {
+                        message: Some(crate::state::STATE_UNAVAILABLE_MESSAGE.to_string()),
+                        code: Some("InternalException".to_string()),
+                    },
+                ),
+            )
+        })?;
+        let invalid_input = |message: String| {
+            ListStandardsControlAssociationsError::Modeled(
+                ListStandardsControlAssociationsErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        code: Some("InvalidInputException".to_string()),
+                    },
+                ),
+            )
+        };
+
+        let key = crate::state::hub_key(ctx);
+        let (account_id, region) = (key.0.clone(), key.1.clone());
+
+        // Whether the request is valid is decided before any state is read, so a
+        // cursor this operation never issued is refused identically on every hub.
+        // `MaxResults` is modelled `@range(min: 1, max: 100)`, so the boundary
+        // validator already refuses a value outside it; clamping here keeps the page
+        // bounded even if this handler is reached another way.
+        let page_size = input.max_results.map_or(DEFAULT_PAGE_SIZE, |requested| {
+            usize::try_from(requested)
+                .unwrap_or(MAX_RESULTS_LIMIT)
+                .clamp(1, MAX_RESULTS_LIMIT)
+        });
+        let offset = match input.next_token.as_deref() {
+            Some(token) => decode_next_token(token).ok_or_else(|| {
+                invalid_input("NextToken is not a token this operation issued".to_string())
+            })?,
+            None => 0,
+        };
+
+        // "The identifier of the control (identified with SecurityControlId,
+        // SecurityControlArn, or a mix of both parameters) that you want to determine
+        // the enablement status of in each enabled standard": both forms resolve
+        // through the one definition of which identifiers name a published control, so
+        // this handler parses no ARN of its own.
+        let requested = input.security_control_id.as_str();
+        let entry =
+            crate::state::security_control_by_id_or_arn(&region, requested).ok_or_else(|| {
+                invalid_input(crate::state::security_control_does_not_exist_message(
+                    requested,
+                ))
+            })?;
+
+        let mut store = state.lock();
+        if !store.hubs.contains_key(&key) {
+            return Err(
+                ListStandardsControlAssociationsErrorModeled::InvalidAccessException(
+                    InvalidAccessException {
+                        message: Some(crate::state::not_subscribed_message(&account_id)),
+                        code: Some("InvalidAccessException".to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Reporting a control's enablement in each enabled standard means reporting the
+        // subscription status the clock already owes: a `PENDING` subscription whose
+        // transition fell due is `READY`, and its controls updatable, whether or not
+        // anybody called. Nothing else in this handler writes.
+        crate::state::settle_standards(&mut store, &key);
+
+        // "This operation omits standards control associations for standard
+        // subscriptions where StandardsControlsUpdatable has value
+        // NOT_READY_FOR_UPDATES", and a standard whose own control set does not address
+        // the control associates it with nothing at all.
+        let mut associated: Vec<(
+            &crate::state::StandardsSubscriptionKey,
+            &crate::state::StandardsSubscriptionRecord,
+            crate::state::StandardDefinition,
+        )> = store
+            .standards
+            .iter()
+            .filter(|(subscription_key, _)| {
+                subscription_key.account_id == account_id && subscription_key.region == region
+            })
+            .filter(|(_, record)| {
+                crate::state::standards_controls_updatable(&record.standards_status)
+                    == crate::state::STANDARDS_CONTROLS_READY
+            })
+            .filter_map(|(subscription_key, record)| {
+                crate::state::standard_by_arn(&region, &subscription_key.standards_arn)
+                    .map(|definition| (subscription_key, record, definition))
+            })
+            .filter(|(_, _, definition)| {
+                crate::state::standard_applies_security_control(definition, entry)
+            })
+            .collect();
+
+        // A total order over the standard's ARN — unique per standard per hub — is what
+        // makes a `NextToken` page repeatable.
+        associated.sort_by(|(left, _, _), (right, _, _)| {
+            left.standards_arn.cmp(&right.standards_arn)
+        });
+
+        if offset > associated.len() {
+            return Err(invalid_input(
+                "NextToken refers to a position past the end of the result set".to_string(),
+            ));
+        }
+        let page: Vec<StandardsControlAssociationSummary> = associated
+            .iter()
+            .skip(offset)
+            .take(page_size)
+            // The one definition of how a control's association with one standard is
+            // reported, shared with every other operation that answers with one.
+            .map(|(subscription_key, record, definition)| {
+                crate::state::standards_control_association_summary(
+                    &region,
+                    &subscription_key.standards_arn,
+                    definition,
+                    entry,
+                    record,
+                )
+            })
+            .collect();
+        let next_offset = offset + page.len();
+        let next_token = (next_offset < associated.len()).then(|| encode_next_token(next_offset));
+
+        Ok(ListStandardsControlAssociationsOutput {
+            standards_control_association_summaries: page,
+            next_token,
+        })
     }
 }

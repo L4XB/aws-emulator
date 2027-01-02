@@ -20,8 +20,9 @@ use std::collections::{BTreeMap, HashMap};
 use crate::ops::types::{
     AutomationRulesAction, AutomationRulesFindingFieldsUpdate, AutomationRulesFindingFilters,
     AwsSecurityFinding, BooleanFilter, DateFilter, DateRange, FindingHistoryUpdate, Member, Note,
-    NoteUpdate, NumberFilter, Severity, Standard, StandardsControl, StandardsManagedBy,
-    StandardsSubscription, StringFilter, Workflow,
+    NoteUpdate, NumberFilter, Severity, Standard, StandardsControl,
+    StandardsControlAssociationSummary, StandardsManagedBy, StandardsSubscription, StringFilter,
+    Workflow,
 };
 
 /// The published security controls — the standard-agnostic control catalog and how a
@@ -1684,6 +1685,61 @@ pub fn standards_control_view(
                 .map(|requirement| (*requirement).to_string())
                 .collect()
         }),
+    }
+}
+
+/// One control's association with ONE standard as the modelled
+/// `StandardsControlAssociationSummary` reports it: the standard it is an association
+/// with, the standard-agnostic control it associates, the status that subscription
+/// holds for the control, and the standard's own published text for it.
+///
+/// The control is addressed by its standard-agnostic id in both the summary's
+/// `SecurityControlId` and its `SecurityControlArn`, while the title, the description
+/// and the requirements come from the STANDARD's own control set, because "the
+/// requirement that underlies this control in the compliance framework related to the
+/// standard" is a fact about the standard and not about the control.
+pub fn standards_control_association_summary(
+    region: &str,
+    standards_arn: &str,
+    definition: &StandardDefinition,
+    entry: &SecurityControlCatalogEntry,
+    record: &StandardsSubscriptionRecord,
+) -> StandardsControlAssociationSummary {
+    let control_id = entry.control.control_id;
+    let status = record.control_statuses.get(control_id);
+    // The standard's own published entry for the control, which is what carries the
+    // requirement the standard's framework underlies it with.
+    let published = standard_controls(definition)
+        .iter()
+        .find(|control| control.control_id == control_id);
+    StandardsControlAssociationSummary {
+        standards_arn: standards_arn.to_string(),
+        security_control_id: control_id.to_string(),
+        security_control_arn: security_control_arn(region, control_id),
+        // `AssociationStatus` and `ControlStatus` name the same two states — a control
+        // is `ENABLED` or `DISABLED` in a standard — so the status the subscription
+        // holds is the association's status.
+        association_status: subscription_control_status(record, control_id).to_string(),
+        related_requirements: published.and_then(|control| {
+            (!control.related_requirements.is_empty()).then(|| {
+                control
+                    .related_requirements
+                    .iter()
+                    .map(|requirement| (*requirement).to_string())
+                    .collect()
+            })
+        }),
+        // "The last time that a control's enablement status in a specified standard was
+        // updated": enabling the standard is what set it, until a caller changed it.
+        updated_at: Some(status.map_or(record.enabled_at, |status| {
+            status.control_status_updated_at
+        })),
+        // "The reason for updating a control's enablement status in a specified
+        // standard" — the reason the call that changed it supplied, and none while
+        // nobody has changed it.
+        updated_reason: status.and_then(|status| status.disabled_reason.clone()),
+        standards_control_title: published.map(|control| control.title.to_string()),
+        standards_control_description: published.map(|control| control.description.to_string()),
     }
 }
 

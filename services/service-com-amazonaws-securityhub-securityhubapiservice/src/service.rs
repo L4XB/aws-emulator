@@ -94,6 +94,7 @@ mod validation;
 /// framework's own boundary walk refuses and hands back through [`Service::override_refusal`].
 mod refusal_wording;
 
+use aws_smithy_schema::Schema;
 use smithy_server_runtime::{
     http, ErasedOperation, Operation, OperationRoutingTable, Refusal, Refused, Service,
 };
@@ -165,6 +166,40 @@ fn serve<Eng: Send + Sync + 'static, O: Operation + ErasedOperation + 'static>(
     };
     table.add_operation(O::NAME, served);
 }
+
+/// The operations of this service whose model binds a `@required` member to the query
+/// string, as `(the operation's name, its generated input schema)`.
+///
+/// A REST route is chosen by the request's METHOD and PATH. A member an operation's input
+/// declares `@required` and binds to the query string is ALSO a routing discriminator to the
+/// generated table — that is what tells two operations sharing one method and URI template
+/// apart — so a request that leaves such a parameter out resolves to no operation there and
+/// is answered as one the emulator does not implement. It names an operation perfectly well:
+/// what is wrong with it is the absent parameter, which the addressed operation refuses with
+/// the client-input error its own model declares.
+///
+/// The row holds no method and no URI pattern: both are read off that operation's own input
+/// schema by the shared reader every service with such a route uses
+/// ([`::service_common::addresses_modeled_http_route`]), so a row cannot fall out of step
+/// with the model. Source: the model — `smithy_query(query="operation", operation="…")`
+/// reports each input's `required` members and their `httpQuery` bindings — and
+/// `every_required_query_binding_is_still_addressed_by_its_route` walks the model for this
+/// class, so an operation that gains or loses such a member fails there rather than silently
+/// answering 501 again.
+const ROUTES_WITH_REQUIRED_QUERY: &[(&str, &Schema)] = &[
+    (
+        <crate::ops::get_security_control_definition::GetSecurityControlDefinition<()> as Operation>::NAME,
+        crate::ops::types::GET_SECURITY_CONTROL_DEFINITION_INPUT_SCHEMA,
+    ),
+    (
+        <crate::ops::list_standards_control_associations::ListStandardsControlAssociations<()> as Operation>::NAME,
+        crate::ops::types::LIST_STANDARDS_CONTROL_ASSOCIATIONS_INPUT_SCHEMA,
+    ),
+    (
+        <crate::ops::untag_resource::UntagResource<()> as Operation>::NAME,
+        crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA,
+    ),
+];
 
 /// The `com-amazonaws-securityhub-securityhubapiservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -370,7 +405,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // This service declares one protocol (restJson1), so the entry's
         // request-independent codec is the codec every request of it is served in.
-        let operation = self.entry.protocol().routing_key(req).ok()?;
+        if let Ok(operation) = self.entry.protocol().routing_key(req) {
+            return self.validating.get(operation);
+        }
+        // The key the generated table resolves a request by is its method, its path AND
+        // every `@required` query binding of a candidate operation, so a request that
+        // leaves such a parameter out names no operation there. It does name one: the
+        // operation whose own `@http` trait binds that method and path, which refuses the
+        // request for the parameter it left out rather than for naming nothing
+        // ([`ROUTES_WITH_REQUIRED_QUERY`]). The route is read off that operation's input
+        // schema, so nothing about it is written down here.
+        let (operation, _) = ROUTES_WITH_REQUIRED_QUERY
+            .iter()
+            .find(|(_, schema)| ::service_common::addresses_modeled_http_route(req, schema))?;
         self.validating.get(operation)
     }
 
@@ -466,6 +513,74 @@ mod tests {
                  layer; this one is missing from serve_behind_the_validation_layer!, so a \
                  value outside a modelled constraint is refused in the framework's wording \
                  instead of this service's"
+            );
+        }
+    }
+
+    /// RULE applied to the whole surface: every operation whose input binds a `@required`
+    /// member to the query string is routed by its method and path
+    /// ([`ROUTED_BY_METHOD_AND_PATH`]), so a request that leaves that parameter out reaches
+    /// the operation it names and is refused for the parameter rather than answered as a
+    /// request naming no operation.
+    ///
+    /// The set comes from the MODEL, so an operation that gains such a member fails here
+    /// instead of silently answering 501 to a request that omits it, and one that loses it
+    /// fails here instead of keeping a row nothing needs. Each row's method and path are
+    /// the operation's own `@http` binding, read from the same place.
+    #[test]
+    fn every_required_query_binding_is_still_addressed_by_its_route() {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: serde_json::Value =
+            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = model["shapes"]
+            .as_object()
+            .expect("a Smithy model declares shapes");
+
+        let mut expected: Vec<&str> = Vec::new();
+        for (id, shape) in shapes {
+            if shape["type"] != "operation" {
+                continue;
+            }
+            let Some(name) = id.rsplit('#').next() else {
+                continue;
+            };
+            let binds_a_required_query = shape["input"]["target"]
+                .as_str()
+                .and_then(|target| shapes.get(target))
+                .and_then(|input| input["members"].as_object())
+                .is_some_and(|members| {
+                    members.values().any(|member| {
+                        let traits = &member["traits"];
+                        !traits["smithy.api#required"].is_null()
+                            && !traits["smithy.api#httpQuery"].is_null()
+                    })
+                });
+            if binds_a_required_query {
+                expected.push(name);
+            }
+        }
+        expected.sort_unstable();
+
+        let mut addressed: Vec<&str> = ROUTES_WITH_REQUIRED_QUERY
+            .iter()
+            .map(|(operation, _)| *operation)
+            .collect();
+        addressed.sort_unstable();
+
+        assert_eq!(
+            addressed, expected,
+            "case the model's required query bindings: expected the operations {expected:?}, \
+             got {addressed:?}"
+        );
+
+        // Every row names an operation the validation layer serves, so the request it
+        // addresses reaches the operation rather than a key nothing answers.
+        let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
+        for (operation, _) in ROUTES_WITH_REQUIRED_QUERY {
+            assert!(
+                service.validating.get(operation).is_some(),
+                "case {operation}: a row must name an operation this service serves"
             );
         }
     }

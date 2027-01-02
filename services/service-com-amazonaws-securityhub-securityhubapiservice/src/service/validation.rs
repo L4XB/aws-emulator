@@ -25,7 +25,7 @@
 //! ([`refusal_of`]).
 //!
 //! The `Message` names the refused parameter and the requirement the model publishes for
-//! it. Two classes are stated:
+//! it. These classes are stated:
 //!
 //! * a value outside a `@range`: the parameter, the value and the bound — the maximum
 //!   stated bare, the minimum quoted;
@@ -35,7 +35,12 @@
 //!   sentence lists what the model publishes and not a set written here;
 //! * a member the operation's input declares `@required` that the request left out: the
 //!   parameter alone, because there is no value to state — and only on the surface that
-//!   states a sentence for it at all ([`Absent`]).
+//!   states a sentence for it at all ([`Absent`]);
+//! * a query parameter bound a value that is not the NUMBER its member targets: the
+//!   parameter and the value the request carried ([`unreadable_number`]). That value is
+//!   refused by the READ rather than by a constraint, so the walk below has no member to
+//!   report it at — without this class the framework answers it with the codec's own
+//!   diagnostic, under an error the operation does not model.
 //!
 //! One thing about the first sentence is a fact about the serving operation rather than
 //! about the request: the CONNECTOR plane states the requirement without quoting the value
@@ -83,6 +88,7 @@
 //! are a table's `fn` pointers, which cannot carry the two per-operation facts above.
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
+use ::aws_smithy_schema::{Schema, ShapeType};
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use ::service_common::validation::SubmittedEcho;
 use ::service_common::validation_message::api_parameter_path;
@@ -403,19 +409,53 @@ impl<O: Operation, I> Refusing<O, I> {
     /// which case the operation behind it is served, and a violation the layer declines is
     /// refused by the framework's own walk exactly as it was before.
     fn answer(&self, svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
-        // An operation whose refusals are the framework's counted constraint envelope states
-        // nothing here whatever the request carries, so the walk is not run for it at all.
-        if self.refusal.stated == Stated::TheConstraintEnvelope {
-            return None;
-        }
-        // The codec the request is SERVED in, resolved the way the framework's own dispatch
-        // resolves it. A layer that read the request with a different codec from the
-        // operation behind it would find a different violation set — or none at all.
-        let protocol = served_protocol(svc, req);
-        let refused = violations_of::<O>(protocol, req);
-        answered(&refused, protocol, self.refusal)
+        // Everything this layer decides is ONE body for the whole service: what is compiled
+        // per operation is the operation's own input SCHEMA and the collecting walk
+        // instantiated for it, which is handed over as a function pointer
+        // ([`refused_by_this_service`]). A binary linking this crate therefore carries one
+        // copy of the deciding and one thin frame per operation, rather than a copy of the
+        // deciding per operation.
+        refused_by_this_service(
+            self.refusal,
+            served_protocol(svc, req),
+            req,
+            <O as Operation>::INPUT_SCHEMA,
+            violations_of::<O>,
+        )
     }
 }
+
+/// This layer's answer to `req`, decided from the refusal the serving operation states, the
+/// operation's own input schema and the collecting walk instantiated for it — the three
+/// things that are the operation's, handed over as data and a function pointer so this body
+/// is compiled once rather than once per operation.
+fn refused_by_this_service(
+    refusal: Refusal,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    input_schema: &'static ::aws_smithy_schema::Schema,
+    violations: ViolationsOf,
+) -> Option<RtResponse> {
+    // An operation whose refusals are the framework's counted constraint envelope states
+    // nothing here whatever the request carries, so the walk is not run for it at all.
+    if refusal.stated == Stated::TheConstraintEnvelope {
+        return None;
+    }
+    // A value the codec cannot read as the NUMBER its member targets fails the READ rather
+    // than a constraint, so the collecting walk has no member to report it at and the
+    // operation behind this layer would fail the same read: it is stated here, before the
+    // walk, which is also the order the request is read in.
+    if let Some(message) = unreadable_number(input_schema, req, refusal) {
+        return rendered(message, protocol, refusal);
+    }
+    answered(&violations(protocol, req), protocol, refusal)
+}
+
+/// The collecting walk instantiated for ONE operation, as the function pointer this layer's
+/// deciding body takes it by: the one thing about the walk that is per operation is the
+/// input it reads, so the walk travels as a pointer rather than as a type parameter of
+/// everything that asks it.
+type ViolationsOf = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<(Violation, SubmittedEcho)>;
 
 /// The codec the request is SERVED in: the author's `override_protocol` when the service
 /// replaces the model-derived one, else the one the definition selects FOR THIS REQUEST.
@@ -474,8 +514,20 @@ fn answered(
     if refusal.stated == Stated::TheConstraintEnvelope {
         return None;
     }
+    rendered(stated(refused, refusal)?, protocol, refusal)
+}
+
+/// `message` as this service answers it: the operation's own client-input error in the
+/// envelope every failure of this service carries, serialized through `protocol`.
+///
+/// The ONE rendering of a refusal this layer states, so the class of the refusal decides the
+/// sentence and nothing else about the answer.
+fn rendered(
+    message: String,
+    protocol: &dyn ServerHttpProtocol,
+    refusal: Refusal,
+) -> Option<RtResponse> {
     let named = refusal.named?;
-    let message = stated(refused, refusal)?;
     // A shape the codec could not write at all leaves the request to the layers behind this
     // one, which refuse it in the framework's own envelope: a 400 that dropped the
     // diagnosis would be worse than one worded by another layer. Nothing reaches here but
@@ -510,6 +562,67 @@ fn answered(
         ),
     };
     rendered.ok()
+}
+
+/// The sentence a request that bound a query parameter a value that is NOT the number the
+/// member targets earns, or `None` when every number the request bound converts.
+///
+/// Such a value is refused by the READ rather than by a constraint: the codec builds no
+/// input from it, so the collecting walk has no member to report a violation at and the
+/// framework answers it with the codec's own diagnostic under an error the operation does
+/// not model. The sentence states the parameter and the value the request carried, which is
+/// how this service states a parameter it will not accept.
+///
+/// WHICH members such a refusal can be about, and WHETHER a value converts, are not this
+/// service's to decide: both come from the shared reading
+/// ([`::service_common::query_value_coercion`]), which is held to the framework's own
+/// query-value reader — the reader this layer stands in front of — and parses at the
+/// MODELLED width, so a page size one past the largest `Integer` is refused here rather than
+/// left to that reader. Only the SENTENCE is this service's.
+///
+/// Stated for a NUMBER alone: the shared reading also converts a boolean, and nothing
+/// records what this service says about a boolean it cannot read, so such a refusal keeps
+/// the framework's wording. And stated only by an operation that QUOTES the value a request
+/// carried, for the same reason: the operations that withhold it state the requirement
+/// alone, and nothing records what they state for a value that is not a number.
+fn unreadable_number(schema: &'static Schema, req: &RtRequest, refusal: Refusal) -> Option<String> {
+    if refusal.submitted != Submitted::Quoted {
+        return None;
+    }
+    let query = ::service_common::request_query(req.uri())?;
+    ::service_common::query_value_coercion::coercible_query_members(schema)
+        .filter(|(_, target)| is_a_number(*target))
+        .find_map(|(bound_as, target)| {
+            // The value is read off the request line the way the protocol's own query
+            // deserializer binds one, so this layer and the read it stands in front of
+            // cannot disagree about what the request bound.
+            let value = ::service_common::bound_query_parameter(query, bound_as)?;
+            (!::service_common::query_value_coercion::converts(&value, target)).then(|| {
+                // The article before the value is the service's own fixed text, not grammar
+                // this layer computes: the recorded refusal of a page size that is not a
+                // number states `Expected a number, value was a <value>.`, with the
+                // parameter and the value taken from the request.
+                format!(
+                    "Invalid parameter '{}'. Expected a number, value was a {value}.",
+                    parameter(bound_as)
+                )
+            })
+        })
+}
+
+/// Whether `target` is one of the NUMBER types a query value is converted into — the targets
+/// this service's "expected a number" sentence is about. Every other target the shared
+/// reading converts (a boolean) keeps the framework's wording.
+fn is_a_number(target: ShapeType) -> bool {
+    matches!(
+        target,
+        ShapeType::Byte
+            | ShapeType::Short
+            | ShapeType::Integer
+            | ShapeType::Long
+            | ShapeType::Float
+            | ShapeType::Double
+    )
 }
 
 /// The sentence `refused` earns, or `None` when this layer states nothing about it.

@@ -26,7 +26,14 @@ pub struct ListStandardsControlAssociationsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.securityhub#StandardsControlAssociationSummary")]
+/// `StandardsControlAssociationSummary`. Its schema and codec come from
+/// [`securityhub_schema_and_codec!`](crate::securityhub_schema_and_codec) rather than `#[smithy_macros::smithy(shape = ...)]` because `UpdatedAt` targets
+/// `Timestamp`, which carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape", shape="StandardsControlAssociationSummary")`), and the
+/// derive does not put that trait on a member schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member: same shape ids, same wire
+/// names, same order, same shape types.
 #[derive(Debug, Clone, Default)]
 pub struct StandardsControlAssociationSummary {
     pub standards_arn: String,
@@ -39,4 +46,70 @@ pub struct StandardsControlAssociationSummary {
     pub standards_control_title: Option<String>,
     pub standards_control_description: Option<String>,
 }
+
+crate::securityhub_schema_and_codec!(
+    StandardsControlAssociationSummary,
+    STANDARDS_CONTROL_ASSOCIATION_SUMMARY_SCHEMA,
+    "com.amazonaws.securityhub#StandardsControlAssociationSummary",
+    "com.amazonaws.securityhub",
+    "StandardsControlAssociationSummary",
+    (M_STANDARDS_ARN, standards_arn, "StandardsArn", 0, req, string),
+    (
+        M_SECURITY_CONTROL_ID,
+        security_control_id,
+        "SecurityControlId",
+        1,
+        req,
+        string
+    ),
+    (
+        M_SECURITY_CONTROL_ARN,
+        security_control_arn,
+        "SecurityControlArn",
+        2,
+        req,
+        string
+    ),
+    (
+        M_ASSOCIATION_STATUS,
+        association_status,
+        "AssociationStatus",
+        3,
+        req,
+        string
+    ),
+    (
+        M_RELATED_REQUIREMENTS,
+        related_requirements,
+        "RelatedRequirements",
+        4,
+        opt,
+        list_of_strings
+    ),
+    (M_UPDATED_AT, updated_at, "UpdatedAt", 5, opt, date_time),
+    (
+        M_UPDATED_REASON,
+        updated_reason,
+        "UpdatedReason",
+        6,
+        opt,
+        string
+    ),
+    (
+        M_STANDARDS_CONTROL_TITLE,
+        standards_control_title,
+        "StandardsControlTitle",
+        7,
+        opt,
+        string
+    ),
+    (
+        M_STANDARDS_CONTROL_DESCRIPTION,
+        standards_control_description,
+        "StandardsControlDescription",
+        8,
+        opt,
+        string
+    ),
+);
 

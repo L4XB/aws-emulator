@@ -26,8 +26,8 @@
 //!   `http_api_jwt_refusal_is_per_request.rs` and `http_api_jwt_signature_verification.rs`;
 //! * what an ADMITTED token hands the route's function, read from a function that really ran,
 //!   is that crate's `http_api_jwt_claims_reach_the_integration.rs`, and the scope clause of an
-//!   admitted token stays in the router as the sibling
-//!   [`super::apigatewayv2_cognito_jwt_authorizer`].
+//!   admitted token is that crate's `http_api_jwt_scope_gate.rs` and
+//!   `http_api_jwt_signature_precedes_scope.rs`.
 //!
 //! Why this module is empty rather than absent: the `core/router/tests/all` binary links every
 //! service crate and every router suite, and it stands at the size ceiling the x86-64 release

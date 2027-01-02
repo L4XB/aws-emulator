@@ -19,9 +19,9 @@
 //! for every value that authorized nobody, the expired-token sentence at that same `401`, and
 //! `403` through `ACCESS_DENIED` for a token claiming a pool it trusts whose signature does not
 //! check out — with `stage_cognito_gate_on_the_served_wire` reading it over a served socket. The
-//! same `401`/`403` boundary is stated and driven in this directory by
-//! [`crate::apigateway_cognito_user_pools_authorizer`], whose table also spans which pool minted
-//! the token, how it is presented and what was changed in it.
+//! same `401`/`403` boundary, over which pool minted the token, how it is presented and what was
+//! changed in it, is that crate's table too: the assembled-router driving of it that stood in this
+//! directory went the same way as this file, for the same budget.
 //!
 //! Why this module is empty rather than absent: the `core/router/tests/all` binary links every
 //! service crate and every router suite, and it had reached the size ceiling the x86-64 release

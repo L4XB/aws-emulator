@@ -32,9 +32,9 @@
 //! LATER rung's condition true as well, so what it asserts is which decision answered.
 //!
 //! What this suite does NOT own is the WORDING of each refusal, which has a suite of its own:
-//! the authorization sentence and the resource it reports are
-//! [`crate::apigatewaymanagementapi_manage_connections_authorization`]'s, the envelope of a
-//! failure and the endpoint verdict are the management API crate's `connections_error_layer`,
+//! the authorization sentence and the resource it reports are the management API crate's
+//! `manage_connections_authorization`, the envelope of a
+//! failure and the endpoint verdict are that crate's `connections_error_layer`,
 //! and the client-buffer refusal is its `unread_connection_refusal`.
 //!
 //! Assembling the router costs stack, so it runs on an explicitly sized thread for the same

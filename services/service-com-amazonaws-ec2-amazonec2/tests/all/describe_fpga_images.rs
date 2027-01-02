@@ -82,6 +82,22 @@ const OTHER_ACCOUNT: &str = "210987654321";
 /// wall clock. Nothing sleeps for it: the due instant is stored and read.
 const PENDING_HORIZON: Duration = Duration::from_secs(3_600);
 
+/// The instant a seeded AFI's `create-time` is written from, one second further on for each
+/// row of [`SEEDS`], with its `update-time` [`SEED_UPDATE_SPAN`] after it.
+///
+/// FIXED rather than read off the clock per row: a `create-time` or `update-time` filter row
+/// names ONE AFI's timestamp and expects that AFI alone, which only holds while no two rows
+/// carry the same value — and two rows seeded inside one tick of the host's clock render the
+/// same timestamp, which no filter can then tell apart. Written here so each row's timestamp
+/// is a fact of the seed rather than of how fast the host seeded it. The seconds differ and
+/// the DATE does not, which is what the wildcard row matching every seed's creation day is
+/// written against.
+const SEED_CREATE_SECONDS: i64 = 1_767_225_600;
+
+/// How far a seeded AFI's `update-time` stands after its `create-time`, so the two members of
+/// one row differ as well as the rows differing from each other.
+const SEED_UPDATE_SPAN: i64 = 3_600;
+
 /// The smallest and the largest page the modelled `DescribeFpgaImagesMaxResults` range
 /// admits — "range 5..1000"
 /// (`smithy_query(query="operation",operation="DescribeFpgaImages")`).
@@ -299,7 +315,7 @@ const SEEDS: [Seed; 5] = [
 /// given the attributes the seed names, the way the operations that write them leave it: the
 /// owner a mint records, the tags a create asked for, the load permissions
 /// `ModifyFpgaImageAttribute` grants, and the product codes a Marketplace purchase carries.
-fn seed(engine: &engine::InMemoryEngine, spec: &Seed) -> (String, String) {
+fn seed(engine: &engine::InMemoryEngine, row: usize, spec: &Seed) -> (String, String) {
     let account = engine::emulator_account_id().to_string();
     let (fpga_image_id, fpga_image_global_id) = seed_fpga_image(engine, spec.name);
     let store = engine.state::<Ec2State>();
@@ -308,6 +324,12 @@ fn seed(engine: &engine::InMemoryEngine, spec: &Seed) -> (String, String) {
         .fpga_images
         .get_mut(&fpga_image_id)
         .expect("the seeded AFI is stored");
+    // The timestamps a mint records, given this row's own pair ([`SEED_CREATE_SECONDS`]).
+    let created_at = SEED_CREATE_SECONDS + row as i64;
+    record.view.create_time = Some(::aws_smithy_types::DateTime::from_secs(created_at));
+    record.view.update_time = Some(::aws_smithy_types::DateTime::from_secs(
+        created_at + SEED_UPDATE_SPAN,
+    ));
     record.view.owner_id = Some(spec.owner.unwrap_or(&account).to_string());
     record.view.owner_alias = spec.alias.map(str::to_string);
     record.view.shell_version = spec.shell_version.map(str::to_string);
@@ -378,8 +400,8 @@ fn seed_all(engine: &engine::InMemoryEngine) -> Seeded {
         ids: Vec::new(),
         global_ids: Vec::new(),
     };
-    for spec in &SEEDS {
-        let (fpga_image_id, global_id) = seed(engine, spec);
+    for (row, spec) in SEEDS.iter().enumerate() {
+        let (fpga_image_id, global_id) = seed(engine, row, spec);
         seeded.ids.push(fpga_image_id);
         seeded.global_ids.push(global_id);
     }

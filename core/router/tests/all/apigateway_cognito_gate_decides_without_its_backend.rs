@@ -15,7 +15,8 @@
 //! * WHICH refusal each class of presented value earns, over a far wider table (which pool minted
 //!   the token, which kind of token, how it is presented, what was changed in it, how many pools
 //!   the authorizer lists, whether it pins an audience, whether the method declares scopes), is
-//!   [`crate::apigateway_cognito_user_pools_authorizer`] — including the issuer-is-no-pool row
+//!   the `service-com-amazonaws-apigateway-backplanecontrolservice` crate's
+//!   `stage_cognito_token_refusal_class` — including the issuer-is-no-pool row
 //!   that a deleted pool's token is one instance of, since an authorizer resolves a pool's key set
 //!   and finds none either way.
 //! * The integration NEVER being dispatched on a refused leg, read through the handler's own SDK

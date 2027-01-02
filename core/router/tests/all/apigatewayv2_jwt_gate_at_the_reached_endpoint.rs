@@ -28,8 +28,8 @@
 //! * the scope intersection behind the `403` is that crate's `.../http_api_jwt_scope_gate.rs`
 //!   and `.../http_api_jwt_signature_precedes_scope.rs`, and what an admitted token hands the
 //!   integration is `.../http_api_jwt_claims_reach_the_integration.rs`;
-//! * the same gate at the PUBLISHED addressing, varying the token's own form, is the sibling
-//!   `apigatewayv2_cognito_jwt_authorizer` beside this file.
+//! * the same gate at the PUBLISHED addressing, varying the token's own form, is that crate's
+//!   `.../published_endpoint_jwt_authorizer.rs`.
 //!
 //! Why this module is empty rather than absent: the `core/router/tests/all` binary links every
 //! service crate and every router suite, and it stands at the size ceiling the x86-64 release

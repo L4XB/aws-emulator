@@ -152,6 +152,7 @@ use sha2::{Digest, Sha256};
 mod datasets;
 mod flywheel_iterations;
 mod flywheels;
+mod input_entry_files;
 /// Pins that every analysis-job projection reports its instants through
 /// [`reported_instant`] rather than at the host clock's own tick; tests only.
 #[cfg(test)]
@@ -162,6 +163,7 @@ mod reported_timestamps;
 pub use datasets::*;
 pub use flywheel_iterations::*;
 pub use flywheels::*;
+pub use input_entry_files::*;
 pub use job_output::*;
 pub use reported_timestamps::*;
 
@@ -1761,25 +1763,6 @@ pub fn documents_in<'a>(
         offset: 0,
         text: body,
     }))
-}
-
-/// The file an output entry names for the object `key` read under the prefix
-/// `input`: the key with the submitted prefix removed, so an entry points back at the
-/// document it was produced from.
-///
-/// An input URI that names ONE file — "if the prefix is a single file, Amazon
-/// Comprehend uses that file as input" (`InputDataConfig$S3Uri`) — leaves nothing
-/// under the prefix, so the entry names that object.
-pub fn output_entry_file<'a>(input: &S3Location, key: &'a str) -> &'a str {
-    let relative = key
-        .strip_prefix(input.key.as_str())
-        .unwrap_or(key)
-        .trim_start_matches('/');
-    if relative.is_empty() {
-        key.split('/').next_back().unwrap_or(key)
-    } else {
-        relative
-    }
 }
 
 /// The `output.tar.gz` bytes for `body`: a gzip-compressed tar holding the single

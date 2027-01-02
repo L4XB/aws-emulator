@@ -5,8 +5,10 @@
 //!
 //! The record `PutIdentityProviderConfig` stored, projected onto this read's own union —
 //! which carries no client secret — with the status the clock has made due
-//! ([`crate::state::identity_provider`]). An app that holds no configuration has none to
-//! report, so this read answers its modelled 404 for it.
+//! ([`crate::state::identity_provider`]). The OpenID Connect endpoints it reports are
+//! locators a client DRIVES, so they are rooted at the address this emulator announces, with
+//! the provider's own path kept ([`crate::state::announced_endpoint_base`]). An app that holds
+//! no configuration has none to report, so this read answers its modelled 404 for it.
 //!
 //! ## Shape of an operation
 //!
@@ -151,11 +153,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_failure());
         };
+
+        // Where this emulator announces an endpoint of its own, which is where the locators
+        // the reported configuration carries lead ([`crate::state::identity_provider`]): read
+        // off the request being answered, because the address this process answers on is a
+        // property of the deployment rather than of the write that configured the provider.
+        let announced =
+            crate::state::announced_endpoint_base(ctx.parts(), ctx.endpoint().as_str());
 
         let store = state.lock();
         let Some(app) = store.app(&input.app_name) else {
@@ -175,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetIdentityProviderConfigOutput {
             app_name: app.app_name.clone(),
             identity_provider_name: provider.identity_provider_name.clone(),
-            identity_provider_config: provider.reported_config(),
+            identity_provider_config: provider.reported_config(announced.as_deref()),
             status: provider.reported_status(),
             // "The reason for the status": a configuration in force has none, as the write
             // that stored it reported.

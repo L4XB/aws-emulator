@@ -69,10 +69,11 @@ pub use git_connections::{
     MAX_FILE_BYTES,
 };
 pub use identity_provider::{
-    discovered_oidc_endpoints, identity_provider_not_found_message, issuer_not_discoverable_message,
-    stored_oidc_config, IdentityProvider, OidcEndpoints, StoredIdentityProviderConfig,
-    StoredOidcConfig, DEFAULT_ACCESS_CONTROL_GRANT_TYPE, DEFAULT_ACCESS_CONTROL_TOKEN_TYPE,
-    DEFAULT_REFRESH_TOKEN_STRATEGY, IDENTITY_PROVIDER_STATUS_ACTIVE,
+    announced_endpoint_base, discovered_oidc_endpoints, identity_provider_not_found_message,
+    issuer_not_discoverable_message, stored_oidc_config, IdentityProvider, OidcEndpoints,
+    StoredIdentityProviderConfig, StoredOidcConfig, DEFAULT_ACCESS_CONTROL_GRANT_TYPE,
+    DEFAULT_ACCESS_CONTROL_TOKEN_TYPE, DEFAULT_REFRESH_TOKEN_STRATEGY,
+    IDENTITY_PROVIDER_STATUS_ACTIVE,
 };
 pub use network_connectors::{
     network_connector_arn, network_connector_deleting_message, network_connector_exists_message,

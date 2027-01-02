@@ -525,3 +525,4 @@ fn the_client_path_over(emulator: &Started, placement: &Placement, index: usize)
         "case {case:?}: expected the delete to name the directory it was asked for, got {deleted}"
     );
 }
+

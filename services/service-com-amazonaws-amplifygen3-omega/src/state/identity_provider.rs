@@ -32,6 +32,23 @@
 //! answers. A request that states both endpoints itself needs no document and is stored as
 //! it stands.
 //!
+//! ## Where a reported endpoint LEADS
+//!
+//! Both endpoints are locators a CLIENT DRIVES: it sends a browser to the authorization
+//! endpoint and exchanges the code at the token endpoint. A locator this service hands a
+//! caller to follow later has to lead back to the emulator that caller reached — a host
+//! outside this process resolves nowhere near it, or at genuine infrastructure, so a client
+//! that followed one would leave the emulated environment carrying the credentials it holds.
+//! So the endpoints a READ reports are rooted at the address this emulator announces
+//! ([`announced_endpoint_base`]), with the provider's own path, query and fragment kept —
+//! EVERY one of them, whatever host it was configured with, because the address this process
+//! answers on is not a property of the configuration ([`reported_endpoint`]).
+//!
+//! What is STORED is the configuration as it was RESOLVED, the caller's own endpoints
+//! included; where the locator LEADS is read off the request being answered, because the
+//! address this process answers on is a property of the deployment rather than of the write
+//! that configured the provider.
+//!
 //! LOCK ORDER: resolving an issuer takes the publishing service's store lock under this
 //! service's own guard, the order [`super::access_log_delivery`] states for every store
 //! this service reaches.
@@ -124,10 +141,14 @@ impl IdentityProvider {
 
     /// The configuration as a read reports it: the stored provider projected onto the
     /// union the read answers, which carries no client secret.
-    pub fn reported_config(&self) -> IdentityProviderConfig {
+    ///
+    /// `announced_base` is the address this emulator announces an endpoint of its own at
+    /// ([`announced_endpoint_base`]), which every locator the OpenID Connect arm reports is
+    /// rooted at ([`reported_endpoint`]).
+    pub fn reported_config(&self, announced_base: Option<&str>) -> IdentityProviderConfig {
         match &self.config {
             StoredIdentityProviderConfig::Oidc(oidc) => {
-                IdentityProviderConfig::Oidc(oidc.reported())
+                IdentityProviderConfig::Oidc(oidc.reported(announced_base))
             }
             StoredIdentityProviderConfig::IamIdentityCenter(config) => {
                 IdentityProviderConfig::IamIdentityCenter(config.clone())
@@ -182,15 +203,19 @@ impl StoredOidcConfig {
     /// its place and no path that formats stored state can put it anywhere.
     const WITHHELD_CLIENT_SECRET: &'static str = "<withheld>";
 
-    /// This provider as a read reports it.
-    fn reported(&self) -> OidcConfigOutput {
+    /// This provider as a read reports it, with every locator it carries rooted at an
+    /// address this emulator answers on ([`reported_endpoint`]).
+    fn reported(&self, announced_base: Option<&str>) -> OidcConfigOutput {
         OidcConfigOutput {
             issuer_url: Some(self.issuer_url.clone()),
             client_id: Some(self.client_id.clone()),
             token_type: Some(self.token_type.clone()),
             token_validations: self.token_validations.clone(),
-            authorization_endpoint: Some(self.authorization_endpoint.clone()),
-            token_endpoint: Some(self.token_endpoint.clone()),
+            authorization_endpoint: Some(reported_endpoint(
+                &self.authorization_endpoint,
+                announced_base,
+            )),
+            token_endpoint: Some(reported_endpoint(&self.token_endpoint, announced_base)),
             grant_type: Some(self.grant_type.clone()),
             refresh_token_strategy: Some(self.refresh_token_strategy.clone()),
             authorize_request_params: self.authorize_request_params.clone(),
@@ -228,6 +253,74 @@ pub struct OidcEndpoints {
     pub authorization_endpoint: String,
     /// Where it exchanges the authorization code for tokens.
     pub token_endpoint: String,
+}
+
+/// The base URL — `scheme://host[:port]`, no path — this emulator ANNOUNCES an address of its
+/// own at, for the request `parts` on a process served at `served_base`
+/// ([`::smithy_server_runtime::OperationContext::endpoint`]).
+///
+/// The whole of the workspace's shared reading of that question
+/// ([`::service_common::data_plane_addressing::announced_bound_emulator_authority`]), so this
+/// service writes no rule of its own about where it is reached: everything a forwarding front
+/// end states about the address the client dialled it at, then the endpoint the request states
+/// about itself where this process answers on that host, then the address this process is
+/// served at. The narrower reading is the one this takes because the locator is composed out
+/// of a configuration that OUTLIVES the request that wrote it: a host a caller merely claimed
+/// would otherwise decide where a later reader of that configuration is sent.
+///
+/// `None` for an emulator served on no port at all
+/// ([`::service_common::data_plane_addressing::served_endpoint_authority`], whose reading of
+/// that deployment this follows): there is then no address of this process to root a locator
+/// at, and the endpoint as resolved stands instead.
+#[must_use]
+pub fn announced_endpoint_base(
+    parts: &::http::request::Parts,
+    served_base: &str,
+) -> Option<String> {
+    use ::service_common::data_plane_addressing as addressing;
+
+    addressing::served_endpoint_authority(served_base)?;
+    Some(format!(
+        "{}://{}",
+        addressing::ANNOUNCED_SCHEME,
+        addressing::announced_bound_emulator_authority(parts, served_base)
+    ))
+}
+
+/// `endpoint` as a read REPORTS it, for an emulator announcing addresses of its own at
+/// `announced_base`: the endpoint's own path, query and fragment rooted at that base, so the
+/// locator leads back to the emulator its reader is talking to while the provider's own path
+/// — the `/oauth2/authorize` and `/oauth2/token` of an authorization server, or whatever path
+/// the configured provider states — is kept character for character.
+///
+/// EVERY locator is rooted there, whatever host it was configured with, and a locator already
+/// rooted at that very address is unchanged by it: the address this process answers on is not
+/// a property of the configuration, so a value is not left standing on the strength of its own
+/// host reading like an address of somebody's. A value NAMES an authority when it carries one
+/// after its scheme or after the scheme-relative marker alone (`//host/path`, which a client
+/// resolves against the scheme it is already using), and both are rooted here. A value that
+/// names no authority at all has none to replace, and one on an emulator that answers at no
+/// address of its own has nothing to be rooted at, so both stand as they are.
+///
+/// The `IssuerUrl` beside them is not rooted here: it is the provider's IDENTITY — the value a
+/// token of that provider carries as its `iss` and the key this configuration's endpoints were
+/// resolved under — rather than a locator this read hands a client to drive.
+fn reported_endpoint(endpoint: &str, announced_base: Option<&str>) -> String {
+    let Some(base) = announced_base else {
+        return endpoint.to_string();
+    };
+    let rest = match endpoint.split_once("://") {
+        Some((_scheme, rest)) => rest,
+        None => match endpoint.strip_prefix("//") {
+            Some(rest) => rest,
+            None => return endpoint.to_string(),
+        },
+    };
+    let target = match rest.find(['/', '?', '#']) {
+        Some(index) => &rest[index..],
+        None => "",
+    };
+    format!("{}{target}", base.trim_end_matches('/'))
 }
 
 /// `request` as this service stores it, with `endpoints` as its resolved endpoints.
@@ -399,7 +492,7 @@ mod tests {
                 stored.client_secret
             );
 
-            let reported = format!("{:?}", stored.reported());
+            let reported = format!("{:?}", stored.reported(Some("https://127.0.0.1:9297")));
             assert!(
                 !reported.contains(secret),
                 "case {case:?}: a read must not report the client secret, got {reported}"
@@ -443,6 +536,144 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?} for {member}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a locator a read reports leads back to the emulator its reader reached — the
+    /// endpoint's own path, query and fragment rooted at the address this emulator announces —
+    /// and an endpoint already rooted at an address of this process is reported as it stands.
+    ///
+    /// The rows differ along what the rule generalises over: the HOST the configured endpoint
+    /// names (one of AWS's own, a third party's, one carrying a port, an address of this
+    /// process) and the PATH it carries (the authorization server's own, a deep one, a bare
+    /// authority, one carrying a query).
+    #[test]
+    fn a_reported_endpoint_is_rooted_at_the_address_this_emulator_announces() {
+        let base = "https://127.0.0.1:9297";
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "a hosted authorization server on a host of AWS's own",
+                "https://sign-in.auth.us-west-2.amazoncognito.com/oauth2/authorize",
+                "https://127.0.0.1:9297/oauth2/authorize",
+            ),
+            (
+                "its token endpoint",
+                "https://sign-in.auth.us-west-2.amazoncognito.com/oauth2/token",
+                "https://127.0.0.1:9297/oauth2/token",
+            ),
+            (
+                "a third-party provider",
+                "https://login.example.test/oidc/authorize",
+                "https://127.0.0.1:9297/oidc/authorize",
+            ),
+            (
+                "one whose host carries a port and whose path is deep",
+                "https://idp.example.net:8443/auth/realms/main/protocol/openid-connect/auth",
+                "https://127.0.0.1:9297/auth/realms/main/protocol/openid-connect/auth",
+            ),
+            (
+                "one carrying a query",
+                "https://login.example.test/authorize?tenant=one",
+                "https://127.0.0.1:9297/authorize?tenant=one",
+            ),
+            (
+                "one whose host reads like no service at all, under a zone AWS serves",
+                "https://1234567890.auth.us-west-2.amazoncognito.com/oauth2/authorize",
+                "https://127.0.0.1:9297/oauth2/authorize",
+            ),
+            (
+                "one that is a bare authority",
+                "https://login.example.test",
+                "https://127.0.0.1:9297",
+            ),
+            (
+                "one already rooted at an address of this process, under another spelling of \
+                 its host",
+                "https://localhost:9297/oauth2/authorize",
+                "https://127.0.0.1:9297/oauth2/authorize",
+            ),
+            (
+                "one rooted at the very address announced",
+                "https://127.0.0.1:9297/oauth2/authorize",
+                "https://127.0.0.1:9297/oauth2/authorize",
+            ),
+            (
+                "one naming its authority after the scheme-relative marker alone",
+                "//login.example.test/oidc/authorize",
+                "https://127.0.0.1:9297/oidc/authorize",
+            ),
+            (
+                "one that names no authority at all",
+                "/oauth2/authorize",
+                "/oauth2/authorize",
+            ),
+        ];
+        for (case, configured, expected) in rows {
+            let actual = reported_endpoint(configured, Some(base));
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            // An emulator served at no address of its own has none to root a locator at, so
+            // the endpoint as resolved stands.
+            let unrooted = reported_endpoint(configured, None);
+            assert_eq!(
+                unrooted, *configured,
+                "case {case:?}: expected {configured:?} where this process answers at no \
+                 address of its own, got {unrooted:?}"
+            );
+        }
+    }
+
+    /// RULE: the base a locator is rooted at is an address THIS PROCESS answers on — the
+    /// endpoint the request reached where this process answers on that host, else the address
+    /// it is served at — and there is none for an emulator served on no port at all.
+    ///
+    /// The rows differ along what decides it: the host the request addressed (one of AWS's
+    /// own, the loopback interface this emulator's listeners are bound on, a host it does not
+    /// answer on) and whether this process is served at an address at all.
+    #[test]
+    fn the_announced_base_is_an_address_this_process_answers_on() {
+        let rows: &[(&str, &str, &str, Option<&str>)] = &[
+            (
+                "a request addressed at one of AWS's own hosts",
+                "amplifygen3.us-west-2.amazonaws.com",
+                "https://127.0.0.1:9297",
+                Some("https://127.0.0.1:9297"),
+            ),
+            (
+                "a request addressed at the endpoint this process is served at",
+                "127.0.0.1:34177",
+                "https://127.0.0.1:34177",
+                Some("https://127.0.0.1:34177"),
+            ),
+            (
+                "a request claiming a host this process does not answer on",
+                "idp.example.net:8443",
+                "https://127.0.0.1:9297",
+                Some("https://127.0.0.1:9297"),
+            ),
+            (
+                "an emulator served on no port at all",
+                "amplifygen3.us-west-2.amazonaws.com",
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                None,
+            ),
+        ];
+        for (case, host, served_base, expected) in rows {
+            let request = ::http::Request::builder()
+                .method("GET")
+                .uri("/apps/an-app/identity-provider-config")
+                .header("host", *host)
+                .body(())
+                .expect("the request builds");
+            let (parts, ()) = request.into_parts();
+            let actual = announced_endpoint_base(&parts, served_base);
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

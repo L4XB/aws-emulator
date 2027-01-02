@@ -17,6 +17,10 @@
 //! member the request leaves out entirely, which leaves no request to probe, and a value no
 //! member of its declared type can hold, which is a refusal of the request's own form.
 //!
+//! The MEMBERS EC2 is recorded holding to their catalogs ahead of the probe are the other
+//! exception, and they are tabled in `dry_run_probe_and_the_values_read_ahead_of_it` rather than
+//! here.
+//!
 //! No row is the specification: each is one input along what the rule generalises over — which
 //! kind of rule the value breaks (catalog, range, length, pattern), how deep in the input the
 //! member sits (the input shape itself, a nested structure, a list), which operation carries it
@@ -338,16 +342,6 @@ async fn a_probe_is_answered_before_the_values_it_states_are_held_to_the_models_
             // EC2's own wording for that parameter is recorded, so the real call is refused
             // under the code its clients branch on rather than the framework's.
             without_the_flag: WithoutTheFlag::Refused("InvalidParameterValue"),
-        },
-        // A catalog member differing from a published one only in ASCII CASE, which this API
-        // does not read as that member: `MetadataDefaultHttpTokensState` publishes optional,
-        // required and no-preference
-        // (`smithy_query(query="shape",shape="MetadataDefaultHttpTokensState")`).
-        Row {
-            case: "a catalog member spelled in another case",
-            action: "ModifyInstanceMetadataDefaults",
-            params: vec![param("HttpTokens", "Required")],
-            without_the_flag: WithoutTheFlag::Refused(CATALOG_RULE_CODE),
         },
         // A catalog on the element of a list nested three structures deep: `Protocol` publishes
         // tcp and udp (`smithy_query(query="shape",shape="Protocol")`).

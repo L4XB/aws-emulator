@@ -79,9 +79,10 @@ pub struct ResolvedFleetConfigs {
     /// version number, `$Latest`, or `$Default`. You must specify a value, otherwise the
     /// request fails" (`FleetLaunchTemplateSpecificationRequest$Version`).
     ///
-    /// The requirement is reported rather than refused here, so the CALLER refuses it after
-    /// it has answered the `DryRun` the request may carry — the order this surface is
-    /// recorded keeping ([`fleet_version_missing`] is the one refusal they answer with).
+    /// The requirement is reported rather than refused here, so the CALLER refuses it at the
+    /// point its own sequence puts it — after it has answered the `DryRun` the request may
+    /// carry and before its first write ([`fleet_version_missing`] is the one refusal they
+    /// answer with).
     pub names_no_version: bool,
 }
 
@@ -139,8 +140,9 @@ pub fn fleet_template_pool_count(configs: &[FleetLaunchTemplateConfigRequest]) -
 /// have, an AMI it cannot see, a subnet it has none of or a zone the signed Region does not
 /// have describes a launch that could never happen, so it is refused with that resource's own
 /// error code — the answer `RunInstances` gives for the same launch. Nothing is written here:
-/// this runs before a fleet's `DryRun` is answered. `operation` is the operation named by the
-/// refusal of an override member this service resolves no pool from.
+/// this runs after a fleet's `DryRun` has been answered and before its first write. `operation`
+/// is the operation named by the refusal of an override member this service resolves no pool
+/// from.
 pub fn fleet_template_pools<E>(
     store: &ComAmazonawsEc2Amazonec2State,
     region: &str,
@@ -214,13 +216,12 @@ pub fn fleet_template_pools<E>(
         // launch template", this shape names no default — a fleet places from ONE version of
         // the template for as long as it stands, so which version that is is the request's to
         // state. A configuration that leaves it out is REFUSED, by the caller of this
-        // resolution and after it has answered the `DryRun` the request may carry
-        // ([`ResolvedFleetConfigs::names_no_version`]): the recorded contract of this surface
-        // answers `DryRunOperation` for a dry run of a request whose configuration names no
-        // version, so the requirement is read after the flag rather than before it. The pools
-        // are still resolved here, against the version a launch with none named would take,
-        // so a request that is refused for ANOTHER resource it names is refused for that
-        // reason first.
+        // resolution ([`ResolvedFleetConfigs::names_no_version`]) rather than here: the
+        // recorded contract of this surface answers `DryRunOperation` for a dry run of a
+        // request whose configuration names no version, so the requirement is read on the real
+        // call alone. The pools are still resolved here, against the version a launch with none
+        // named would take, so a request that is refused for ANOTHER resource it names is
+        // refused for that reason first.
         let named_version = specification
             .version
             .as_deref()

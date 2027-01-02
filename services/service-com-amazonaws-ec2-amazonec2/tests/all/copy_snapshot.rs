@@ -933,15 +933,13 @@ async fn a_request_that_cannot_be_served_is_refused_with_ec2s_own_code() {
             "a completion duration that is not a whole increment",
             vec![p("CompletionDurationMinutes", "20")],
             "InvalidParameterValue",
-            "Invalid value '20' for completionDurationMinutes. \
-             A completion duration is specified in 15 minute increments"
-                .to_string(),
+            ec2::state::completion_duration_refusal_message("20"),
         ),
         (
             "a completion duration one increment past the modelled maximum",
             vec![p("CompletionDurationMinutes", "2895")],
-            "ValidationError",
-            String::new(),
+            "InvalidParameterValue",
+            ec2::state::completion_duration_refusal_message("2895"),
         ),
         (
             "a tag specification naming a resource this call does not create",

@@ -433,6 +433,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // DryRun sits AFTER every parameter of the request itself has been validated and BEFORE
+        // anything the launch template configurations NAME is resolved: the flag asks whether
+        // the request WOULD have succeeded, so one whose own parameters EC2 refuses is refused
+        // with that reason instead, while the launch template a configuration names, the version
+        // it selects, the AMI that version's `ImageId` stands for, the subnet and the zone an
+        // override names and the override's own members are not reached at all. That is the
+        // order this surface is recorded keeping: a dry run of a request whose configuration
+        // names no launch template version is answered `DryRunOperation` rather than the refusal
+        // that requirement earns ([`crate::state::fleet_version_missing`], answered below for
+        // the real call), and so is one over a launch template whose `ImageId` is a Systems
+        // Manager parameter reference. Nothing is written either way: the flag is answered before
+        // the store is even reached.
+        if input.dry_run == Some(true) {
+            return Err(Scaffolded::dry_run_operation());
+        }
+
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
 
@@ -488,15 +504,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             room,
             spot_room,
         });
-
-        // DryRun sits AFTER every parameter has been validated and every named resource
-        // resolved, and BEFORE the first write: the flag asks whether the request WOULD have
-        // succeeded, so one that would have been refused is refused with that reason
-        // instead, and one that would have succeeded leaves state untouched — not even an
-        // already-used `ClientToken` is answered with a success body.
-        if input.dry_run == Some(true) {
-            return Err(Scaffolded::dry_run_operation());
-        }
 
         // "The launch template version number, `$Latest`, or `$Default`. You must specify a
         // value, otherwise the request fails"

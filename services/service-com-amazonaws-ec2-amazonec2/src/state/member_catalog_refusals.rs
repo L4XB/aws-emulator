@@ -48,7 +48,7 @@ use crate::ops::types::{
     DEFAULT_INSTANCE_METADATA_TAGS_STATE_VALUES, DEFAULT_ROUTE_TABLE_ASSOCIATION_VALUE_VALUES,
     DEFAULT_ROUTE_TABLE_PROPAGATION_VALUE_VALUES, DNS_RECORD_IP_TYPE_VALUES, DNS_SUPPORT_VALUE_VALUES,
     ENCRYPTION_SUPPORT_OPTION_VALUE_VALUES, EVENT_TYPE_VALUES, FILTER_BY_DIMENSION_VALUES,
-    FLEET_EVENT_TYPE_VALUES, HOST_TENANCY_VALUES, HTTP_TOKENS_STATE_VALUES,
+    FLEET_EVENT_TYPE_VALUES, FLEET_TYPE_VALUES, HOST_TENANCY_VALUES, HTTP_TOKENS_STATE_VALUES,
     IGMPV2_SUPPORT_VALUE_VALUES, INSTANCE_AUTO_RECOVERY_STATE_VALUES, INSTANCE_GENERATION_VALUES,
     INSTANCE_METADATA_ENDPOINT_STATE_VALUES, INSTANCE_METADATA_PROTOCOL_STATE_VALUES,
     INSTANCE_METADATA_TAGS_STATE_VALUES, IP_ADDRESS_TYPE_VALUES, IP_SCOPE_ENUM_VALUES,
@@ -60,13 +60,15 @@ use crate::ops::types::{
     RULE_ACTION_VALUES, SECONDARY_NETWORK_TYPE_VALUES,
     SECURITY_GROUP_REFERENCING_SUPPORT_VALUE_VALUES, SPREAD_LEVEL_VALUES,
     STATIC_SOURCES_SUPPORT_VALUE_VALUES, TARGET_CAPACITY_UNIT_TYPE_VALUES, TENANCY_VALUES,
-    VIRTUALIZATION_TYPE_VALUES, VOLUME_TYPE_VALUES, VPN_ECMP_SUPPORT_VALUE_VALUES,
+    VIRTUALIZATION_TYPE_VALUES, VOLUME_TYPE_VALUES, VPC_ENDPOINT_TYPE_VALUES,
+    VPN_ECMP_SUPPORT_VALUE_VALUES,
 };
 use crate::scaffolded::Scaffolded;
 
 use super::{
-    COPY_TAGS_FROM_SOURCE_VOLUME, INVALID_PARAMETER, INVALID_PARAMETER_VALUE, INVALID_REQUEST,
-    SECONDARY_NETWORK_TYPE_RDMA, echoed_resource_id, invalid_parameter_value, is_modelled_catalog,
+    COPY_TAGS_FROM_SOURCE_VOLUME, FLEET_TYPE_INSTANT, FLEET_TYPE_MAINTAIN, FLEET_TYPE_REQUEST,
+    INVALID_PARAMETER, INVALID_PARAMETER_VALUE, INVALID_REQUEST, SECONDARY_NETWORK_TYPE_RDMA,
+    echoed_resource_id, invalid_parameter_value, is_modelled_catalog,
     parameter_enum_value_set_message, parameter_path, unpublished_word_message,
 };
 
@@ -618,6 +620,76 @@ pub const TARGET_CAPACITY_UNIT_TYPE_MEMBER: &str = "TargetCapacityUnitType";
 /// because what it reports is the one entry the service could not read.
 pub const PACKET_HEADER_PROTOCOLS_MEMBER: &str = "Protocols";
 
+/// The member a FLEET's type is named by (`CreateFleetRequest$Type`, and the Spot Fleet
+/// configuration's own `SpotFleetRequestConfigData$Type`, which publishes the same catalog).
+pub const FLEET_TYPE_MEMBER: &str = "Type";
+
+/// The SHAPE EC2 names that member by in the sentence below. The refusal names the enum rather
+/// than the member the request spells: `FleetType must be …`.
+const FLEET_TYPE_SHAPE: &str = "FleetType";
+
+/// The fleet types EC2 OFFERS in the sentence below, in the order it offers them, each naming
+/// the catalog member it offers — so a regenerated catalog that renamed one fails to compile
+/// here rather than offering a spelling the service does not accept.
+///
+/// Fixed text, like every other offered word list here: that order is neither the one the model
+/// declares (`smithy_query(query="shape",shape="FleetType")` reports instant, maintain then
+/// request) nor the one codegen sorts the generated catalog into, so the words are written out
+/// and held to the member's own catalog by this module's own test.
+const FLEET_TYPES_OFFERED: [&str; 3] =
+    [FLEET_TYPE_REQUEST, FLEET_TYPE_MAINTAIN, FLEET_TYPE_INSTANT];
+
+/// How EC2 states a fleet `Type` outside the catalog the member publishes: `FleetType must be
+/// "request", "maintain" or "instant"`.
+///
+/// Fixed text end to end — it states the types the fleet may be of and echoes no part of the
+/// request at all, which is how AWS words this refusal.
+pub fn fleet_type_refusal_message() -> String {
+    let [first, second, last] = FLEET_TYPES_OFFERED;
+    format!("{FLEET_TYPE_SHAPE} must be \"{first}\", \"{second}\" or \"{last}\"")
+}
+
+/// Whether the value `catalog` names outside the catalog `member` publishes is one EC2 reads
+/// BEFORE it answers a `DryRun` probe.
+///
+/// "If you have the required permissions, the error response is `DryRunOperation`" is the answer
+/// to a request EC2 would otherwise have carried out, so a probe carrying a value the service
+/// itself holds to a catalog is answered THAT member's refusal rather than the verdict. WHICH of
+/// a request's values are read that early is a fact of the MEMBER rather than of the operation
+/// carrying it — the recorded traffic has one `CreateFleet` answering a probe the fleet type's
+/// own refusal and another answering the verdict for a value outside the catalog its reserved
+/// capacity options publish — so the members are recorded here, keyed on the member together
+/// with its value set the way every refusal of this module is.
+///
+/// Every other catalog this model declares is a rule the model alone imposes: a probe carrying a
+/// value outside one is answered the verdict, and the same request without the flag is refused
+/// for the value exactly as before (`crate::service::dry_run`).
+///
+/// What is recorded: the members of the ACCOUNT-WIDE instance metadata defaults
+/// ([`METADATA_DEFAULT_MEMBERS`]), the type a FLEET is of ([`FLEET_TYPE_MEMBER`]), the TENANCY
+/// of the hardware a resource is placed on ([`TENANCY_MEMBER`]) and the type a VPC ENDPOINT is
+/// created as — the parameters whose own refusal a recorded probe was answered with. The
+/// endpoint type is keyed on its value set alone, the way the refusal of it is
+/// ([`super::is_vpc_endpoint_type_catalog`]).
+///
+/// The word-valued members of an INSTANCE REQUIREMENTS specification are NOT among them: the
+/// recorded traffic has a probe carrying a value outside one of those catalogs answered the
+/// verdict, so that specification is read with everything else the call would have stored.
+pub fn catalog_read_ahead_of_the_dry_run_probe(member: &str, catalog: &[&str]) -> bool {
+    let in_family = |family: &[(&str, &[&str], &str)]| {
+        family
+            .iter()
+            .any(|(named, published, _)| *named == member && is_modelled_catalog(catalog, published))
+    };
+    in_family(&METADATA_DEFAULT_MEMBERS)
+        || (member == FLEET_TYPE_MEMBER && is_modelled_catalog(catalog, FLEET_TYPE_VALUES))
+        || (member == TENANCY_MEMBER
+            && [TENANCY_VALUES, HOST_TENANCY_VALUES]
+                .iter()
+                .any(|published| is_modelled_catalog(catalog, published)))
+        || is_modelled_catalog(catalog, VPC_ENDPOINT_TYPE_VALUES)
+}
+
 /// The members of an INSTANCE REQUIREMENTS specification that take their words from a catalog,
 /// each with the catalog it publishes and the words EC2's own sentence OFFERS for it: the members
 /// refused in ONE wording across that specification
@@ -956,6 +1028,11 @@ pub fn member_catalog_refusal(
     }
 
     match member {
+        // The TYPE a fleet is of: EC2 states the types a fleet may be, naming the enum rather
+        // than the member the request spells, and echoes no part of the request.
+        FLEET_TYPE_MEMBER if is_modelled_catalog(catalog, FLEET_TYPE_VALUES) => {
+            Some((INVALID_PARAMETER_VALUE, fleet_type_refusal_message()))
+        }
         // The strategy a fleet fills RESERVED capacity in, whose catalog publishes one word:
         // EC2 states that word rather than a value set, and names neither the value the
         // request sent nor a reason.

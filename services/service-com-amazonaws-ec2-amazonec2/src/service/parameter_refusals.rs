@@ -72,16 +72,45 @@ fn input_being_read() -> Option<String> {
 /// EC2's own code and sentence for the refusal `violations` describe, or `None` when none of
 /// them is a refusal this service has EC2's wording for.
 ///
-/// EC2 reports ONE parameter at a time, so a request that failed several constraints is refused
-/// with the first parameter this service can state — except for the one refusal that is about a
-/// LIST of values rather than about one value, which answers for every entry at fault
+/// EC2 reports ONE parameter at a time, and the one it reports is the FIRST it read: a value
+/// outside the catalog a member it holds ahead of the `DryRun` probe publishes
+/// ([`read_ahead_of_the_dry_run_probe`]) is therefore answered in front of every other violation
+/// of the same request. After that, a request that failed several constraints is refused with the
+/// first parameter this service can state — except for the one refusal that is about a LIST of
+/// values rather than about one value, which answers for every entry at fault
 /// ([`nonexistent_instance_types`]) and is therefore asked first.
 pub(super) fn ec2_refusal(violations: &[aws_smithy_schema_server::Violation]) -> Option<Refused> {
-    refusal_worded_for_the_parameter(violations).or_else(|| {
-        violations
-            .iter()
-            .find_map(catalog_value_refused_as_a_parameter_value)
-    })
+    violations
+        .iter()
+        .filter(|violation| read_ahead_of_the_dry_run_probe(violation))
+        .find_map(ec2_value_refusal)
+        .or_else(|| refusal_worded_for_the_parameter(violations))
+        .or_else(|| {
+            violations
+                .iter()
+                .find_map(catalog_value_refused_as_a_parameter_value)
+        })
+}
+
+/// Whether `violation` is about a value outside the catalog one of the MEMBERS EC2 is recorded
+/// reading ahead of the `DryRun` probe publishes
+/// ([`crate::state::catalog_read_ahead_of_the_dry_run_probe`]).
+///
+/// The member is named by the path the walk reports together with the value set it failed, the
+/// way every catalog-keyed refusal of this service is keyed
+/// ([`crate::state::catalog_member_name`]) — so one member is read the same way wherever the
+/// input carries it, and nothing here keys on the operation that carried the value.
+pub(super) fn read_ahead_of_the_dry_run_probe(
+    violation: &aws_smithy_schema_server::Violation,
+) -> bool {
+    let aws_smithy_schema_server::ViolationKind::EnumValue(allowed) = &violation.kind else {
+        return false;
+    };
+    let published: Vec<&str> = allowed.iter().map(String::as_str).collect();
+    crate::state::catalog_read_ahead_of_the_dry_run_probe(
+        &crate::state::catalog_member_name(&violation.path),
+        &published,
+    )
 }
 
 /// EC2's own code and sentence for the refusal `violations` describe, where this service has
@@ -280,6 +309,12 @@ fn nonexistent_instance_types(
 /// AWS's own validation clause for the value, which the framework builds from the violation.
 /// Every other operation keeps the framework's own refusal whole, exactly as the page sizes
 /// keep theirs.
+///
+/// The COMPLETION DURATION a time-based snapshot copy is asked for is the one member whose
+/// `@range` EC2 states for the PARAMETER: its range and the increment the duration has to be a
+/// whole number of are one rule to a caller, answered in one sentence
+/// ([`crate::state::completion_duration_refusal_message`]) under the parameter-value code — the
+/// same answer the handler that reads the increment gives, keyed on the member the walk reports.
 ///
 /// An absent `@required` member is the one refusal here that is about no value at all: EC2
 /// answers its own `MissingParameter` in the sentence the validator of that operation's SURFACE
@@ -1140,6 +1175,24 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             .map(|message| Refused {
                 code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
                 message,
+            })
+        }
+        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
+            if crate::state::is_completion_duration_member(&violation.path) =>
+        {
+            // The completion duration a time-based snapshot copy is asked for, outside the
+            // `@range` its member publishes. EC2 states that range and the INCREMENT the
+            // duration has to be a whole number of as ONE rule, in its own sentence for the
+            // parameter ([`crate::state::completion_duration_refusal_message`]) under the
+            // parameter-value code its clients branch on — which is the same answer the handler
+            // that reads the increment gives, so the two cannot disagree. The value it names is
+            // already elided to the framework's `MAX_ECHOED_VALUE`, so echoing it cannot amplify
+            // a request into an arbitrarily long response.
+            Some(Refused {
+                code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                message: crate::state::completion_duration_refusal_message(
+                    violation.value.as_deref().unwrap_or_default(),
+                ),
             })
         }
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)

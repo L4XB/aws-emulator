@@ -201,13 +201,6 @@ impl From<CopySnapshotErrorModeled> for CopySnapshotError {
     }
 }
 
-/// "Specify a completion duration, in 15 minute increments, to initiate a time-based
-/// snapshot copy" (`CopySnapshotRequest$CompletionDurationMinutes`): the increment a
-/// requested completion duration has to be a whole number of. The model's `range 1..2880`
-/// bounds the value and is refused before this handler runs; the INCREMENT is not something
-/// a range can express, so the handler is the only place it can be held to.
-const COMPLETION_DURATION_INCREMENT_MINUTES: i32 = 15;
-
 /// The answer this operation has for a value it cannot READ as a snapshot id: HTTP 400
 /// `InvalidParameterValue`, in the sentence AWS answers a `CopySnapshot` whose
 /// `SourceSnapshotId` is not one.
@@ -297,7 +290,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_STORED_BYTES, MAX_STORED_SNAPSHOTS, SNAPSHOT_STORAGE_TIER_STANDARD,
             SNAPSHOT_TAGGABLE_RESOURCE, SNAPSHOT_TRANSFER_TYPE_STANDARD,
             SNAPSHOT_TRANSFER_TYPE_TIME_BASED, SnapshotNotification, SnapshotView,
-            VOLUME_ID_PREFIX, dry_run_operation, is_catalog_region, regions_in_partition_of,
+            VOLUME_ID_PREFIX, completion_duration_is_requestable, dry_run_operation,
+            invalid_completion_duration, is_catalog_region, regions_in_partition_of,
             request_region, require_service_state, snapshot_arn, snapshot_id_is_well_formed,
             snapshot_limit_exceeded, snapshot_payload_bytes, tags_from_specifications,
         };
@@ -400,16 +394,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Specify a completion duration, in 15 minute increments, to initiate a time-based
-        // snapshot copy" (`CopySnapshotRequest$CompletionDurationMinutes`). The modelled
-        // range has already bounded the value; a duration that is not a whole number of
-        // increments names no time-based copy AWS offers.
+        // snapshot copy" (`CopySnapshotRequest$CompletionDurationMinutes`). The modelled range
+        // has already bounded the value, and a duration that is not a whole number of
+        // increments names no time-based copy AWS offers — the INCREMENT being the half of the
+        // rule no range can express. Both halves are one rule to a caller, so both are answered
+        // in the one sentence EC2 words for the parameter
+        // ([`crate::state::invalid_completion_duration`], which the boundary's own constraint
+        // walk answers with as well).
         if let Some(duration) = input.completion_duration_minutes {
-            if duration % COMPLETION_DURATION_INCREMENT_MINUTES != 0 {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "Invalid value '{duration}' for completionDurationMinutes. \
-                     A completion duration is specified in \
-                     {COMPLETION_DURATION_INCREMENT_MINUTES} minute increments"
-                )));
+            if !completion_duration_is_requestable(duration) {
+                return Err(invalid_completion_duration(&duration.to_string()));
             }
         }
 

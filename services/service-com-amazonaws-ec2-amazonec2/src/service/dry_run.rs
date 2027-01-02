@@ -76,6 +76,14 @@
 //!   ([`names_one_of_the_requests_own_values`]): the service reads it to store it, not to decide
 //!   whether the call could have succeeded.
 //!
+//! And so does a value outside the catalog one of the MEMBERS EC2 is recorded reading ahead of
+//! the probe publishes ([`crate::state::catalog_read_ahead_of_the_dry_run_probe`]), wherever in
+//! the input that member sits: WHICH of a request's values EC2 holds to its catalog before it
+//! answers the flag is a fact of the MEMBER rather than of the operation carrying it — the
+//! recorded traffic has one `CreateFleet` answering a probe the fleet type's own refusal and
+//! another answering the verdict for a value outside the catalog its reserved capacity options
+//! publish.
+//!
 //! And so does every value of an operation that answers the probe only once it has READ the
 //! request's own values ([`OPERATIONS_WHOSE_PROBE_FOLLOWS_THE_REQUESTS_OWN_VALUES`]): where
 //! the probe stands in an operation's sequence is a fact of that operation, so the gate
@@ -312,6 +320,13 @@ pub(super) fn refused_against_a_modelled_value(
     if violations.is_empty() || !violations.iter().all(is_a_stated_value) {
         return;
     }
+    // A value outside the catalog one of the members EC2 is recorded reading AHEAD of the probe
+    // publishes: such a probe is answered that member's own refusal rather than the verdict,
+    // wherever in the input the member sits — a requirement set a fleet's launch template
+    // overrides carry is read exactly as the same member is on the request itself.
+    if violations.iter().any(is_read_ahead_of_the_probe) {
+        return;
+    }
     let the_requests_own_value =
         refused_by_this_services_own_validation(violations, worded_by_this_service);
     // A value this SERVICE reads for itself is not one of them where the rule it broke is not a
@@ -352,6 +367,14 @@ pub(super) fn refused_against_a_value_outside_a_width() {
 /// Whether `violation` is about a value held to a CATALOG the model declares.
 fn is_held_to_a_declared_catalog(violation: &Violation) -> bool {
     matches!(violation.kind, ViolationKind::EnumValue(_))
+}
+
+/// Whether `violation` is about a value outside the catalog one of the MEMBERS EC2 is recorded
+/// reading ahead of the probe publishes, read through the one place this service asks that
+/// ([`super::parameter_refusals::read_ahead_of_the_dry_run_probe`]) — so the gate and the wording
+/// of such a refusal cannot disagree about which member it is.
+fn is_read_ahead_of_the_probe(violation: &Violation) -> bool {
+    super::parameter_refusals::read_ahead_of_the_dry_run_probe(violation)
 }
 
 /// Whether `violations` describe a refusal this SERVICE makes rather than one the model alone

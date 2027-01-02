@@ -126,6 +126,70 @@ pub const SNAPSHOT_TAGGABLE_RESOURCE: &str = "snapshot";
 /// as a refusal names the form it expected.
 pub const SNAPSHOT_ID_PREFIX: &str = "snap";
 
+// =============================================================================
+// The completion duration a time-based snapshot copy is asked for
+// =============================================================================
+
+/// "Specify a completion duration, in 15 minute increments, to initiate a time-based snapshot
+/// copy" (`CopySnapshotRequest$CompletionDurationMinutes`): the increment a requested completion
+/// duration has to be a whole number of, and — being the smallest whole number of increments
+/// there is — the shortest duration such a copy can be asked for.
+pub const COMPLETION_DURATION_INCREMENT_MINUTES: i32 = 15;
+
+/// The longest completion duration a time-based snapshot copy may be asked for: the maximum the
+/// member's own `@range` publishes
+/// (`smithy_query(query="shape",shape="SnapshotCompletionDurationMinutesRequest")` reports
+/// `range {min: 1, max: 2880}`). The range bounds the value and is applied while the request is
+/// read; the bound is named here because EC2's sentence for the whole rule STATES it.
+pub const MAX_COMPLETION_DURATION_MINUTES: i32 = 2880;
+
+/// The path the constraint walk reports a requested completion duration under
+/// (`CopySnapshotRequest$CompletionDurationMinutes`, pathed in lowerCamel).
+const COMPLETION_DURATION_MEMBER_PATH: &str = "completionDurationMinutes";
+
+/// Whether the member the walk reports at `path` is that duration.
+pub fn is_completion_duration_member(path: &str) -> bool {
+    path == COMPLETION_DURATION_MEMBER_PATH
+}
+
+/// Whether `minutes` is a completion duration a time-based snapshot copy may be asked for: a
+/// whole number of [`COMPLETION_DURATION_INCREMENT_MINUTES`], no shorter than one increment and
+/// no longer than [`MAX_COMPLETION_DURATION_MINUTES`].
+///
+/// The model's `@range` bounds the value on its own, so only the INCREMENT is left for a handler
+/// to ask — but the whole rule is asked here, so the one sentence below answers for every value
+/// outside it whichever side of dispatch found it.
+pub fn completion_duration_is_requestable(minutes: i32) -> bool {
+    (COMPLETION_DURATION_INCREMENT_MINUTES..=MAX_COMPLETION_DURATION_MINUTES).contains(&minutes)
+        && minutes % COMPLETION_DURATION_INCREMENT_MINUTES == 0
+}
+
+/// EC2's sentence for a requested completion duration outside that rule, naming the value the
+/// request sent and the rule it has to keep.
+///
+/// The text is fixed apart from `value`, which is the `CompletionDurationMinutes` the request
+/// stated, and the bounds, which are the rule's own. One sentence for the whole rule: a duration
+/// past the published maximum, one below a single increment and one that is not a whole number
+/// of increments all name the same thing the caller has to fix.
+pub fn completion_duration_refusal_message(value: &str) -> String {
+    format!(
+        "'{value}' is not a valid value for completion duration. Specify a value between \
+         {COMPLETION_DURATION_INCREMENT_MINUTES} and {MAX_COMPLETION_DURATION_MINUTES} minutes, \
+         in {COMPLETION_DURATION_INCREMENT_MINUTES} minute increments only"
+    )
+}
+
+/// Refuse a requested completion duration outside that rule: HTTP 400
+/// [`super::INVALID_PARAMETER_VALUE`] over [`completion_duration_refusal_message`].
+///
+/// The one definition of that refusal, so the duration a handler reads and the one the
+/// boundary's constraint walk measures carry one code and one wording.
+pub fn invalid_completion_duration<E>(value: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::invalid_parameter_value(completion_duration_refusal_message(
+        value,
+    ))
+}
+
 /// The name EC2 gives `DescribeSnapshotsRequest$SnapshotIds` when it refuses one of its
 /// entries at the PARAMETER layer: "Value (…) for parameter snapshotId is invalid. Expected:
 /// 'snap-...'." — the member's wire name is `SnapshotId.N`, and `snapshotId` is what the

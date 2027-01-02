@@ -1318,21 +1318,33 @@ async fn a_dry_run_performs_nothing_and_a_client_token_creates_one_fleet() {
         );
     }
 
-    // A dry run of a request that would have been REFUSED is refused with that reason
-    // instead: the flag asks whether the request would have succeeded.
+    // A dry run is answered BEFORE anything the launch template configurations NAME is
+    // resolved, so the template, its version and the AMI that version's `ImageId` stands for
+    // are not reached: a probe over a template the account does not hold reads the probe's own
+    // verdict, where the real call is refused for that template (below).
     let case = "a dry run of a request naming an unknown launch template";
-    let (status, body) = create(
-        &router,
-        &[
-            p("DryRun", "true"),
-            p("TargetCapacitySpecification.TotalTargetCapacity", "1"),
-            p(
-                "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
-                "lt-0000ffff0000ffff0",
-            ),
-        ],
-    )
-    .await;
+    let unknown_template = vec![
+        p("TargetCapacitySpecification.TotalTargetCapacity", "1"),
+        p(
+            "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId",
+            "lt-0000ffff0000ffff0",
+        ),
+    ];
+    let mut probe = unknown_template.clone();
+    probe.push(p("DryRun", "true"));
+    let (status, body) = create(&router, &probe).await;
+    assert_eq!(
+        status, 412,
+        "case {case:?}: expected HTTP 412, got {status}: {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "DryRunOperation",
+        "case {case:?}: expected DryRunOperation, got {body}"
+    );
+
+    let case = "a request naming an unknown launch template";
+    let (status, body) = create(&router, &unknown_template).await;
     assert_eq!(
         status, 400,
         "case {case:?}: expected HTTP 400, got {status}: {body}"

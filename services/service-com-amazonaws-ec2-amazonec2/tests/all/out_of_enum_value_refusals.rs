@@ -266,6 +266,21 @@ async fn a_value_outside_a_modelled_catalog_is_refused_as_a_parameter_value() {
             message: "Value (enabled) for parameter AutoAcceptSharedAssociations is invalid."
                 .to_string(),
         },
+        // A fleet's own TYPE, whose sentence names the enum rather than the member the request
+        // spells and offers the types a fleet may be of.
+        Row {
+            case: "a fleet type outside the catalog its member publishes",
+            action: "CreateFleet",
+            params: vec![
+                param("TargetCapacitySpecification.TotalTargetCapacity", "1"),
+                param(
+                    "LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateName",
+                    "out-of-enum-template",
+                ),
+                param("Type", "sustain"),
+            ],
+            message: "FleetType must be \"request\", \"maintain\" or \"instant\"".to_string(),
+        },
     ];
 
     for Row {
@@ -300,13 +315,7 @@ async fn an_unrecorded_parameter_keeps_awss_own_clause_under_ec2s_code() {
     let (router, _engine) = emulator();
 
     // (case, the member the request states, the value it states, the path the clause names)
-    let rows: [(&str, &str, &str, &str); 3] = [
-        (
-            "a fleet type",
-            "Type",
-            "sustain",
-            "type",
-        ),
+    let rows: [(&str, &str, &str, &str); 2] = [
         (
             "a fleet's spot allocation strategy",
             "SpotOptions.AllocationStrategy",

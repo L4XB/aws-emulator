@@ -1942,15 +1942,33 @@ impl ComAmazonawsBillingAwsbillingState {
     ///
     /// `None` is the answer for both an ARN no view is stored under and one
     /// naming a stored view that is not `CUSTOM` (the account's `PRIMARY`
-    /// view), so this says only whether the view is eligible — and that is the
-    /// whole question each caller of it asks, because each decides ELIGIBILITY
-    /// before existence: the edit and the delete answer [`not_a_custom_view`]
-    /// for either input, and the read of the resource-based policy attached to a
-    /// view answers [`no_custom_billing_view`]. None of them resolves the ARN
-    /// first, so no own-account ARN reaches [`unresolved_billing_view_arn`]
-    /// through them, whatever errors their models declare. The operations that
-    /// REPORT the view the ARN names resolve it the other way round and answer
-    /// that not-found instead.
+    /// view), so this says only whether the view is ELIGIBLE and never whether
+    /// the ARN resolves. WHICH refusal `None` earns is therefore the caller's
+    /// own, decided by what that operation's contract does with the view, and
+    /// its callers fall in two classes:
+    ///
+    /// * The operations that ask this question FIRST, before existence, so that
+    ///   both inputs collapse into ONE refusal a caller cannot tell them apart
+    ///   by: the edit and the delete of the view itself answer
+    ///   [`not_a_custom_view`], and the read of the resource-based policy
+    ///   attached to a view answers [`no_custom_billing_view`]. No own-account
+    ///   ARN reaches [`unresolved_billing_view_arn`] through those three,
+    ///   whatever errors their models declare.
+    /// * `DisassociateSourceViews`, which narrows the source-view association of
+    ///   the view it acts on, resolves that ARN against the view plane FIRST —
+    ///   the same resolution, in the same order, as the other end of that
+    ///   association (`AssociateSourceViews`) — and answers
+    ///   [`unresolved_billing_view_arn`] for an own-account ARN no view of the
+    ///   plane answers to, reaching this helper only afterwards and only for the
+    ///   KIND of the view that DID resolve.
+    ///
+    /// What the two classes declare says the same: the delete declares no
+    /// `ResourceNotFoundException` at all, while both ends of the source-view
+    /// association declare it ("The specified ARN in the request doesn't
+    /// exist.") and each resolves one ARN of its own, the view it acts on.
+    ///
+    /// The operations that REPORT the view the ARN names resolve it the same way
+    /// round as that writer and answer that not-found too.
     pub fn custom_view(&self, arn: &str) -> Option<&BillingView> {
         self.billing_views
             .get(arn)

@@ -8,6 +8,14 @@
 //! billing view has a source-view association a caller owns; a managed view's
 //! definition is the service's, so one is refused with a `ValidationException`.
 //!
+//! The view the request acts on is RESOLVED before its kind is asked about — the
+//! order the other end of the same association (`AssociateSourceViews`) takes —
+//! so an own-account `arn` no view of this plane answers to is refused with the
+//! modeled `ResourceNotFoundException` (404), and only an ARN that DOES name a
+//! view reaches the kind gate. The writers of the view's own LIFECYCLE take the
+//! other order (see
+//! [`crate::state::ComAmazonawsBillingAwsbillingState::custom_view`]).
+//!
 //! What the view keeps is bounded BELOW by the same modelled `@length` the
 //! association is bounded above by: a removal that would leave the view drawing
 //! from nothing is refused with a `ValidationException` and writes nothing — see
@@ -286,6 +294,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Only a `CUSTOM` view has a source-view association the customer owns:
         // every other `BillingViewType` names a view the service maintains, so
         // its composition is not a caller's to change (`BillingView::is_managed`).
+        // The question the shared predicate answers is the KIND of the view that
+        // resolved above and nothing else, so this operation — unlike the
+        // writers of the view's own lifecycle, which ask it before they resolve
+        // anything and collapse both inputs into it — reaches it only for an ARN
+        // that DOES name a view of this plane; see
+        // [`crate::state::ComAmazonawsBillingAwsbillingState::custom_view`].
         // The refusal is this operation's own sentence — see
         // [`not_a_custom_view`] — not the lifecycle writers' wording.
         let now = ::std::time::SystemTime::now();

@@ -69,6 +69,16 @@ use super::*;
 /// and the size of one skill BUNDLE — so those two rows carry it. The members that listing
 /// does not state are the form this service's own SOURCED sibling of the same shape is
 /// published in, marked where the row is built.
+///
+/// That listing states one further plane and the SENTENCE published under three codes whose
+/// quota is already published here. The plane is the total SIZE the files uploaded to ONE
+/// SPACE may reach (`L-4A8A5E70`, one GIGABYTE and not adjustable), a code this catalog
+/// published no row at all for, published below under its own code with the sentence of its
+/// own class, marked where the row is built. The three sentences are the ones it states under
+/// `L-CD5C557E` (the days conversation history IN A FOLDER is retained for), `L-BFCA054D` (the
+/// triggers allowed per automation, worded in lower case) and `L-FF353768` (the CONCURRENT
+/// active sessions a user may have), so those rows now carry what it states for their own
+/// codes rather than the form of a sibling.
 pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
     vec![
         // The CONCURRENT TOOL EXECUTIONS of the account's agents, beside the connectors it
@@ -225,15 +235,15 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
                 "The maximum number of group ARNs that can be specified in an approval \
                  policy's ApplicableTo configuration (the groups the policy applies to).",
             ),
-        // The ACTIVE SESSIONS one user may hold at once, published under the code and at the
-        // limit the recorded listing states for the plane. Its sentence and its adjustability
-        // are the form this service's SOURCED per-user rows are published in (`L-CD711E4F`
-        // above): a hard limit of the user, worded as what the user may have. Both are this
-        // catalog's choice rather than a published fact.
+        // The ACTIVE SESSIONS one user may hold at once, published under the code, at the
+        // limit and with the SENTENCE the recorded listing states for the plane — which counts
+        // the CONCURRENT active sessions a user may have. Its adjustability is the form this
+        // service's SOURCED per-user rows are published in (`L-CD711E4F`
+        // above): a hard limit of the user.
         quota("Maximum active sessions per user", 3.0)
             .code("L-FF353768")
             .fixed()
-            .describe("The maximum number of sessions a user can have active at one time."),
+            .describe("The maximum number of concurrent active sessions a user can have."),
         // The SIZE one skill may reach, published under the code, at the limit, in the
         // megabytes and with the sentence the recorded listing states for the plane, which
         // measures the skill BUNDLE. Its adjustability is the form this service's SOURCED
@@ -303,21 +313,38 @@ pub(in crate::state) fn quicksight_quotas() -> Vec<QuotaRow> {
             .code("L-CD5C557E")
             .fixed()
             .describe(
-                "The number of days conversation history that is in a folder is retained \
-                 before deletion.",
+                "The number of days conversation history in a folder is retained before \
+                 deletion.",
             ),
         // The TRIGGERS one Amazon Quick Automate automation may carry, published under the
-        // code, under the name and at the limit the recorded listing states for the plane:
+        // code, under the name, at the limit and with the SENTENCE the recorded listing states
+        // for the plane — worded without a closing period and with the automation in lower
+        // case:
         // a per-automation limit beside the nesting depth of an automation (`L-12A1F6CA`
-        // above). That listing states neither its adjustability nor its sentence, so each is
-        // the form this service publishes its per-automation Quick Automate limits in — a
-        // hard limit, worded without a closing period — and the row is replaced the moment
-        // its own can be sourced.
+        // above). That listing states no adjustability for the row, so it carries the form
+        // this service publishes its per-automation Quick Automate limits in — a
+        // hard limit — and the row is replaced the moment its own can be sourced.
         quota("Amazon Quick Automate Maximum Triggers per Automation", 30.0)
             .code("L-BFCA054D")
             .fixed()
             .describe(
-                "Maximum number of triggers allowed per Automation in Amazon Quick Automate",
+                "Maximum number of triggers allowed per automation in Amazon Quick Automate",
+            ),
+        // The total size the files uploaded to ONE SPACE may reach, published under the code,
+        // under the name, at the limit, in the GIGABYTES and with the adjustability the
+        // recorded listing states for the plane — a code this catalog published no row at all
+        // for, and a code AWS publishes that resolves to nothing makes a quota that exists
+        // look nonexistent. That listing states no sentence for the row, so it carries the
+        // form this service words a SIZED plane in — the `The maximum size in <unit> of …`
+        // phrase its sourced size rows (`L-C656FCEB`, `L-F73CB479`) are published in, around
+        // this plane's own phrase — which is this catalog's wording rather than a published
+        // fact and is replaced the moment its own text can be sourced.
+        quota("Maximum total size of uploaded files per space", 1.0)
+            .code("L-4A8A5E70")
+            .unit("Gigabytes")
+            .fixed()
+            .describe(
+                "The maximum total size in gigabytes (GBs) of all files uploaded to a space.",
             ),
     ]
 }

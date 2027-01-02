@@ -237,15 +237,29 @@ const ROWS: &[Row] = &[
         period: Some((5, "MINUTE")),
         metric_resource: Some("VPCsPerRegion"),
     },
-    // A fixed quota that publishes no description at all: an absent member stays
-    // absent rather than borrowing a neighbour's text.
+    // A fixed quota published in a unit of its own, carrying the sentence AWS publishes
+    // under its code.
     Row {
         service_code: "apigateway",
         quota_code: Some("L-A6CCE716"),
-        quota_name: "WebSocket connection duration",
-        description: None,
+        quota_name: "Connection duration for WebSocket API",
+        description: Some("Maximum duration for WebSocket API connection."),
         unit: "Seconds",
         value: 7200.0,
+        adjustable: false,
+        global_quota: false,
+        period: None,
+        metric_resource: None,
+    },
+    // A quota that publishes no description at all: an absent member stays
+    // absent rather than borrowing a neighbour's text.
+    Row {
+        service_code: "codecatalyst",
+        quota_code: Some("L-C026D5A5"),
+        quota_name: "Labels per issue",
+        description: None,
+        unit: "None",
+        value: 50.0,
         adjustable: false,
         global_quota: false,
         period: None,

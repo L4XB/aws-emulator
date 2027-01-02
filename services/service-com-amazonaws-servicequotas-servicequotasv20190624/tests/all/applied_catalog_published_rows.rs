@@ -159,15 +159,28 @@ const PUBLISHED: &[Published] = &[
         global_quota: false,
         period: Some((5, "MINUTE")),
     },
-    // A fixed quota that publishes NO description: an absent member stays absent rather
-    // than borrowing a neighbour's text.
+    // A fixed quota published in a unit of its own, with the sentence AWS publishes under
+    // its code.
     Published {
         service_code: "apigateway",
         quota_code: "L-A6CCE716",
-        quota_name: "WebSocket connection duration",
-        description: None,
+        quota_name: "Connection duration for WebSocket API",
+        description: Some("Maximum duration for WebSocket API connection."),
         unit: "Seconds",
         value: 7200.0,
+        adjustable: false,
+        global_quota: false,
+        period: None,
+    },
+    // A quota that publishes NO description: an absent member stays absent rather
+    // than borrowing a neighbour's text.
+    Published {
+        service_code: "codecatalyst",
+        quota_code: "L-C026D5A5",
+        quota_name: "Labels per issue",
+        description: None,
+        unit: "None",
+        value: 50.0,
         adjustable: false,
         global_quota: false,
         period: None,

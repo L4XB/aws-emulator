@@ -133,7 +133,7 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: true,
         description: Some(
-            "The maximum number of routes that you can create for an HTTP API",
+            "The maximum number of routes that you can include in an HTTP API",
         ),
         period: None,
         metric: None,

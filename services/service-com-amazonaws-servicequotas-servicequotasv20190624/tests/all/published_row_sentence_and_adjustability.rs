@@ -277,6 +277,23 @@ const SERVICE_CODES: &[&str] = &[
     "codecatalyst",
 ];
 
+/// The `(ServiceCode, QuotaCode)` pairs of the swept services that publish NO sentence at
+/// all, which is what the recorded listing of the code states for them.
+///
+/// SOURCE: the recorded default-quota listing of `codecatalyst`, which names these codes and
+/// the quota each publishes but states no sentence under any of them. A row of this service
+/// whose own sentence that listing states is published with it, so a pair listed here is a
+/// quota AWS describes nowhere rather than one this emulator left undescribed — and a
+/// sentence of another row's class under such a code is a wording the replay of this service
+/// rejected.
+const UNDESCRIBED_CODES: &[(&str, &str)] = &[
+    ("codecatalyst", "L-28BEA8AE"),
+    ("codecatalyst", "L-C026D5A5"),
+    ("codecatalyst", "L-C2FE829E"),
+    ("codecatalyst", "L-CD08C7EB"),
+    ("codecatalyst", "L-E32C40D7"),
+];
+
 /// Every row `service_code` publishes, keyed by `QuotaCode`.
 async fn rows_by_code(
     caller: &Client,
@@ -386,6 +403,11 @@ async fn a_published_sentence_is_one_rows_own_and_inside_the_modelled_bound() {
                         quota["Description"].is_null(),
                         "case {case}: a row publishes a sentence or none at all, got {quota}"
                     );
+                    assert!(
+                        UNDESCRIBED_CODES.contains(&(service_code, code.as_str())),
+                        "case {case}: only a code the recorded listing states no sentence under \
+                         publishes none, got {quota}"
+                    );
                 }
                 Some(sentence) => {
                     described += 1;
@@ -409,12 +431,13 @@ async fn a_published_sentence_is_one_rows_own_and_inside_the_modelled_bound() {
 
     // The sweep must actually reach rows WITH a published sentence, or the uniqueness and
     // bound halves of the rule would pass on a catalog that published none anywhere — and
-    // every code these catalogs carry now publishes the sentence stated under it, so a row
-    // served with none would be a quota AWS describes rendered undescribed.
+    // every code these catalogs carry publishes the sentence stated under it, so a row
+    // served with none where one is stated would be a quota AWS describes rendered
+    // undescribed.
     assert!(
-        described >= ROWS.len() / 2 && undescribed == 0,
-        "case the swept services: expected every code these catalogs publish to carry its own \
-         sentence, got {described} described and {undescribed} undescribed"
+        described >= ROWS.len() / 2 && undescribed == UNDESCRIBED_CODES.len(),
+        "case the swept services: expected every code these catalogs publish a sentence for to \
+         carry its own, got {described} described and {undescribed} undescribed"
     );
 }
 

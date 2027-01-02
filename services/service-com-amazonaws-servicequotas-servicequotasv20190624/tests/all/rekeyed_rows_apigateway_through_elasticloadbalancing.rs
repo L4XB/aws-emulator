@@ -196,7 +196,8 @@ const ROWS: &[Row] = &[
             resource: "RegisteredInstancesPerClassicLoadBalancer",
         }),
     },
-    // A per-Region plane metered over the five-minute resource-count window.
+    // A per-Region plane metered over the five-minute resource-count window, under the
+    // `Resource` dimension the recorded listing states for it.
     Row {
         service_code: "elasticloadbalancing",
         quota_code: "L-643C34F9",
@@ -207,7 +208,7 @@ const ROWS: &[Row] = &[
         period: Some((5, "MINUTE")),
         metric: Some(Metered {
             usage_service: "Elastic Load Balancing",
-            resource: "ProxiesPerRegion",
+            resource: "Proxy",
         }),
     },
 ];

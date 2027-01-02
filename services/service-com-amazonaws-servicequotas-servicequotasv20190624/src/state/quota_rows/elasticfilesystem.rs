@@ -83,6 +83,15 @@ use super::*;
 /// fixed. The `DeleteFileSystem` and `DescribeMountTargets` rates those two displaced name
 /// no other code that listing states, so both are left to the default-quota-set gap — and
 /// with them this service publishes no per-API rate row at all.
+///
+/// That listing states the SENTENCE published under six of those codes, and each row below
+/// carries the one it states rather than the plane voice this catalog had worded it in: the
+/// locks counted PER FILE across every connected instance and user (`L-509A1582`), the
+/// security groups of a SINGLE mount target (`L-3D348029`), the LEVELS, or depth, within a
+/// single directory (`L-F3C5D9EF`), the mount targets one Availability Zone may hold
+/// (`L-6D380DD0`), the locks held at the same time for each unique mount on an NFS client
+/// across unique file/process pairs (`L-C8C0D2A0`) and the hard links each file may have
+/// (`L-A139E5A7`).
 pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
     // The sentence this service publishes for a PLANE: its own phrase, closed WITHOUT a
     // full stop.
@@ -177,18 +186,17 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                  Data or metadata read operations consume one file operation, and data or \
                  metadata write operations consume five file operations.",
             ),
-        // The SECURITY-GROUP plane of ONE MOUNT TARGET, published under the code and at the
-        // limit the recorded listing states for it: the security groups a single mount target
-        // may be given. Its sentence is not among the data available here, so it is worded in
-        // this service's plane voice rather than cited. The replication-configuration plane
+        // The SECURITY-GROUP plane of ONE MOUNT TARGET, published under the code, at the
+        // limit and with the SENTENCE the recorded listing states for it: the security groups
+        // a single mount target may be given. The replication-configuration plane
         // of a file system this catalog had served here names no other code that listing
         // states, so it is left to the default-quota-set gap.
         quota("Security groups per mount target", 5.0)
             .code("L-3D348029")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of security groups that you can apply to an EFS mount \
-                 target",
+                "The maximum number of security groups that you can apply to a single EFS \
+                 mount target",
             )),
         // The OPEN-FILE plane of ONE NFS client: how many files a single client may have
         // open at the same time, published under the code, at the limit, in the `None` it is
@@ -211,9 +219,10 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                 "The maximum number of access points allowed per file system",
             )),
         // The FILE-LOCK plane of a file system and the mount targets of ONE AVAILABILITY
-        // ZONE, each published under the code, under the name and at the limit the recorded
-        // listing states for it, and as not adjustable. Neither sentence is among the data
-        // available here, so each is worded in this service's plane voice rather than cited.
+        // ZONE, each published under the code, under the name, at the limit and with the
+        // SENTENCE the recorded listing states for it, and as not adjustable — the lock
+        // sentence counting the locks held PER FILE across every connected instance and user,
+        // the mount-target one the targets an Availability Zone may hold.
         // The `CreateAccessPoint` and `CreateFileSystem` rates these two bindings displaced
         // name no other code that listing states, so both are left to the default-quota-set
         // gap.
@@ -221,15 +230,15 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .code("L-509A1582")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of file locks that can be held at the same time on an EFS \
-                 file system",
+                "The maximum number of locks per file across all instances connected and \
+                 users accessing the file",
             )),
         quota("Mount targets per Availability Zone", 1.0)
             .code("L-6D380DD0")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of EFS mount targets allowed for each Availability Zone \
-                 of a file system",
+                "The maximum number of EFS mount targets that you can have in an \
+                 Availability Zone",
             )),
         // The mount-target plane of ONE VPC, published under the code the recorded listing
         // states for it and as not adjustable: the EFS mount targets a single VPC may hold,
@@ -269,14 +278,14 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
         // be reached by. The recorded listing states this code for that plane, so it carries
         // it here, as fixed and in the `None` a count is published in; its limit is the one
         // the "Quotas for Amazon EFS file systems" table publishes for the plane, and its
-        // sentence is worded in this service's plane voice because that listing states none
-        // for the row. The `DeleteFileSystem` rate this catalog had served here names no
+        // sentence is the one that listing states under the code. The `DeleteFileSystem` rate
+        // this catalog had served here names no
         // other code that listing states, so it is left to the default-quota-set gap.
         quota("File hard links", 177.0)
             .code("L-A139E5A7")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of hard links to a file on an EFS file system",
+                "The maximum number of hard links that you can have for each file",
             )),
         // The read-IOPS plane of ONE file system running Elastic throughput: counted per
         // second, like the service's rates, but a plane of the file system rather than a
@@ -317,20 +326,20 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                  EFS file system",
             )),
         // The LOCK plane of a file system counted across unique file/process PAIRS: how many
-        // locks one file system may hold for distinct pairs of a file and a process, a
-        // different quota from the file locks held at the same time (`L-509A1582` above). The
-        // recorded listing states this code for that plane, so it carries it here, as fixed
-        // and in the `None` a count is published in, at the limit the "Quotas for Amazon EFS
-        // file systems" table publishes for it; its sentence is worded in this service's
-        // plane voice because that listing states none for the row. The
+        // locks may be held at the same time for each unique mount on an NFS client across
+        // those pairs, a different quota from the locks held per file (`L-509A1582` above).
+        // The recorded listing states this code for that plane, so it carries it here, as
+        // fixed and in the `None` a count is published in, at the limit the "Quotas for Amazon
+        // EFS file systems" table publishes for it; its sentence is the one that listing
+        // states under the code. The
         // `DescribeMountTargets` rate this catalog had served here names no other code that
         // listing states, so it is left to the default-quota-set gap.
         quota("Locks across unique file/process pairs", 65_536.0)
             .code("L-C8C0D2A0")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of locks across unique file/process pairs on an EFS file \
-                 system",
+                "The maximum number of locks that can occur at the same time for each unique \
+                 mount on an NFS client, across all unique file/process pairs",
             )),
         // The BURSTING-THROUGHPUT plane, published under the code, in the megabytes, at the
         // limit and with the sentence the recorded listing states for it, over the
@@ -368,17 +377,16 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
                  Throughput mode before you can change it again",
             )),
         // The DIRECTORY-DEPTH plane of a file system, published under the code, under the
-        // name and at the limit the recorded listing states for it, and as not adjustable:
-        // how deep the directory tree of a single file system may nest. Its sentence is not
-        // among the data available here, so it is worded in this service's plane voice rather
-        // than cited. The `PutLifecycleConfiguration` rate this catalog had served here names
+        // name, at the limit and with the SENTENCE the recorded listing states for it, and as
+        // not adjustable: how many levels deep a single directory may go. The
+        // `PutLifecycleConfiguration` rate this catalog had served here names
         // no other code that listing states, so it is left to the default-quota-set gap.
         quota("Directory depth", 1000.0)
             .code("L-F3C5D9EF")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of directories that a single path on an EFS file system \
-                 can nest",
+                "The maximum number of levels, or depth, that you can have within a single \
+                 directory",
             )),
         // The user plane of ONE NFS client: how many users it may have files open for at
         // the same time, which AWS publishes as fixed.

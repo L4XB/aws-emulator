@@ -137,10 +137,11 @@ const ROWS: &[PublishedRow] = &[
     ),
     // athena — the `ListNamedQueries` burst multiplier and the `BatchGetNamedQuery`
     // replenishment rate under the codes the recorded listing binds them to, the
-    // `GetQueryExecution` multiplier at the figure it states for its code, and the
-    // `BatchGetQueryExecution` rate under the code the multiplier binding vacated. A
+    // `GetQueryExecution` multiplier at the figure it states for its code, and the NAMED
+    // QUERIES of one workgroup under the code the default-quota listing's
+    // `BatchGetQueryExecution` rate binding (`L-52EFA794`) displaced that rate from. A
     // multiplier is published over no window and under no series; a rate over the class's
-    // one-second window and under its own API's call count.
+    // one-second window and under its own API's call count; a counted plane over neither.
     published_row(
         "athena",
         "L-A6257554",
@@ -182,22 +183,7 @@ const ROWS: &[PublishedRow] = &[
          maximum number of GetQueryExecution API tokens you can accumulate in the account \
          in the region",
     ),
-    published_row(
-        "athena",
-        "L-D8C0E3AF",
-        "Replenishment rate of BatchGetQueryExecution API calls",
-        2.0,
-    )
-    .fixed()
-    .period(1, "SECOND")
-    .metered(call_count(ATHENA_USAGE_SERVICE, "BatchGetQueryExecution"))
-    .describe(
-        "Maximum call rate per second for BatchGetQueryExecution API in this account in the \
-         current Region. For this API, the service adds tokens to your account at a fixed \
-         rate. One token allows you to make one API call. You accumulate tokens for an API \
-         up to a maximum of (Replenishment rate quota of the API * Burst multiplier quota \
-         of the API)",
-    ),
+    published_row("athena", "L-D8C0E3AF", "Named queries per workgroup", 2.0).fixed(),
     // codecatalyst — the two codes that answered no row at all, and the eight the recorded
     // listing states a sentence for: one of them a FILE SIZE whose sentence names the unit
     // it is measured in rather than counting a plane, so the row's `Unit` stays `None`.

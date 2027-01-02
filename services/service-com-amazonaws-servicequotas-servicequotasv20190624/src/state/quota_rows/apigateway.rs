@@ -133,10 +133,24 @@ use super::*;
 /// of ONE API and the base path mappings of ONE domain name the PortalProducts and
 /// RoutingRules bindings displaced, and the HTTP-API authorizer count, the WebSocket-API
 /// authorizer count, the per-HTTP-API integration count and the account's API-management
-/// request rate the five bindings of the paragraph above displaced, and the WebSocket idle
-/// connection timeout the Regional-API-URL binding displaced — are published
+/// request rate the five bindings of the paragraph above displaced, and the usage plans of
+/// an account the WebSocket-idle-timeout binding displaced — are published
 /// under no row,
 /// since minting a code for them would assert an identity AWS never assigned.
+///
+/// That listing states four further bindings, each naming the plane and the published text
+/// of a code this catalog had bound to another quota or worded in a class form: the IDLE
+/// CONNECTION TIMEOUT of a WebSocket API is the quota published under `L-60AC41CD` (in
+/// SECONDS, at the default and with the sentence it states for the plane), the size ONE
+/// CACHED RESPONSE may reach the quota published under `L-CC2525B6` (at the default and with
+/// the sentence it states for it), the DURATION of one WebSocket API connection the quota
+/// published under `L-A6CCE716` (under the name and with the sentence it states for the
+/// plane) and the documentation size of one ProductRestEndpointPage (`L-45CC0E8B`), the URL
+/// length of a REGIONAL API (`L-A7033131`) and the routes of ONE HTTP API (`L-65B5C802`)
+/// each with the SENTENCE it states under that code, which replaces the class wording those
+/// three rows had carried. The combined header size of one request the cached-response
+/// binding displaced is the same plane as `L-E9EEB922`'s, so this catalog publishes no
+/// second row for it.
 pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
     vec![
         // The resources or routes of ONE REST or WebSocket API, which the recorded listing
@@ -217,19 +231,15 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             .fixed()
             .describe("Length, in characters, of the key in a stage variable"),
         // The DOCUMENTATION one ProductRestEndpointPage may carry, which the recorded
-        // listing publishes under THIS code, in BYTES, at the limit and with the
-        // adjustability it states for the code. That listing states the row publishes a
-        // sentence but not its text, so the row carries the sentence of its own CLASS as this
-        // service words a SIZED plane — the `Maximum …` form its sourced size rows are
-        // published in (`L-E9EEB922`, `L-FD0EB744`) around this plane's own phrase — a
-        // wording of this catalog rather than a published fact, replaced the moment its own
-        // text can be sourced. The per-HTTP-API integration count this code had carried names
+        // listing publishes under THIS code, in BYTES, at the limit, with the adjustability
+        // and with the SENTENCE it states for the code — a counted-size phrase of the plane's
+        // own. The per-HTTP-API integration count this code had carried names
         // no code that listing states, so this catalog publishes no row for it.
         quota("Maximum Documentation Size per ProductRestEndpointPage", 32_768.0)
             .code("L-45CC0E8B")
             .unit("Bytes")
             .fixed()
-            .describe("Maximum documentation size per ProductRestEndpointPage."),
+            .describe("The maximum documentation size per ProductRestEndpointPage"),
         // The size of ONE request's payload, which the recorded listing publishes under
         // THIS code, in megabytes, as not adjustable and with the sentence it states for
         // the plane — a phrase of the quota's own rather than a counted-plane voice.
@@ -263,21 +273,27 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_phrase(
                 "V2 VPC links that you can create in this account in the current Region",
             )),
-        quota("Usage plans per account per Region", 300.0)
+        // The IDLE CONNECTION TIMEOUT of a WebSocket API, which the recorded listing
+        // publishes under THIS code: how long a connection may sit idle before the API
+        // closes it, counted in the SECONDS that listing states the plane in, at the default
+        // and with the sentence it states for it, and as NOT adjustable — the adjustability
+        // this code is published with. The usage plans of an account this code had carried
+        // name no code that listing states, so this catalog publishes no row for them (see
+        // the module header).
+        quota("WebSocket Idle Connection Timeout", 600.0)
             .code("L-60AC41CD")
+            .unit("Seconds")
             .fixed()
-            .describe(&maximum_number_phrase(
-                "usage plans that you can create in this account in the current region",
-            )),
+            .describe("WebSocket API idle connection timeout."),
         // The routes ONE HTTP API may carry, which the recorded listing publishes under
         // THIS code at the limit it states for it — the plane the sourced
         // stage-variable-key binding above displaced onto the code it vacated — at the
-        // adjustability that listing states for this code, and with the counted-plane
-        // sentence this service words for a per-HTTP-API plane.
+        // adjustability that listing states for this code, and with the SENTENCE it states
+        // under the code — the counted-plane form around the routes an HTTP API may INCLUDE.
         quota("Routes per HTTP API", 300.0)
             .code("L-65B5C802")
             .describe(&maximum_number_phrase(
-                "routes that you can create for an HTTP API",
+                "routes that you can include in an HTTP API",
             )),
         // The subnets a VERSION 2 VPC link may reach, which the recorded listing publishes
         // under THIS code at its published default. The per-Region custom-domain-name count
@@ -397,23 +413,24 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
         quota("WebSocket messages per second", 500.0)
             .code("L-A4C7274F")
             .period(1, "SECOND"),
-        quota("WebSocket connection duration", 7200.0)
+        // The longest ONE WebSocket API connection may last, which the recorded listing
+        // publishes under THIS code, under the name and with the sentence it states for the
+        // plane, in the seconds this catalog has published it in and as NOT adjustable.
+        quota("Connection duration for WebSocket API", 7200.0)
             .code("L-A6CCE716")
             .unit("Seconds")
-            .fixed(),
+            .fixed()
+            .describe("Maximum duration for WebSocket API connection."),
         // The URL length of a REGIONAL API, which the recorded listing publishes under THIS
         // code: a length counted in the `None` that listing publishes it in rather than in a
-        // unit of its own, at the limit it states and as NOT adjustable. Its sentence is the
-        // form this service words a LENGTH plane in — the one its sourced method-ARN row
-        // (`L-5244589D`) is published with, around this plane's own phrase — a wording of
-        // this catalog rather than a published fact, replaced the moment its own text can be
-        // sourced. The WebSocket idle connection timeout this code had carried names no code
-        // that listing states, so this catalog publishes no row for it (see the module
-        // header).
+        // unit of its own, at the limit, with the adjustability and with the SENTENCE it
+        // states for the code — which counts the URL's characters. The WebSocket idle
+        // connection timeout this code had carried is the plane that listing publishes under
+        // `L-60AC41CD` above, so this catalog publishes no second row for it.
         quota("Regional API URL Length", 10_240.0)
             .code("L-A7033131")
             .fixed()
-            .describe("URL length of a regional API"),
+            .describe("Length, in characters, of the URL for a regional API"),
         // The CUSTOM DOMAIN NAMES of an account, which the recorded listing publishes under
         // THIS code: a count, at its published default, at the adjustability that listing
         // states for the code and with the sentence it states for the plane. The WebSocket
@@ -482,11 +499,16 @@ pub(in crate::state) fn apigateway_quotas() -> Vec<QuotaRow> {
             .unit("Bytes")
             .fixed()
             .describe("The maximum size per ProductPage body"),
-        quota("Total combined size of all header values", 10_240.0)
+        // The size ONE CACHED RESPONSE may reach, which the recorded listing publishes under
+        // THIS code: in the bytes this code's row is published in, at the default and with
+        // the sentence it states for the plane, and as NOT adjustable. The combined header
+        // size of one request this code had carried is the plane that listing publishes under
+        // `L-E9EEB922` below, so this catalog publishes no second row for it.
+        quota("Maximum Cached Response Size", 1_048_576.0)
             .code("L-CC2525B6")
             .unit("Bytes")
             .fixed()
-            .describe("The maximum size of all header values combined"),
+            .describe("Maximum size of cached response in bytes"),
         // The account's request rate in BURST capacity, which the recorded listing publishes
         // under THIS code: the burst half of the per-second request rate (`L-8A5B8E43`
         // above), at the default and with the sentence it states for the plane, and at the

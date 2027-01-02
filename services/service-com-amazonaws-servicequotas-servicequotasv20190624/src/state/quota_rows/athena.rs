@@ -161,6 +161,17 @@ fn athena_api_call_rate(
 /// multiplier's), the `BatchGetQueryExecution` burst
 /// multiplier (the code it had carried is the `BatchGetNamedQuery` multiplier's) and the
 /// `StopQueryExecution` burst multiplier, whose code is the workgroup plane's.
+///
+/// That listing states three further bindings of its own, each naming the plane or the text a
+/// code publishes: the REPLENISHMENT RATE of the `BatchGetQueryExecution` token bucket is the
+/// quota published under `L-52EFA794` (at the rate, over the window, under the `AWS/Usage`
+/// call count and with the class sentence it states for the row), the QUEUED TASKS of the
+/// service the quota published under `L-D66AE652` (under the name and at the limit it states,
+/// a code this catalog published no row at all for) and the SENTENCE of the Spark DPU plane
+/// (`L-5A8D5237`) the one it states under that code, which replaces the class wording that
+/// row had carried. The named queries of ONE workgroup the first binding displaced are
+/// carried by `L-D8C0E3AF`, the code that binding took the rate from, at that code's own
+/// limit and adjustability.
 pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
     let mut quotas = vec![
         // The quota THIS code publishes is one nothing available here names: the recorded
@@ -178,20 +189,18 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
             .code("L-0F303755")
             .unit("Minutes")
             .fixed(),
-        // The DPU plane of Apache Spark, published under the code, under the name and at the
-        // limit the recorded listing states for it: the data processing units a Spark
-        // workload may run on concurrently, counted in the `None` a count is published in and
-        // at this code's published adjustability. Its sentence is not among the data
-        // available here, so it is worded in the voice this service words its other DPU plane
-        // (`L-E20AD6B8`) with rather than cited, and it is replaced the moment its own can be
-        // sourced. The DML query timeout this code had carried names no code that listing
-        // states, so this catalog publishes no row for it (see the module header).
+        // The DPU plane of Apache Spark, published under the code, under the name, at the
+        // limit and with the SENTENCE the recorded listing states for it: the data processing
+        // units a Spark workload may run on concurrently, counted in the `None` a count is
+        // published in and at this code's published adjustability. The DML query timeout this
+        // code had carried names no code that listing states, so this catalog publishes no
+        // row for it (see the module header).
         quota("Apache Spark DPU concurrency", 160.0)
             .code("L-5A8D5237")
             .fixed()
             .describe(
-                "The maximum number of DPUs (Data Processing Units) that can run \
-                 concurrently for Apache Spark in this account in the current Region.",
+                "The maximum number of DPUs you can consume concurrently for Apache Spark \
+                 calculations.",
             ),
         // The active-DDL-query plane: a count published over a one-second window and
         // metered by the DDL class of the service's active-query count, which the
@@ -242,7 +251,13 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
                  TABLE AS (CTAS), and INSERT INTO queries. The specific quotas vary by \
                  AWS Region.",
             ),
-        quota("Named queries per workgroup", 1000.0).code("L-52EFA794"),
+        // The REPLENISHMENT RATE of the `BatchGetQueryExecution` token bucket, which the
+        // recorded default-quota listing publishes under THIS code: at the rate it states for
+        // it, over the one-second window, under the `AWS/Usage` call count of that API and
+        // with the class's token-bucket sentence naming it, all of which that listing states
+        // for the row. The named queries of ONE workgroup this code had carried are published
+        // under `L-D8C0E3AF` below, the code this binding displaced that rate from.
+        athena_replenishment_rate("L-52EFA794", 10.0, "BatchGetQueryExecution"),
         // The ON-DEMAND DPUs of an account, which the recorded listing publishes under THIS
         // code, at its published default, over no window of its own and with the sentence it
         // states for the plane — which names the Spark workloads the DPUs are active across
@@ -260,6 +275,12 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
         // binding below displaced, under the code that binding vacated. It is not a claim
         // that AWS publishes that plane under this code — see the module header.
         quota("Data catalogs per Region", 1000.0).code("L-E80DC288"),
+        // The QUEUED TASKS of the service, which the recorded default-quota listing publishes
+        // under THIS code, under the name and at the limit it states for the plane — a code
+        // this catalog published no row at all for, and a code AWS publishes that resolves to
+        // nothing makes a quota that exists look nonexistent. That listing states neither a
+        // window, a usage metric nor a sentence for the row, so it carries none of the three.
+        quota("Athena Queued Tasks", 3000.0).code("L-D66AE652"),
     ];
     for pair in [
         // The replenishment rate of `CreateNamedQuery` calls, under the code the recorded
@@ -291,16 +312,21 @@ pub(in crate::state) fn athena_quotas() -> Vec<QuotaRow> {
     // under THIS code, at the multiplier it states for it and with the sentence it states for
     // the class around that API's own name — and, like every sourced row of the multiplier
     // class, over no window and under no usage metric. The `BatchGetQueryExecution`
-    // replenishment rate this code had carried is published under `L-D8C0E3AF`, the code this
-    // binding vacated.
+    // replenishment rate this code had carried is published under `L-52EFA794`, the code the
+    // recorded default-quota listing states that rate for.
     quotas.push(athena_burst_multiplier("L-A6257554", 2.0, "ListNamedQueries"));
-    // The `BatchGetQueryExecution` replenishment rate, the plane the sourced
-    // `ListNamedQueries` multiplier binding displaced, under the code that API's own
-    // multiplier vacated and at the limit that code has carried — the limit a code publishes
-    // being a member of its row rather than of the API the row names. It is not a claim that
-    // AWS publishes that rate under this code — see the module header. The APIs whose
-    // REPLENISHMENT rate this service publishes as NOT adjustable carry that member here.
-    quotas.push(athena_replenishment_rate("L-D8C0E3AF", 2.0, "BatchGetQueryExecution").fixed());
+    // The NAMED QUERIES of one workgroup, the plane the sourced `BatchGetQueryExecution`
+    // rate binding above displaced, under the code that binding took the rate from and at the
+    // limit and adjustability that code has carried — the limit a code publishes being a
+    // member of its row rather than of the plane the row names. It is not a claim that AWS
+    // publishes that plane under this code — see the module header — so the row carries
+    // neither a window nor a usage metric, which is what a counted plane publishes, and no
+    // sentence either.
+    quotas.push(
+        quota("Named queries per workgroup", 2.0)
+            .code("L-D8C0E3AF")
+            .fixed(),
+    );
     // The replenishment rate of `DeleteNamedQuery` calls, which the recorded listing
     // publishes under THIS code: at the rate it states for it, over the class's one-second
     // window, metered by that API's own `AWS/Usage` call count and with the class's

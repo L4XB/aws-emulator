@@ -435,6 +435,7 @@ pub(super) use xray::xray_quotas;
 /// [`scalable_targets`] names the namespace the targets belong to), and a row whose own
 /// published sentence nothing available here states carries none rather than a sentence
 /// worded here.
+#[inline(never)]
 fn maximum_number_phrase(counted: &str) -> String {
     format!("The maximum number of {counted}")
 }
@@ -1476,6 +1477,7 @@ fn interval_rate_description(service_display_name: &str, api_name: &str) -> Stri
 /// publishes the count under and `counted` what the quota counts, as the quota's own
 /// published text names it. One constructor fills the class so two metered planes
 /// cannot drift apart, the way [`request_rate`] does for the rate class.
+#[inline(never)]
 fn resource_count_plane(
     code: &str,
     quota_name: &str,
@@ -1508,6 +1510,7 @@ fn resource_count_plane(
 /// sentence states it in. It is [`resource_count_plane`] without the measurement block, for the
 /// services whose recorded rows publish a counted plane with neither, so the two classes are
 /// built here rather than once per service module.
+#[inline(never)]
 fn counted_plane(quota_name: &str, counted: &str, resources: f64) -> QuotaRow {
     quota(quota_name, resources).describe(&format!("{}.", maximum_number_phrase(counted)))
 }
@@ -1520,6 +1523,7 @@ fn counted_plane(quota_name: &str, counted: &str, resources: f64) -> QuotaRow {
 ///
 /// `usage_service_name` is the service's `AWS/Usage` display name, never its
 /// `ServiceCode` (see [`aws_usage_metric`]).
+#[inline(never)]
 fn request_rate(
     code: &str,
     usage_service_name: &str,
@@ -4250,6 +4254,10 @@ pub(super) fn ds_quotas() -> Vec<QuotaRow> {
 /// `GetMetricData`/`GetMetricStatistics` query, so a metric built from the id selects
 /// no data at all. For a few services the two spellings coincide (`EC2`, `Lambda`,
 /// `DynamoDB`), and that is the published name rather than the id leaking in.
+/// Like the row builders in [`super`], this is called from thousands of call sites across the
+/// catalog's row tables, so it is outlined: one copy of the dimension map's construction for
+/// the whole catalog rather than a copy inlined at each row.
+#[inline(never)]
 pub(super) fn aws_usage_metric(
     metric_name: &str,
     statistic: &str,
@@ -4272,6 +4280,7 @@ pub(super) fn aws_usage_metric(
 /// The `UsageMetric` of a quota counted as a number of RESOURCES in use: the largest
 /// count seen over the metric's period is the one that matters, so `Maximum` is the
 /// statistic recommended for it.
+#[inline(never)]
 pub(super) fn usage_metric(usage_service_name: &str, dimensions: &[(&str, &str)]) -> MetricInfo {
     aws_usage_metric("ResourceCount", "Maximum", usage_service_name, dimensions)
 }
@@ -4327,6 +4336,7 @@ pub(super) fn ses_send_metric() -> MetricInfo {
 /// publishes no class), beside the `Service` every `AWS/Usage` metric carries. Its
 /// statistic is `Sum`, because a rate is the calls ADDED UP over the quota's
 /// `Period`, not the largest one seen in it.
+#[inline(never)]
 pub(super) fn call_count_metric(usage_service_name: &str, api_name: &str) -> MetricInfo {
     aws_usage_metric(
         "CallCount",

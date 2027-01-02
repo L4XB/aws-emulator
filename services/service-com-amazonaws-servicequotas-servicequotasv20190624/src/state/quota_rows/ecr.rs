@@ -250,7 +250,7 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
         quota("Rules per lifecycle policy", 50.0)
             .code("L-8BE1781E")
             .fixed()
-            .describe("The maximum number of rules in a lifecycle policy."),
+            .describe("The maximum number of rules in a lifecycle policy"),
         // The layer-upload rate of the push path, published under the code the recorded
         // listing states for it, with the adjustability that code is published with; the
         // `BatchGetImage` rate this catalog had served here takes the code this binding
@@ -392,6 +392,10 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
         quota("Layer parts", 4200.0)
             .code("L-EF8F6F4E")
             .fixed()
-            .describe("The maximum number of layer parts."),
+            .describe(
+                "The maximum number of layer parts. This is only applicable if you are using \
+                 Amazon ECR API actions directly to initiate multipart uploads for image push \
+                 operations.",
+            ),
     ]
 }

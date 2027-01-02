@@ -2292,8 +2292,8 @@ const ROWS: &[Row] = &[
         value: 750.0,
         unit: "None",
         adjustable: false,
-        description: "The number of days conversation history that is in a folder is \
-                      retained before deletion.",
+        description: "The number of days conversation history in a folder is retained \
+                      before deletion.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -2306,7 +2306,7 @@ const ROWS: &[Row] = &[
         value: 30.0,
         unit: "None",
         adjustable: false,
-        description: "Maximum number of triggers allowed per Automation in Amazon Quick \
+        description: "Maximum number of triggers allowed per automation in Amazon Quick \
                       Automate",
         period: None,
         metric: Metric::None,
@@ -2339,7 +2339,7 @@ const ROWS: &[Row] = &[
         value: 3.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of sessions a user can have active at one time.",
+        description: "The maximum number of concurrent active sessions a user can have.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -2353,6 +2353,24 @@ const ROWS: &[Row] = &[
         unit: "Megabytes",
         adjustable: false,
         description: "The maximum size in megabytes (MBs) of a single skill bundle.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    // quicksight — the total SIZE the files uploaded to ONE SPACE may reach, a code this
+    // catalog published no row at all for: the recording states its name, its limit, the
+    // gigabytes it is measured in and its adjustability, and no sentence, so the row carries
+    // the sized-plane form of this service's own sourced siblings.
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-4A8A5E70",
+        quota_name: "Maximum total size of uploaded files per space",
+        value: 1.0,
+        unit: "Gigabytes",
+        adjustable: false,
+        description: "The maximum total size in gigabytes (GBs) of all files uploaded to a \
+                      space.",
         period: None,
         metric: Metric::None,
         context: None,

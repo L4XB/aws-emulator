@@ -2864,6 +2864,12 @@ struct QuotaRow {
 }
 
 /// A countable, adjustable, per-region quota: the shape most published quotas have.
+///
+/// The catalog builds thousands of rows through this constructor and the builder methods
+/// below, and every one of them moves a whole [`QuotaRow`]. Inlined, each call site carries
+/// its own copy of that move; outlined, the whole catalog shares one copy of each, which is
+/// what keeps this crate's compiled code inside the link budget the merge gate measures.
+#[inline(never)]
 fn quota(name: impl Into<String>, value: f64) -> QuotaRow {
     QuotaRow {
         code: None,
@@ -2883,18 +2889,21 @@ fn quota(name: impl Into<String>, value: f64) -> QuotaRow {
 
 impl QuotaRow {
     /// AWS's own `QuotaCode` for this quota.
+    #[inline(never)]
     fn code(mut self, code: &str) -> Self {
         self.code = Some(code.to_string());
         self
     }
 
     /// The `Unit` AWS reports for a measured quota.
+    #[inline(never)]
     fn unit(mut self, unit: &str) -> Self {
         self.unit = unit.to_string();
         self
     }
 
     /// AWS publishes this quota as NOT adjustable.
+    #[inline(never)]
     fn fixed(mut self) -> Self {
         self.adjustable = false;
         self
@@ -2907,12 +2916,14 @@ impl QuotaRow {
     /// published with. Where a service publishes one row of such a class the other way
     /// round, this is how that row states it, so the rest of the class's published members
     /// still come from the one constructor.
+    #[inline(never)]
     fn adjustable(mut self) -> Self {
         self.adjustable = true;
         self
     }
 
     /// AWS counts this quota account-wide rather than per region.
+    #[inline(never)]
     fn global(mut self) -> Self {
         self.global_quota = true;
         self
@@ -2926,6 +2937,7 @@ impl QuotaRow {
     /// what most published quotas are: `QuotaContextInfo`'s own documentation calls out
     /// that the context is absent for a quota managed at the account level for each
     /// Region.
+    #[inline(never)]
     fn adjustable_at(mut self, level: &str, context_scope_type: &str) -> Self {
         self.adjustable_at_level = level.to_string();
         self.context_scope_type = Some(context_scope_type.to_string());
@@ -2941,6 +2953,7 @@ impl QuotaRow {
     /// (see [`DefaultQuota::context_info`]). A row that does not name this reports the
     /// `ACCOUNT` scope on its account-wide record, which is what a quota managed for
     /// the account reports.
+    #[inline(never)]
     fn counted_per_resource(mut self) -> Self {
         self.account_record_context_scope = CONTEXT_SCOPE_RESOURCE.to_string();
         self
@@ -2953,6 +2966,7 @@ impl QuotaRow {
     /// `ResourceCount` metrics are published every
     /// [`RESOURCE_COUNT_PERIOD_MINUTES`] minutes, which is the period the recorded
     /// response for a measured quota carries.
+    #[inline(never)]
     fn metric(mut self, metric: MetricInfo) -> Self {
         self.usage_metric = Some(metric);
         if self.period.is_none() {
@@ -2971,6 +2985,7 @@ impl QuotaRow {
     /// over, which is what [`QuotaRow::metric`] fills in. Where the recorded response for a
     /// metered row carries the metric but no `Period`, this is the constructor for it: the
     /// metric names the series usage is read from and the row publishes no window.
+    #[inline(never)]
     fn metric_without_period(mut self, metric: MetricInfo) -> Self {
         self.usage_metric = Some(metric);
         self.period = None;
@@ -2978,6 +2993,7 @@ impl QuotaRow {
     }
 
     /// The `Period` of a quota AWS publishes as a rate: so many per unit of time.
+    #[inline(never)]
     fn period(mut self, value: i32, unit: &str) -> Self {
         self.period = Some(QuotaPeriod {
             period_value: Some(value),
@@ -2987,6 +3003,7 @@ impl QuotaRow {
     }
 
     /// The `Description` AWS publishes for this quota.
+    #[inline(never)]
     fn describe(mut self, description: &str) -> Self {
         self.description = Some(description.to_string());
         self

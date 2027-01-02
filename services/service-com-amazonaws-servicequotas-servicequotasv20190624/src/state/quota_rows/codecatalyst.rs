@@ -96,6 +96,18 @@ fn maximum_file_size_phrase(unit: &str, measured: &str) -> String {
 /// under that code — the counted phrase of that plane rather than the INPUT-artifact row's
 /// text with the direction swapped).
 ///
+/// It states five further planes this catalog published no row for at all, each published
+/// below under the code it names: the MEMBERS of a space (`L-C2FE829E`, at the limit and with
+/// the adjustability it states — one of the few planes this service publishes as ADJUSTABLE),
+/// the COMMENTS of one issue (`L-E32C40D7`), the LABELS of one issue (`L-C026D5A5`, at the
+/// limit and with the adjustability it states), the TEST CASES of one test report
+/// (`L-28BEA8AE`) and the TOTAL PULL REQUESTS of one project (`L-CD08C7EB`, the per-project
+/// half of the pair whose per-SPACE half is published under `L-401675F7`). That listing states
+/// no sentence for any of the five, so each carries none, as the codes whose own sentence it
+/// states none for do; it states no limit for the last, so that row carries the one this
+/// service publishes for the same plane counted per SPACE, which is this catalog's choice
+/// rather than a published fact and is marked where the row is built.
+///
 /// The rest of that listing's codes are left to the default-quota-set gap rather than
 /// published under a guessed name or value, the way [`super::access_analyzer_quotas`]
 /// leaves the rest of that service's catalog.
@@ -113,7 +125,8 @@ fn maximum_file_size_phrase(unit: &str, measured: &str) -> String {
 ///
 /// Every COUNTED row this service publishes is published as NOT adjustable EXCEPT the planes
 /// the recorded listing states adjustability for the other way round (`L-109E3AB2`,
-/// `L-13707A17`, `L-16D06E6F`, `L-3BD88BCE`, `L-401675F7`, `L-54710612` and `L-ED5AD0F3`): the
+/// `L-13707A17`, `L-16D06E6F`, `L-3BD88BCE`, `L-401675F7`, `L-54710612`, `L-C2FE829E` and
+/// `L-ED5AD0F3`): the
 /// quotas are otherwise fixed by the product's own structure, so each row states that rather
 /// than taking the adjustable shape most published quotas have.
 pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
@@ -442,5 +455,42 @@ pub(in crate::state) fn codecatalyst_quotas() -> Vec<QuotaRow> {
             .code("L-FBB0CB2B")
             .fixed()
             .describe(&maximum_number_phrase("package repositories for a space")),
+        // The MEMBERS of a space, under the code the recorded listing binds that plane to, at
+        // the limit and with the adjustability it states for it — one of the few planes this
+        // service publishes as ADJUSTABLE. That listing states no sentence under the code, so
+        // the row carries none.
+        quota("Space members", 10_000.0).code("L-C2FE829E"),
+        // The COMMENTS of one ISSUE, under the code the recorded listing binds that plane to
+        // and at the limit it states for it — the issue half of the pair whose PULL-REQUEST
+        // half is published under `L-32F74AB5` above. That listing states neither a sentence
+        // nor an adjustability under the code, so the row carries no sentence and the
+        // adjustability this service's counted rows are published with.
+        quota("Comments per issue", 1000.0)
+            .code("L-E32C40D7")
+            .fixed(),
+        // The LABELS of one ISSUE, under the code the recorded listing binds that plane to, at
+        // the limit and with the adjustability it states for it, and with no sentence, which
+        // is what that listing states for the code.
+        quota("Labels per issue", 50.0)
+            .code("L-C026D5A5")
+            .fixed(),
+        // The TEST CASES of one TEST REPORT, under the code the recorded listing binds that
+        // plane to and at the limit it states for it, with no sentence and at the
+        // adjustability this service's counted rows are published with, neither of which that
+        // listing states under the code.
+        quota("Test cases per test report", 20_000.0)
+            .code("L-28BEA8AE")
+            .fixed(),
+        // The PULL REQUESTS of one PROJECT, counted in total, under the code the recorded
+        // listing binds that plane to: the per-project half of the pair whose per-SPACE half
+        // is published under `L-401675F7` above. That listing states neither the limit, the
+        // adjustability nor a sentence under the code, so the row carries no sentence, the
+        // adjustability this service's counted rows are published with and the limit this
+        // service publishes for the same plane counted per space — a choice of this catalog
+        // rather than a published fact, replaced the moment the row's own figure can be
+        // sourced.
+        quota("Total pull requests per project", 10_000.0)
+            .code("L-CD08C7EB")
+            .fixed(),
     ]
 }

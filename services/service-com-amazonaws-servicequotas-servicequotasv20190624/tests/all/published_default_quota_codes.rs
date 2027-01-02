@@ -73,7 +73,7 @@ const SERVICES: &[ServiceRow] = &[
             // A quota measured in a unit other than `None`, published as fixed.
             Published {
                 quota_code: "L-A6CCE716",
-                quota_name: "WebSocket connection duration",
+                quota_name: "Connection duration for WebSocket API",
                 value: 7200.0,
                 unit: "Seconds",
                 adjustable: false,
@@ -140,7 +140,7 @@ const SERVICES: &[ServiceRow] = &[
     ServiceRow {
         service_code: "athena",
         service_name: "Amazon Athena",
-        published_quotas: 30,
+        published_quotas: 31,
         spot_checks: &[
             // The replenishment rate of one API's calls, and the burst multiplier on
             // it, which AWS publishes as fixed.

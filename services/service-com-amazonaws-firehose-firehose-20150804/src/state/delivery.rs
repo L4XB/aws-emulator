@@ -3732,24 +3732,18 @@ async fn processed_records<'r>(
     (processed, unprocessable)
 }
 
-/// The data one object carries when the destination converts nothing: its records in
-/// arrival order, each as the destination's data processing left it, with the delimiter that
-/// processing asks for BETWEEN them.
-///
-/// The delimiter separates the records rather than terminating each one, so an object ends
-/// with its last record's own bytes: a consumer that splits the object on the delimiter reads
-/// exactly the records that were delivered and no empty element after them. That is the same
-/// framing the error output writes its documents in ([`error_payload`]) and the same one a
-/// destination taking event documents is handed ([`splunk::collector_body`]).
+mod record_framing;
+
+/// Preserve the service's default separation. The local profile is selected only at
+/// process startup by the experiment launcher. It applies before object compression.
 fn concatenated(processed: &[(&StoredRecord, Vec<u8>)], append_delimiter: bool) -> Vec<u8> {
-    let mut body = Vec::new();
-    for (position, (_, data)) in processed.iter().enumerate() {
-        if append_delimiter && position > 0 {
-            body.extend_from_slice(RECORD_DELIMITER);
-        }
-        body.extend_from_slice(data);
-    }
-    body
+    let profile = std::env::var("TDB_FIREHOSE_FRAMING").ok();
+    record_framing::concatenate(
+        processed.iter().map(|(_, bytes)| bytes.as_slice()),
+        append_delimiter,
+        RECORD_DELIMITER,
+        profile.as_deref(),
+    )
 }
 
 /// The data an ERROR OUTPUT object carries: the error-output document of each record that

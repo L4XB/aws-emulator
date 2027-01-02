@@ -42,7 +42,7 @@ use super::destination_and_wireless_device_lifecycle::{
     call, error_code, request_signed_for, router, REGION,
 };
 use super::multicast_group_device_association::{
-    associate, member_ids, seed_destination, seed_device, seed_group,
+    associate, member_ids, seed_destination, seed_device, seed_gateway, seed_group,
 };
 
 /// `Description`'s published length ceiling.
@@ -155,8 +155,9 @@ async fn delete_group(router: &MultiServiceRouter, id: &str) -> (StatusCode, Val
 }
 
 /// The body every patch case starts from: every mutable member populated, so a case can
-/// assert that what it did NOT send survived.
-fn seed_body(name: &str) -> Value {
+/// assert that what it did NOT send survived. `gateway` is the id of a gateway the account
+/// holds, since `ParticipatingGateways.GatewayList` may only name gateways that resolve.
+fn seed_body(name: &str, gateway: &str) -> Value {
     json!({
         "Name": name,
         "Description": "the description the create carried",
@@ -164,12 +165,28 @@ fn seed_body(name: &str) -> Value {
             "RfRegion": "US915",
             "DlClass": "ClassB",
             "ParticipatingGateways": {
-                "GatewayList": ["gw-seed"],
+                "GatewayList": [gateway],
                 "TransmissionInterval": 1_000,
             },
             "DefaultSessionParameters": { "DlDr": 9, "DlFreq": 923_300_000 },
         },
     })
+}
+
+/// The gateways these fixtures list, provisioned so every listed id resolves.
+async fn seed_listed_gateways(router: &MultiServiceRouter) -> Vec<String> {
+    let mut gateways = Vec::new();
+    for index in 0..3 {
+        gateways.push(
+            seed_gateway(
+                router,
+                &format!("PatchGateway{index}"),
+                &format!("a84041000181e0{index:02x}"),
+            )
+            .await,
+        );
+    }
+    gateways
 }
 
 /// The members a read must report, as the patch left them: the seeded body with the
@@ -194,7 +211,7 @@ struct PatchCase {
     patch: Value,
 }
 
-fn patch_cases() -> Vec<PatchCase> {
+fn patch_cases(gateways: &[String]) -> Vec<PatchCase> {
     vec![
         // The member the fixture patches, on its own: nothing else may move.
         PatchCase {
@@ -255,7 +272,7 @@ fn patch_cases() -> Vec<PatchCase> {
             patch: json!({
                 "LoRaWAN": {
                     "ParticipatingGateways": {
-                        "GatewayList": ["gw-patched-a", "gw-patched-b"],
+                        "GatewayList": [&gateways[1], &gateways[2]],
                         "TransmissionInterval": 0,
                     },
                 }
@@ -293,9 +310,10 @@ fn patch_cases() -> Vec<PatchCase> {
 #[tokio::test]
 async fn a_patch_merges_into_the_stored_group_and_the_read_reflects_it() {
     let router = router();
+    let gateways = seed_listed_gateways(&router).await;
 
-    for PatchCase { case, patch } in patch_cases() {
-        let seed = seed_body(case);
+    for PatchCase { case, patch } in patch_cases(&gateways) {
+        let seed = seed_body(case, &gateways[0]);
         let id = seed_group(&router, seed.clone()).await;
         let (_, before) = get_group(&router, &id).await;
 
@@ -471,18 +489,19 @@ fn assert_not_found(case: &str, operation: &str, id: &str, answered: &Answer) {
 #[tokio::test]
 async fn deleting_a_group_is_observable_by_the_next_read() {
     let router = router();
+    let gateway = seed_gateway(&router, "DeleteGateway", "a84041000181e101").await;
 
     // The group bodies the table deletes, so the delete is exercised over a group with
     // every member set, one with only the required member, and one that was patched
     // first.
     let cases: Vec<(&str, Value, bool)> = vec![
-        ("full", seed_body("delete-full"), false),
+        ("full", seed_body("delete-full", &gateway), false),
         ("minimal", json!({ "LoRaWAN": {} }), false),
-        ("patched-first", seed_body("delete-patched"), true),
+        ("patched-first", seed_body("delete-patched", &gateway), true),
     ];
 
     // One group the table never deletes: nothing about a delete may reach it.
-    let survivor = seed_group(&router, seed_body("survivor")).await;
+    let survivor = seed_group(&router, seed_body("survivor", &gateway)).await;
     let (_, survivor_before) = get_group(&router, &survivor).await;
 
     for (case, body, patch_first) in cases {
@@ -556,7 +575,8 @@ async fn deleting_a_group_is_observable_by_the_next_read() {
 #[tokio::test]
 async fn an_unknown_id_is_refused_by_the_read_the_patch_and_the_delete() {
     let router = router();
-    let present = seed_group(&router, seed_body("present")).await;
+    let gateway = seed_gateway(&router, "UnknownIdGateway", "a84041000181e201").await;
+    let present = seed_group(&router, seed_body("present", &gateway)).await;
     let (_, before) = get_group(&router, &present).await;
 
     for id in [
@@ -606,10 +626,11 @@ async fn a_deleted_group_releases_its_devices_and_its_idempotency_token() {
     seed_destination(&router, "MulticastTeardown").await;
 
     let token = "teardown-token";
-    let mut create = seed_body("teardown");
+    let gateway = seed_gateway(&router, "TeardownGateway", "a84041000181e301").await;
+    let mut create = seed_body("teardown", &gateway);
     create["ClientRequestToken"] = json!(token);
     let id = seed_group(&router, create.clone()).await;
-    let kept = seed_group(&router, seed_body("teardown-kept")).await;
+    let kept = seed_group(&router, seed_body("teardown-kept", &gateway)).await;
 
     let mut devices = Vec::new();
     for index in 0..3 {

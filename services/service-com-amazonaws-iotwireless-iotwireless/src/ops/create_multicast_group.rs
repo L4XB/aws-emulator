@@ -82,6 +82,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The record this create writes, as its token-conflict sentence
+/// ([`crate::state::client_request_token_conflict`]) names it.
+const TOKEN_CONFLICT_RECORD: &str = "Multicast Group";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -180,33 +184,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let fingerprint = fingerprint(&input);
         let mut store = state.lock();
 
-        // `ClientRequestToken` is an `@idempotencyToken`: replaying it with the same
-        // parameters completes successfully and returns the id the first call minted;
-        // replaying it with different parameters is an HTTP 409.
-        if let Some(token) = input.client_request_token.as_deref() {
-            if let Some(prior) = store.multicast_group_token(token) {
-                if prior.fingerprint != fingerprint {
-                    return Err(CreateMulticastGroupErrorModeled::ConflictException(
-                        ConflictException {
-                            message: Some(format!(
-                                "ClientRequestToken {token} was already used with different \
-                                 parameters"
-                            )),
-                            resource_id: Some(prior.resource_key.clone()),
-                            resource_type: Some("MulticastGroup".to_string()),
-                        },
-                    )
-                    .into());
-                }
-                if let Some(existing) = store.multicast_groups.get(&prior.resource_key) {
-                    return Ok(CreateMulticastGroupOutput {
-                        arn: Some(existing.arn.clone()),
-                        id: Some(existing.id.clone()),
-                    });
-                }
-                // The group this token minted has since been deleted, so there is
-                // nothing to replay: fall through and create a new one.
+        // `ClientRequestToken` is an `@idempotencyToken`: replaying it with the SAME
+        // parameters completes successfully and returns the id the first call minted,
+        // which is the one answer the ledger serves here.
+        let replayed = input
+            .client_request_token
+            .as_deref()
+            .and_then(|token| store.multicast_group_token(token))
+            .cloned();
+        if let Some(prior) = replayed
+            .as_ref()
+            .filter(|prior| prior.fingerprint == fingerprint)
+        {
+            if let Some(existing) = store.multicast_groups.get(&prior.resource_key) {
+                return Ok(CreateMulticastGroupOutput {
+                    arn: Some(existing.arn.clone()),
+                    id: Some(existing.id.clone()),
+                });
             }
+            // The group this token minted has since been deleted, so there is
+            // nothing to replay: fall through and create a new one.
+        }
+
+        // The group's participating gateways are the gateways its downlinks go out
+        // through, so every id the list names must resolve to a gateway this account
+        // holds: one that does not is the modelled 404 and the group is not minted, so a
+        // group can never reference a gateway that does not exist.
+        if let Some(missing) = store.unresolved_participating_gateway(Some(&input.lo_ra_wan)) {
+            return Err(
+                CreateMulticastGroupErrorModeled::ResourceNotFoundException(
+                    crate::state::participating_gateway_not_found(Self::NAME, &missing),
+                )
+                .into(),
+            );
+        }
+
+        // Every gateway this request names resolves, and the token it carries was spent
+        // on DIFFERENT parameters: the model documents that as an HTTP 409, worded by
+        // this create's own fixed token-conflict sentence.
+        if replayed.is_some_and(|prior| prior.fingerprint != fingerprint) {
+            return Err(CreateMulticastGroupErrorModeled::ConflictException(
+                crate::state::client_request_token_conflict(TOKEN_CONFLICT_RECORD),
+            )
+            .into());
         }
 
         // The store is bounded, so a create loop cannot grow the emulator's heap without

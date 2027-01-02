@@ -81,6 +81,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The record this create writes, as its token-conflict sentence
+/// ([`crate::state::client_request_token_conflict`]) names it.
+const TOKEN_CONFLICT_RECORD: &str = "Service Profile";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -201,19 +205,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ClientRequestToken` is an `@idempotencyToken`: replaying it with the same
         // parameters completes successfully and returns the id the first call minted;
-        // replaying it with different parameters is an HTTP 409.
+        // replaying it with different parameters is an HTTP 409, worded by this create's
+        // own fixed token-conflict sentence.
         if let Some(token) = input.client_request_token.as_deref() {
             if let Some(prior) = store.service_profile_token(token) {
                 if prior.fingerprint != fingerprint {
                     return Err(CreateServiceProfileErrorModeled::ConflictException(
-                        ConflictException {
-                            message: Some(format!(
-                                "ClientRequestToken {token} was already used with different \
-                                 parameters"
-                            )),
-                            resource_id: Some(prior.resource_key.clone()),
-                            resource_type: Some("ServiceProfile".to_string()),
-                        },
+                        crate::state::client_request_token_conflict(TOKEN_CONFLICT_RECORD),
                     )
                     .into());
                 }

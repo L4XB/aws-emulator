@@ -92,6 +92,10 @@ use super::types::*;
 /// member the validating walk reports this input's `ExpressionType` at.
 const EXPRESSION_TYPE_MEMBER_PATH: &str = "expressionType";
 
+/// The record this create writes, as its token-conflict sentence
+/// ([`crate::state::client_request_token_conflict`]) names it.
+const TOKEN_CONFLICT_RECORD: &str = "Destination";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -209,38 +213,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // `ClientRequestToken` is an `@idempotencyToken`: the model documents that
-        // replaying it with the same parameters completes successfully and replaying it
-        // with different parameters is an HTTP 409. Checked BEFORE the name conflict, or
-        // the documented successful replay would be refused as a name collision.
-        if let Some(token) = input.client_request_token.as_deref() {
-            if let Some(prior) = store.destination_token(token) {
-                if prior.fingerprint != fingerprint {
-                    return Err(CreateDestinationErrorModeled::ConflictException(
-                        ConflictException {
-                            message: Some(format!(
-                                "ClientRequestToken {token} was already used with different \
-                                 parameters"
-                            )),
-                            resource_id: Some(prior.resource_key.clone()),
-                            resource_type: Some("Destination".to_string()),
-                        },
-                    )
-                    .into());
-                }
-                if let Some(existing) = store.destinations.get(&prior.resource_key) {
-                    return Ok(CreateDestinationOutput {
-                        arn: Some(existing.arn.clone()),
-                        name: Some(existing.name.clone()),
-                    });
-                }
-                // The resource this token minted has since been deleted, so there is
-                // nothing to replay: fall through and create it again.
+        // replaying it with the SAME parameters completes successfully, which is the one
+        // answer the ledger serves here — ahead of the name conflict, or that documented
+        // replay would be refused as a collision with the resource it itself created.
+        let replayed = input
+            .client_request_token
+            .as_deref()
+            .and_then(|token| store.destination_token(token))
+            .cloned();
+        if let Some(prior) = replayed
+            .as_ref()
+            .filter(|prior| prior.fingerprint == fingerprint)
+        {
+            if let Some(existing) = store.destinations.get(&prior.resource_key) {
+                return Ok(CreateDestinationOutput {
+                    arn: Some(existing.arn.clone()),
+                    name: Some(existing.name.clone()),
+                });
             }
+            // The resource this token minted has since been deleted, so there is
+            // nothing to replay: fall through and create it again.
         }
 
         // `Name` is this resource's key, so a second claimant is refused rather than
         // overwriting the first, worded by the one helper every already-exists refusal of
-        // this service goes through.
+        // this service goes through. This precondition is on the REQUEST's own content, so
+        // it is settled before the ledger's differing-replay refusal below: a request
+        // naming a destination the account already holds is refused for the name it
+        // carries, whatever token it came with.
         if store.destinations.contains_key(&input.name) {
             return Err(
                 CreateDestinationErrorModeled::ConflictException(
@@ -251,6 +251,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+        }
+
+        // The name this request carries is free, and the token it carries was spent on
+        // DIFFERENT parameters: the model documents that as an HTTP 409, worded by this
+        // create's own fixed token-conflict sentence.
+        if replayed.is_some_and(|prior| prior.fingerprint != fingerprint) {
+            return Err(CreateDestinationErrorModeled::ConflictException(
+                crate::state::client_request_token_conflict(TOKEN_CONFLICT_RECORD),
+            )
+            .into());
         }
 
         // The store is bounded, so a create loop cannot grow the emulator's heap

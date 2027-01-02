@@ -165,7 +165,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // `Id` is this operation's `@httpLabel`, so it ADDRESSES the group to patch; an
         // id the account does not hold is the modelled 404, worded by the one helper
-        // every multicast-group-addressing operation refuses through.
+        // every multicast-group-addressing operation refuses through. The addressed
+        // resource is resolved before the patch's own content is judged, so a patch to a
+        // group that is not there is refused for the group it addresses.
+        if !store.multicast_groups.contains_key(&input.id) {
+            return Err(
+                UpdateMulticastGroupErrorModeled::ResourceNotFoundException(
+                    crate::state::multicast_group_not_found(&input.id),
+                )
+                .into(),
+            );
+        }
+
+        // A patched `ParticipatingGateways.GatewayList` names the gateways the group's
+        // downlinks go out through, so every id in it must resolve to a gateway this
+        // account holds — the same question the create asks of the same member, asked
+        // before anything is written so a refused patch leaves the group as it was.
+        if let Some(missing) = store.unresolved_participating_gateway(input.lo_ra_wan.as_ref()) {
+            return Err(
+                UpdateMulticastGroupErrorModeled::ResourceNotFoundException(
+                    crate::state::participating_gateway_not_found(Self::NAME, &missing),
+                )
+                .into(),
+            );
+        }
+
         let group = store.multicast_groups.get_mut(&input.id).ok_or_else(|| {
             UpdateMulticastGroupError::from(
                 UpdateMulticastGroupErrorModeled::ResourceNotFoundException(

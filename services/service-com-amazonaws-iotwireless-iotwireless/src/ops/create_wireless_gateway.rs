@@ -86,6 +86,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The record this create writes, as its token-conflict sentence
+/// ([`crate::state::client_request_token_conflict`]) names it.
+const TOKEN_CONFLICT_RECORD: &str = "Wireless Gateway";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -196,33 +200,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let fingerprint = fingerprint(&input);
         let mut store = state.lock();
 
-        // `ClientRequestToken` is an `@idempotencyToken`: replaying it with the same
-        // parameters completes successfully and returns the id the first call minted;
-        // replaying it with different parameters is an HTTP 409.
-        if let Some(token) = input.client_request_token.as_deref() {
-            if let Some(prior) = store.wireless_gateway_token(token) {
-                if prior.fingerprint != fingerprint {
-                    return Err(CreateWirelessGatewayErrorModeled::ConflictException(
-                        ConflictException {
-                            message: Some(format!(
-                                "ClientRequestToken {token} was already used with different \
-                                 parameters"
-                            )),
-                            resource_id: Some(prior.resource_key.clone()),
-                            resource_type: Some("WirelessGateway".to_string()),
-                        },
-                    )
-                    .into());
-                }
-                if let Some(existing) = store.wireless_gateways.get(&prior.resource_key) {
-                    return Ok(CreateWirelessGatewayOutput {
-                        arn: Some(existing.arn.clone()),
-                        id: Some(existing.id.clone()),
-                    });
-                }
-                // The gateway this token minted has since been deleted, so there is
-                // nothing to replay: fall through and create a new one.
+        // `ClientRequestToken` is an `@idempotencyToken`: replaying it with the SAME
+        // parameters completes successfully and returns the id the first call minted,
+        // which is the one answer the ledger serves here.
+        let replayed = input
+            .client_request_token
+            .as_deref()
+            .and_then(|token| store.wireless_gateway_token(token))
+            .cloned();
+        if let Some(prior) = replayed
+            .as_ref()
+            .filter(|prior| prior.fingerprint == fingerprint)
+        {
+            if let Some(existing) = store.wireless_gateways.get(&prior.resource_key) {
+                return Ok(CreateWirelessGatewayOutput {
+                    arn: Some(existing.arn.clone()),
+                    id: Some(existing.id.clone()),
+                });
             }
+            // The gateway this token minted has since been deleted, so there is
+            // nothing to replay: fall through and create a new one.
         }
 
         // A `GatewayEui` identifies exactly one gateway on the network, and
@@ -231,7 +228,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ConflictException` names rather than a silent re-point of the existing
         // identifier — which is the duplication this operation's doc describes. The
         // refusal names the identifier THE REQUEST carried, worded by the one helper
-        // every already-exists refusal of this service goes through.
+        // every already-exists refusal of this service goes through. This precondition is
+        // on the request's own content, so it is settled before the ledger's
+        // differing-replay refusal below.
         let gateway_eui = input.lo_ra_wan.gateway_eui.clone();
         if let Some(gateway_eui) = gateway_eui.as_deref() {
             if store.gateway_eui_index.contains_key(gateway_eui) {
@@ -243,6 +242,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // The `GatewayEui` this request carries is free, and the token it carries was
+        // spent on DIFFERENT parameters: the model documents that as an HTTP 409, worded
+        // by this create's own fixed token-conflict sentence.
+        if replayed.is_some_and(|prior| prior.fingerprint != fingerprint) {
+            return Err(CreateWirelessGatewayErrorModeled::ConflictException(
+                crate::state::client_request_token_conflict(TOKEN_CONFLICT_RECORD),
+            )
+            .into());
         }
 
         // The store is bounded, so a create loop cannot grow the emulator's heap without

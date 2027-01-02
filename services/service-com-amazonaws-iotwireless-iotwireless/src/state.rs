@@ -1380,6 +1380,33 @@ pub fn resource_already_exists(resource_type: &str, resource_id: &str) -> Confli
     }
 }
 
+/// The `ConflictException` body a create refuses a `ClientRequestToken` already spent on
+/// DIFFERENT parameters with: fixed text naming the kind of record the create would have
+/// written, and NOTHING taken from the request or the store — not the token the caller
+/// chose, not the id the first call minted, not the name this one carried.
+///
+/// RECORDED: `CreateWirelessGatewayTaskDefinition` answers a token already held by another
+/// definition `ConflictException` with exactly this sentence for `Task Definition`. The
+/// sentence belongs to the create that refuses, so each one names its own record kind as
+/// the service writes that kind in prose; both optional members stay unset, as they do in
+/// every other refusal of this service whose sentence addresses no resource the caller
+/// named.
+///
+/// A create refused because the resource it asks for is already held words the OTHER
+/// conflict sentence ([`resource_already_exists`]) instead: which precondition failed is
+/// what decides the sentence, so every create settles the ones on its own content before
+/// it consults the idempotency ledger for a differing replay.
+pub fn client_request_token_conflict(record: &str) -> ConflictException {
+    ConflictException {
+        message: Some(format!(
+            "Failed to Create {record} due to conflicting record with the same client \
+             request token"
+        )),
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
 /// The `ValidationException` body for a request that left out a member this service
 /// requires, whatever the model marks `@required`: the sentence the service words for
 /// this error class, whose only variable part is the name of the omitted member as the
@@ -1535,6 +1562,31 @@ pub fn wireless_gateway_update_not_found() -> ResourceNotFoundException {
 pub fn wireless_gateway_delete_not_found(wireless_gateway_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: Some(format!("Resource {wireless_gateway_id} not found")),
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
+/// The `ResourceNotFoundException` body a multicast-group write refuses a
+/// `ParticipatingGateways.GatewayList` entry that names no gateway this account holds with.
+///
+/// RECORDED: `CreateMulticastGroup` given a list naming a gateway that has been deleted is
+/// answered `ResourceNotFoundException` with this sentence. Its fixed halves are the
+/// operation's own name joined to the account the call was made for, and the clause naming
+/// the member's subject; its variable parts are the calling account and the offending id
+/// TAKEN FROM THE REQUEST's list. `operation` is the refusing operation's wire name, so the
+/// write that refuses names itself; both optional members stay unset, as they do in every
+/// other gateway refusal of this service.
+pub fn participating_gateway_not_found(
+    operation: &str,
+    wireless_gateway_id: &str,
+) -> ResourceNotFoundException {
+    let account = ::engine::emulator_account_id();
+    ResourceNotFoundException {
+        message: Some(format!(
+            "{operation}-{account} wireless gateway doesn't exist, wireless gateway ID = \
+             {wireless_gateway_id}"
+        )),
         resource_id: None,
         resource_type: None,
     }
@@ -3017,6 +3069,29 @@ impl ComAmazonawsIotwirelessIotwirelessState {
             return Some(multicast_group_not_found(id));
         }
         None
+    }
+
+    /// The first id in a multicast group's `ParticipatingGateways.GatewayList` that names
+    /// no wireless gateway this account holds, or `None` when the list resolves (or when
+    /// the request carries no list at all).
+    ///
+    /// A multicast group's participating gateways are the gateways its downlinks are sent
+    /// through, so the list may only name gateways this account holds: one function, so
+    /// the create and the update resolve a listed id against the same state and refuse a
+    /// missing one the same way. The id is handed back owned, so the caller can word its
+    /// refusal with the store no longer borrowed.
+    pub fn unresolved_participating_gateway(
+        &self,
+        lorawan: Option<&LoRaWANMulticast>,
+    ) -> Option<String> {
+        lorawan
+            .and_then(|lorawan| lorawan.participating_gateways.as_ref())
+            .and_then(|gateways| gateways.gateway_list.as_ref())
+            .and_then(|list| {
+                list.iter()
+                    .find(|id| !self.wireless_gateways.contains_key(id.as_str()))
+            })
+            .cloned()
     }
 
     /// The gateway a `GetWirelessGateway` identifier resolves to, or `None`.

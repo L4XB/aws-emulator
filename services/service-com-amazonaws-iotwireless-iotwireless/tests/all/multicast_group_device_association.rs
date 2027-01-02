@@ -80,6 +80,29 @@ pub(crate) async fn seed_destination(router: &MultiServiceRouter, name: &str) {
     );
 }
 
+/// Provision one wireless gateway and return its `Id`.
+///
+/// A multicast group's `ParticipatingGateways.GatewayList` may only name gateways the
+/// account holds, so a fixture that populates that member seeds the gateways it lists.
+pub(crate) async fn seed_gateway(router: &MultiServiceRouter, name: &str, eui: &str) -> String {
+    let (status, created) = call(
+        router,
+        Method::POST,
+        "/wireless-gateways",
+        Some(json!({ "Name": name, "LoRaWAN": { "GatewayEui": eui, "RfRegion": "US915" } })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "seeding wireless gateway {name}: expected 201, got {status} {created}"
+    );
+    created["Id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("seeding wireless gateway {name}: no Id in {created}"))
+        .to_string()
+}
+
 /// Create one multicast group and return its `Id`.
 pub(crate) async fn seed_group(router: &MultiServiceRouter, body: Value) -> String {
     let (status, created) = call(router, Method::POST, "/multicast-groups", Some(body)).await;

@@ -144,7 +144,9 @@ struct Case {
     tags: Option<Value>,
 }
 
-fn cases() -> Vec<Case> {
+/// The cases spanning the class. `gateways` are the ids of gateways the account holds,
+/// since `ParticipatingGateways.GatewayList` may only name gateways that resolve.
+fn cases(gateways: &[String]) -> Vec<Case> {
     vec![
         // The whole LoRaWAN member set, every integer at the top of its published range.
         Case {
@@ -155,7 +157,7 @@ fn cases() -> Vec<Case> {
                 "RfRegion": "US915",
                 "DlClass": "ClassB",
                 "ParticipatingGateways": {
-                    "GatewayList": ["gw-one", "gw-two"],
+                    "GatewayList": [&gateways[0], &gateways[1]],
                     "TransmissionInterval": TRANSMISSION_INTERVAL_MAX,
                 },
                 "DefaultSessionParameters": { "DlDr": DL_DR_MAX, "DlFreq": DL_FREQ_MAX },
@@ -205,11 +207,28 @@ fn cases() -> Vec<Case> {
             lorawan: json!({
                 "RfRegion": "IN865",
                 "DlClass": "ClassC",
-                "ParticipatingGateways": { "GatewayList": ["only-gw"] },
+                "ParticipatingGateways": { "GatewayList": [&gateways[2]] },
             }),
             tags: None,
         },
     ]
+}
+
+/// The gateways the cases' `ParticipatingGateways.GatewayList` name: provisioned first,
+/// because the service resolves every listed id against gateway state.
+async fn seed_listed_gateways(router: &MultiServiceRouter) -> Vec<String> {
+    let mut gateways = Vec::new();
+    for index in 0..3 {
+        gateways.push(
+            super::multicast_group_device_association::seed_gateway(
+                router,
+                &format!("ListedGateway{index}"),
+                &format!("a84041000181d0{index:02x}"),
+            )
+            .await,
+        );
+    }
+    gateways
 }
 
 /// The body a case sends to `CreateMulticastGroup`.
@@ -233,9 +252,10 @@ fn body_for(case: &Case) -> Value {
 #[tokio::test]
 async fn a_multicast_group_round_trips_through_get() {
     let router = router();
+    let gateways = seed_listed_gateways(&router).await;
     let mut minted: Vec<String> = Vec::new();
 
-    for case in cases() {
+    for case in cases(&gateways) {
         if let Some(region) = case.lorawan.get("RfRegion").and_then(Value::as_str) {
             assert!(
                 RF_REGIONS.contains(&region),
@@ -513,8 +533,9 @@ async fn a_session_parameter_outside_its_published_range_is_refused() {
 #[tokio::test]
 async fn replaying_a_client_request_token_is_idempotent() {
     let router = router();
+    let gateways = seed_listed_gateways(&router).await;
 
-    for case in cases() {
+    for case in cases(&gateways) {
         let token = format!("token-{}", case.case);
         let mut body = body_for(&case);
         body["ClientRequestToken"] = json!(token);

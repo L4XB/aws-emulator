@@ -87,6 +87,15 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The record this create writes, as the sentence it refuses a spent `ClientRequestToken`
+/// with names it.
+///
+/// RECORDED: a token already held by another definition, re-sent with a different `Name`,
+/// is refused `ConflictException` "Failed to Create Task Definition due to conflicting
+/// record with the same client request token" — fixed text, which
+/// [`crate::state::client_request_token_conflict`] words for every create of this service.
+const TOKEN_CONFLICT_RECORD: &str = "Task Definition";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -203,20 +212,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ClientRequestToken` is an `@idempotencyToken`: replaying it with the same
         // parameters completes successfully and returns the id the first call minted;
-        // replaying it with different parameters is an HTTP 409.
+        // replaying it with different parameters is an HTTP 409, worded by this create's
+        // own fixed token-conflict sentence.
         if let Some(token) = input.client_request_token.as_deref() {
             if let Some(prior) = store.wireless_gateway_task_definition_token(token) {
                 if prior.fingerprint != fingerprint {
                     return Err(
                         CreateWirelessGatewayTaskDefinitionErrorModeled::ConflictException(
-                            ConflictException {
-                                message: Some(format!(
-                                    "ClientRequestToken {token} was already used with \
-                                     different parameters"
-                                )),
-                                resource_id: Some(prior.resource_key.clone()),
-                                resource_type: Some("WirelessGatewayTaskDefinition".to_string()),
-                            },
+                            crate::state::client_request_token_conflict(TOKEN_CONFLICT_RECORD),
                         )
                         .into(),
                     );

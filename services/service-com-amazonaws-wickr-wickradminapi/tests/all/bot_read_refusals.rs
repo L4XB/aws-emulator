@@ -21,6 +21,10 @@
 //!   classifies it by status. Everything else this service refuses still names its shape —
 //!   a network read of a deleted network is the typed `ForbiddenError` this API states for a
 //!   network that is gone.
+//! * That wire form is what the client RECEIVES: the shape is gone from the served bytes
+//!   before this service's response envelope is derived from them, so the entity tag (and
+//!   any announced length) describes exactly the bytes that were answered, and the delete
+//!   states the refusal in the same form and the same words the read does.
 //! * The sentence is entirely fixed text: it names neither the `botId` nor the `networkId`
 //!   the request carried.
 //! * A bot that IS there is still reported, and deleting one network leaves another
@@ -35,6 +39,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_wickr_wickradminapi::service::response_envelope::{
+    entity_tag, RESPONSE_MEDIA_TYPE,
+};
 use service_com_amazonaws_wickr_wickradminapi::state::{BOT_GONE_MESSAGE, NETWORK_GONE_MESSAGE};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -56,10 +63,15 @@ const DISCRIMINATOR_MEMBERS: [&str; 3] = ["__type", "code", "Code"];
 const CHALLENGE: &str = "longenoughpassword1";
 
 /// One answer as a client sees it: the status, the `x-amzn-errortype` header restJson1
-/// resolves an error shape from, and the parsed body.
+/// resolves an error shape from, the headers that describe the body, the bytes that were
+/// served and the parsed body.
 struct Answer {
     status: u16,
     error_type: String,
+    content_type: String,
+    etag: String,
+    content_length: Option<String>,
+    served: Vec<u8>,
     body: Value,
 }
 
@@ -113,12 +125,17 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
 
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
-    let error_type = response
-        .headers()
-        .get("x-amzn-errortype")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string)
+    };
+    let error_type = header("x-amzn-errortype").unwrap_or_default();
+    let content_type = header("content-type").unwrap_or_default();
+    let etag = header("etag").unwrap_or_default();
+    let content_length = header("content-length");
     let raw = response.into_body();
     let body = if raw.is_empty() {
         Value::Null
@@ -129,6 +146,10 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
     Answer {
         status,
         error_type,
+        content_type,
+        etag,
+        content_length,
+        served: raw.to_vec(),
         body,
     }
 }
@@ -516,3 +537,96 @@ async fn the_refusal_body_carries_the_sentence_alone() {
         answer.body
     );
 }
+
+/// The name of the error shape the model declares for this refusal (`ResourceNotFoundError`
+/// `@httpError(404)`, `smithy_query(query="operation",operation="GetBot,DeleteBot")`), which
+/// is the one string the served bytes must not carry anywhere.
+const NOT_FOUND_SHAPE: &str = "ResourceNotFoundError";
+
+/// RULE: every operation that names ONE bot serves the refusal of a bot it cannot report as
+/// the status and the sentence ALONE, in the envelope this service puts on the bytes the
+/// client actually receives — so the shape is gone from the served bytes BEFORE the
+/// validator over them is derived, and no header describes a body nobody got.
+///
+/// The rows differ along what the rule generalises over: which of the operations naming one
+/// bot states the refusal (the read and the delete, over the same path), and why the bot is
+/// unresolvable (never minted, a bot of another network, or a bot this very caller already
+/// deleted — the idempotent-teardown case). The two operations' answers are compared with
+/// each other as well, because a caller that resolves a bot's existence by either call
+/// compares what the two report.
+#[tokio::test]
+async fn the_gone_bot_refusal_is_enveloped_over_the_bytes_the_client_receives() {
+    let router = emulator();
+    let live = create_network(&router, "envelope-bot-net").await;
+    let other = create_network(&router, "envelope-other-net").await;
+    let other_bot = create_bot(&router, &other, "envelope-other-bot").await;
+    let removed = create_bot(&router, &live, "envelope-removed-bot").await;
+    let answer = delete_bot(&router, &live, &removed).await;
+    assert!(
+        (200..300).contains(&answer.status),
+        "DeleteBot of the bot under test: expected a success, got {} with {}",
+        answer.status,
+        answer.body
+    );
+
+    // (case, the botId asked for under the live network)
+    let situations: [(&str, &str); 3] = [
+        ("a botId no bot of the network ever carried", "424242"),
+        ("a botId naming a bot of another network", other_bot.as_str()),
+        ("the bot this caller already deleted", removed.as_str()),
+    ];
+
+    for (case, bot_id) in situations {
+        let read = get_bot(&router, &live, bot_id).await;
+        let deleted = delete_bot(&router, &live, bot_id).await;
+        for (operation, answer) in [("GetBot", &read), ("DeleteBot", &deleted)] {
+            let case = format!("{operation} {case:?}");
+            assert_gone_bot(&case, answer, &live, bot_id);
+            assert_eq!(
+                answer.content_type,
+                RESPONSE_MEDIA_TYPE.announced(),
+                "case {case}: expected the announced media type {:?}, got {:?}",
+                RESPONSE_MEDIA_TYPE.announced(),
+                answer.content_type
+            );
+            assert_eq!(
+                answer.etag,
+                entity_tag(&answer.served),
+                "case {case}: expected the entity tag over the {} served bytes, got {:?}",
+                answer.served.len(),
+                answer.etag
+            );
+            if let Some(announced) = answer.content_length.as_deref() {
+                assert_eq!(
+                    announced,
+                    answer.served.len().to_string(),
+                    "case {case}: expected the announced length to be the {} served bytes, got \
+                     {announced:?}",
+                    answer.served.len()
+                );
+            }
+            let served = String::from_utf8_lossy(&answer.served);
+            assert!(
+                !served.contains(NOT_FOUND_SHAPE),
+                "case {case}: the served bytes must name no error shape, got {served}"
+            );
+        }
+        // The two operations refuse ONE bot in one wire form, so a caller comparing what
+        // they report cannot tell the refusals apart by anything but the class they share.
+        assert_eq!(
+            (read.status, read.error_type.as_str(), read.message()),
+            (
+                deleted.status,
+                deleted.error_type.as_str(),
+                deleted.message()
+            ),
+            "case {case:?}: the read's and the delete's refusal of one bot must agree, got {} \
+             with {} and {} with {}",
+            read.status,
+            read.body,
+            deleted.status,
+            deleted.body
+        );
+    }
+}
+

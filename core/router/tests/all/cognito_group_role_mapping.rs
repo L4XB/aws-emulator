@@ -17,16 +17,12 @@
 //! services from several crates read it from here rather than holding a second copy: the JWS
 //! claim reader, the session-ARN helper, and the constants they read. The role SEEDING
 //! helpers went with the suite, because the relocated crate's own suites are the only readers
-//! left for them; the dispatch helpers and the awsQuery and awsJson callers went the same way
-//! once the last sibling reading them was retired, since the workspace's `dead_code` lint
-//! refuses a helper nothing calls and an uncalled helper is link budget spent on nothing.
-//! Whatever needs them next takes them back from that crate's copy.
+//! left for them; the dispatch helpers, the awsQuery and awsJson callers and the boot stack
+//! size went the same way once the last sibling reading them was retired, since the
+//! workspace's `dead_code` lint refuses a helper nothing calls and an uncalled helper is link
+//! budget spent on nothing. Whatever needs them next takes them back from that crate's copy.
 
 use serde_json::Value;
-
-/// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs in the suites that
-/// read it.
-pub(crate) const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// The `RoleSessionName` every session an identity pool vends carries, as AWS publishes it
 /// in the caller ARN of such a session.

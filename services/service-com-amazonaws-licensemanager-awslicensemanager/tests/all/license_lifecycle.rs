@@ -39,9 +39,11 @@
 //! * a value a modelled constraint will not admit is refused before any handler runs,
 //!   under the `InvalidParameterValueException` the operation declares, and the
 //!   `Message` names the parameter it was refused at: the resource an ARN parameter
-//!   identifies, and the parameter itself for any other — at whatever depth that
-//!   parameter sits, the path naming every step down to it. An omitted `@required`
-//!   member keeps the envelope the operation's own model declares.
+//!   identifies, and the parameter itself for any other value this service judges —
+//!   at whatever depth that parameter sits, the path naming every step down to it. A
+//!   value outside the `@pattern` or the `@length` its member publishes is reported
+//!   in the model's own constraint report instead. An omitted `@required` member keeps
+//!   the envelope the operation's own model declares.
 //! * a read that resolves an ARN and a version as one identity refuses a pair naming
 //!   no stored version in the one sentence that resource's ARN is refused in.
 //!
@@ -1989,63 +1991,14 @@ async fn a_refused_page_size_is_stated_as_the_parameter_it_was_asked_for() {
 #[tokio::test]
 async fn a_refused_value_inside_a_nested_structure_is_stated_as_the_parameter_it_arrived_at() {
     let router = emulator();
-    // A value a modelled constraint refuses is stated as the parameter it arrived at
-    // whatever its DEPTH: the per-parameter sentence over the full path the walk
-    // names the member at, carrying the value exactly as the request submitted it.
-    // The rows differ in the member of the nested structure and in the constraint
-    // class — a pattern and a length.
-    let over_long = format!("2099-12-31T00:00:00.{}Z", "1".repeat(30));
-    assert_eq!(
-        over_long.chars().count(),
-        ISO8601_MAX_LEN + 1,
-        "the over-long validity row must be exactly one character past the published \
-         length, got {over_long:?}"
-    );
-    let rows: Vec<(&str, &str, Value, String)> = vec![
-        (
-            "a begin instant with a space where the grammar requires a T",
-            "token-validity-begin-grammar",
-            json!({"Begin": "2026-01-01 00:00:00Z"}),
-            "validity.begin".to_string(),
-        ),
-        (
-            "an end instant with a space where the grammar requires a T",
-            "token-validity-end-grammar",
-            json!({"Begin": "2026-01-01T00:00:00Z", "End": "2099-12-31 00:00:00Z"}),
-            "validity.end".to_string(),
-        ),
-        (
-            "an end instant one character past the published length",
-            "token-validity-end-length",
-            json!({"Begin": "2026-01-01T00:00:00Z", "End": over_long.clone()}),
-            "validity.end".to_string(),
-        ),
-    ];
-
-    for (case, token, validity, path) in rows {
-        let mut body = base_body(token);
-        body["Validity"] = validity.clone();
-        let (status, response) = call(&router, "CreateLicense", &body).await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected CreateLicense to answer 400, got {status} {response}"
-        );
-        assert_eq!(
-            error_code(&response),
-            "InvalidParameterValueException",
-            "case {case:?}: expected InvalidParameterValueException, got {response}"
-        );
-        let refused_value = validity[if path.ends_with("begin") { "Begin" } else { "End" }]
-            .as_str()
-            .expect("every row carries the value it is about")
-            .to_string();
-        assert_eq!(
-            refusal_message(case, &response),
-            format!("Invalid parameter value {refused_value} for {path}"),
-            "case {case:?}: unexpected refusal sentence in {response}"
-        );
-    }
-
+    // A value refused by a constraint this service judges ITSELF — an enumerated value
+    // set, whose admitted values nothing the model publishes states — is stated as the
+    // parameter it arrived at whatever its DEPTH: the per-parameter sentence over the
+    // full path the walk names the member at, carrying the value exactly as the request
+    // submitted it. A value outside the `@pattern` or the `@length` a member's own
+    // shape publishes is reported in the model's own constraint report instead, which
+    // the suite beside the refusal seam drives.
+    //
     // A value refused inside the consumption configuration the request carries is
     // named at its own path in the same sentence, and so is one inside a list
     // element: the position of the element is part of the path the walk spells, so
@@ -2100,16 +2053,21 @@ async fn a_refused_value_inside_a_nested_structure_is_stated_as_the_parameter_it
         );
     }
 
-    // The same operation's own top-level parameter is stated in that very sentence:
-    // the depth a refused value sits at changes the PATH the sentence names, and
-    // nothing else about it.
-    let mut body = base_body("token with a space");
-    body["Validity"] = json!({"Begin": "2026-01-01T00:00:00Z"});
-    let case = "a client token the modelled pattern does not admit";
-    let (status, response) = call(&router, "CreateLicense", &body).await;
+    // The same operation's own TOP-LEVEL parameter is stated in that very sentence: the
+    // depth a refused value sits at changes the PATH the sentence names, and nothing
+    // else about it. A page this service does not page in is refused at a parameter of
+    // the request's own surface, on the operation that pages licenses received.
+    let refused_page = MAX_SIZE_100_MAX + 1;
+    let case = "a page size one above the largest this service pages in";
+    let (status, response) = call(
+        &router,
+        "ListReceivedLicenses",
+        &json!({"MaxResults": refused_page}),
+    )
+    .await;
     assert_eq!(
         status, 400,
-        "case {case:?}: expected CreateLicense to answer 400, got {status} {response}"
+        "case {case:?}: expected ListReceivedLicenses to answer 400, got {status} {response}"
     );
     assert_eq!(
         error_code(&response),
@@ -2118,7 +2076,7 @@ async fn a_refused_value_inside_a_nested_structure_is_stated_as_the_parameter_it
     );
     assert_eq!(
         refusal_message(case, &response),
-        "Invalid parameter value token with a space for clientToken",
+        format!("Invalid parameter value {refused_page} for maxResults"),
         "case {case:?}: unexpected refusal sentence in {response}"
     );
 }

@@ -34,6 +34,10 @@
 //! * an ARN at a parameter that identifies a resource — `Invalid <resource> ARN
 //!   <value>.`, the sentence that parameter's resource is named by
 //!   ([`crate::state::arn_parameter_message`])
+//! * a value outside the `@pattern` or the `@length` the member's own shape
+//!   publishes — the model's own constraint report, `1 validation error detected:
+//!   Value '<value>' at '<member path>' failed to satisfy constraint: <requirement>`,
+//!   whose requirement is the pattern source or the length bound the value broke
 //! * any other parameter of the request — `Invalid parameter value <value> for
 //!   <member>`, whatever the DEPTH the refused value sits at: a member inside a
 //!   structure, a list element or a map entry the request carried is named by the
@@ -75,6 +79,11 @@ mod scope_tests;
 /// router: the collection the request carried rather than a summary of its size.
 #[cfg(test)]
 mod quoted_collection_tests;
+
+/// The report a value outside the `@pattern` or the `@length` its member publishes
+/// earns, driven through the router, beside the refusals this service words itself.
+#[cfg(test)]
+mod published_bound_tests;
 
 use ::aws_smithy_schema::{Schema, ShapeType};
 use smithy_server_runtime::{
@@ -265,12 +274,37 @@ fn stated_violation(
     if let Some(sentence) = crate::state::arn_parameter_message(&violation.path, value) {
         return Some(sentence);
     }
+    // A value outside the `@length` or the `@pattern` the member's own shape
+    // publishes is reported as the model's own constraint report: the count
+    // envelope, the value quoted, the member path, and the requirement the value
+    // broke — the pattern source or the length bound. The classes this service
+    // judges ITSELF keep the per-parameter sentence below, because nothing
+    // published states them: an enumerated value set, a numeric range, and an ARN
+    // at a parameter that names a resource (answered above).
+    if published_bound(violation) {
+        return Some(constraint_report(violation));
+    }
     // Every other refused value is stated as the parameter it arrived at, at whatever
     // depth: the path the walk spelled for it names that member in full — nested
     // steps, list index and collection step included — and the sentence is the same
     // whether the member sits at the request's own surface or inside a structure,
     // list or map it carried.
     Some(invalid_value_message(&violation.path, value))
+}
+
+/// Whether `violation` is a value outside a bound the MODEL publishes for the member
+/// that carried it: its `@pattern` or either end of its `@length`.
+///
+/// Those two constraint classes state a requirement the model itself publishes — the
+/// expression the value had to match, the length it had to keep — so the refusal can
+/// report WHICH requirement was broken, which is what the constraint report carries.
+/// The remaining classes ([`ViolationKind`]'s enumerated value set and its numeric
+/// bounds) are the ones this service judges as a parameter value of its own.
+fn published_bound(violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::Pattern(_) | ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    )
 }
 
 /// One wrapper per operation this service states a pre-handler refusal of, keyed by

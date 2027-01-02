@@ -1526,10 +1526,13 @@ async fn a_counting_type_or_status_outside_the_modelled_catalog_is_refused() {
 async fn a_value_a_modelled_constraint_refuses_is_stated_as_an_invalid_parameter_value() {
     let router = emulator();
     // The rule generalises over the CONSTRAINT CLASS and over the operation: an
-    // enumerated value set, a pattern and a numeric range, on three operations
-    // whose model declares no `ValidationException` (two of them not cited by the
-    // issue, one of them still a stub — the refusal is stated before any handler
-    // runs, so an unwritten handler words nothing).
+    // enumerated value set and a numeric range — the classes this service judges
+    // itself, where nothing the model publishes states the requirement — on the
+    // operations whose model declares no `ValidationException` (one of them not cited
+    // by the issue, one still a stub — the refusal is stated before any handler
+    // runs, so an unwritten handler words nothing). A value outside the `@pattern` or
+    // the `@length` a member publishes is reported in the model's own constraint
+    // report instead, which the suite beside the refusal seam drives.
     let rows: Vec<(&str, &str, Value, &str, &str)> = vec![
         (
             "an enumerated value set",
@@ -1537,13 +1540,6 @@ async fn a_value_a_modelled_constraint_refuses_is_stated_as_an_invalid_parameter
             json!({"Name": "rejected", "LicenseCountingType": "Cores"}),
             "licenseCountingType",
             "Cores",
-        ),
-        (
-            "a pattern",
-            "GetLicenseConversionTask",
-            json!({"LicenseConversionTaskId": "not-a-task-id"}),
-            "licenseConversionTaskId",
-            "not-a-task-id",
         ),
         (
             "a numeric range below its minimum",

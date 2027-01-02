@@ -278,8 +278,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what this request addresses, and it exists — so the enumeration reports nothing for it
         // and is served, the way the batch read of items inside a form the asset does not carry
         // is served with nothing retrieved (`src/ops/batch_get_iterable_forms.rs`). The refusal
-        // this surface words for a form an asset does not carry
-        // (`crate::state::iterable_form_not_found_message`) belongs to the operations that
+        // this surface words for an identifier that resolves to no item
+        // (`crate::state::item_not_found_refusal_message`) belongs to the operations that
         // TARGET an item inside one as the resource they act on, which this read does not.
         let listed = asset
             .listed_iterable_form_items(&input.iterable_form_name)

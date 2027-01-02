@@ -527,7 +527,11 @@ async fn a_registered_connection_type_is_accepted_until_it_is_deleted() {
         "the connection survives the deletion of its type, got {read}"
     );
 
-    // A NEW connection of that type is refused: the name names no type this account can use.
+    // A NEW connection of that type is refused: the name is resolved in this account's own
+    // registry, which holds no record under it any more, so the refusal is the modelled
+    // `InvalidInputException` stating that the connection type does not exist — the same
+    // absence a READ of that name reports (`crate::connection_type_resolution_on_write` asserts
+    // the rule over a set of names and over the update as well).
     let (status, refused) =
         call(&router, "CreateConnection", &connection_input("second", connection_type)).await;
     assert_eq!(
@@ -535,9 +539,12 @@ async fn a_registered_connection_type_is_accepted_until_it_is_deleted() {
         "a create naming a deleted type is refused, got {status} with {refused}"
     );
     assert_eq!(
-        error_code(&refused),
-        "ValidationException",
-        "expected the constraint refusal for a value outside the set, got {refused}"
+        (error_code(&refused), error_message(&refused)),
+        (
+            "InvalidInputException".to_string(),
+            "The connection type does not exist.".to_string()
+        ),
+        "expected the refusal of a connection type this account does not hold, got {refused}"
     );
 }
 

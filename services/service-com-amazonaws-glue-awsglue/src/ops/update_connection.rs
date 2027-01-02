@@ -17,6 +17,10 @@
 //! different connection is refused with the modelled `InvalidInputException`, as is a
 //! `CatalogId` this emulator does not hold. A connection the addressed catalog does not
 //! hold is the modelled `EntityNotFoundException`; none of the three writes anything. So is an
+//! update whose `ConnectionType` names a custom connection type this account holds no
+//! registration under — one never registered and one a `DeleteConnectionType` removed alike —
+//! which is refused with `InvalidInputException` stating that the connection type does not
+//! exist, as the create refuses it ([`crate::service::connection_types`]). So is an
 //! update whose INLINE credentials are keyed by a key the connector of the connection's type
 //! does not publish ([`crate::state::unpublished_credential_keys`]), which is the key space the
 //! create is held to as well.
@@ -186,13 +190,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // model declares — the custom types this account registered are part of it — so
         // `ConnectionType` is judged here rather than at the boundary (`skip_validation` on
         // `ConnectionInput`), exactly as the create judges its own
-        // ([`crate::service::connection_types`]).
-        if let Some(message) = crate::service::connection_types::connection_type_refusal(
+        // ([`crate::service::connection_types`]): a name of the CUSTOM namespace this account
+        // holds no registration under names a connection type that is not there and is refused
+        // with the modelled `InvalidInputException`, while a name outside that namespace earns
+        // the constraint clause over the value set the model declares.
+        let connection_type_refusal = crate::service::connection_types::connection_type_refusal(
             &state.lock(),
             CONNECTION_TYPE_MEMBER_PATH,
             &input.connection_input.connection_type,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::validation(message));
+        );
+        match connection_type_refusal {
+            None => {}
+            Some(crate::service::connection_types::ConnectionTypeRefusal::Absent(message)) => {
+                return Err(UpdateConnectionErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+            Some(crate::service::connection_types::ConnectionTypeRefusal::OutsideValueSet(
+                message,
+            )) => {
+                return Err(crate::scaffolded::Scaffolded::validation(message));
+            }
         }
         // Whether the caller may address this catalog at all is decided BEFORE the
         // connection lookup: any id but this account's names another account's catalog,

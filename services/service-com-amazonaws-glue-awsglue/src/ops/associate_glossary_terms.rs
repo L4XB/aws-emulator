@@ -40,10 +40,10 @@
 //! A request that names an `IterableFormName` targets an item inside one of the asset's
 //! iterable forms: a name outside the set this catalog supports
 //! ([`crate::state::SUPPORTED_ITERABLE_FORMS`]) names no iterable form at all and is refused as
-//! invalid input naming that set, while a SUPPORTED name is a target no asset carries and is
-//! refused with the modelled miss. An `AssetIdentifier` carrying no value at all is refused as
-//! invalid input too, because a value-less member names no asset
-//! ([`crate::state::asset_identifier_required_refusal`]).
+//! invalid input naming that set, while an `ItemIdentifier` that form holds no item under is
+//! refused with the modelled miss, naming the item it could not resolve. An `AssetIdentifier`
+//! carrying no value at all is refused as invalid input too, because a value-less member names
+//! no asset ([`crate::state::asset_identifier_required_refusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -299,13 +299,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at all, so the request itself is unservable and is refused with the modelled
         // `InvalidInputException` naming the supported set
         // (`crate::state::unknown_iterable_form_message`), the one way every operation of this
-        // surface that reads the member answers an unsupported name. A SUPPORTED name still has
-        // to be one the asset carries, and nothing writes an iterable form
-        // onto an asset — the model binds no operation that stores one, so every asset this
-        // store holds carries none — so such a request names an entity that does not exist
-        // and is refused with the same modelled miss the asset's own resolution answers with,
-        // in the one wording this surface refuses that target with
-        // (`crate::state::iterable_form_not_found_message`).
+        // surface that reads the member answers an unsupported name. A SUPPORTED name is a
+        // projection this catalog defines on every asset rather than a record a write puts
+        // there, so what is resolved inside it is the ITEM: an identifier the asset's form holds
+        // nothing under names an entity that does not exist and is refused with the same
+        // modelled miss the asset's own resolution answers with, NAMING THAT ITEM
+        // (`crate::state::item_not_found_refusal_message`). The item identifier is there for
+        // every such request: the pair check above has already established it.
         if let Some(iterable_form_name) = input.iterable_form_name.as_deref() {
             if !crate::state::is_supported_iterable_form(iterable_form_name) {
                 return Err(AssociateGlossaryTermsErrorModeled::InvalidInputException(
@@ -318,16 +318,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            return Err(AssociateGlossaryTermsErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::iterable_form_not_found_message(
-                        iterable_form_name,
-                        &input.asset_identifier,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
+            let item_identifier = input.item_identifier.as_deref().unwrap_or_default();
+            if !store
+                .asset_as_read(&region, &input.asset_identifier)
+                .is_some_and(|asset| {
+                    asset.holds_iterable_form_item(iterable_form_name, item_identifier)
+                })
+            {
+                return Err(AssociateGlossaryTermsErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::item_not_found_refusal_message(
+                            item_identifier,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
         }
 
         // The terms the request names are REFERENCES into another namespace, and an

@@ -14,6 +14,10 @@
 //! `AlreadyExistsException`, a `CatalogId` this emulator does not hold with
 //! `InvalidInputException`, and a catalog at its connection ceiling with
 //! `ResourceNumberLimitExceededException`; none of the three writes anything. So is a create
+//! whose `ConnectionType` names a custom connection type this account holds no registration
+//! under — one never registered and one a `DeleteConnectionType` removed alike — which is
+//! refused with `InvalidInputException` stating that the connection type does not exist
+//! ([`crate::service::connection_types`]). So is a create
 //! whose INLINE credentials are keyed by a key the connector of its type does not publish
 //! ([`crate::state::unpublished_credential_keys`]), which is refused with
 //! `InvalidInputException` and leaves no secret behind either.
@@ -196,14 +200,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // model declares — the custom types this account registered are part of it — so
         // `ConnectionType` is judged here rather than at the boundary (`skip_validation` on
         // `ConnectionInput`), against the set this account can use
-        // ([`crate::service::connection_types`]). The member path is the one the boundary's
-        // walk spells for a member of the submitted definition.
-        if let Some(message) = crate::service::connection_types::connection_type_refusal(
+        // ([`crate::service::connection_types`]). A name of the CUSTOM namespace this account
+        // holds no registration under names a connection type that is not there — the create
+        // resolves the type against that registry, as a read of one does — and is refused with
+        // the modelled `InvalidInputException`; only a name outside that namespace could have
+        // come from the value set the model declares, and that one earns the constraint clause
+        // over that set, at the member path the boundary's own walk spells for a member of the
+        // submitted definition.
+        let connection_type_refusal = crate::service::connection_types::connection_type_refusal(
             &state.lock(),
             CONNECTION_TYPE_MEMBER_PATH,
             &input.connection_input.connection_type,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::validation(message));
+        );
+        match connection_type_refusal {
+            None => {}
+            Some(crate::service::connection_types::ConnectionTypeRefusal::Absent(message)) => {
+                return Err(CreateConnectionErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+            Some(crate::service::connection_types::ConnectionTypeRefusal::OutsideValueSet(
+                message,
+            )) => {
+                return Err(crate::scaffolded::Scaffolded::validation(message));
+            }
         }
         // An id that is no Data Catalog id at all is refused on its spelling, ahead of the
         // authorization decision below (see `crate::state::invalid_data_catalog_id`).

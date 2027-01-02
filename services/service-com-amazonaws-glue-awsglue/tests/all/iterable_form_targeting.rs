@@ -11,9 +11,10 @@
 //!   at all and is refused with the operation's modelled `InvalidInputException` stating that
 //!   rule about the pair;
 //! * an `IterableFormName` outside the set this catalog supports names no iterable form at all,
-//!   so the request is refused as invalid input naming the supported set, while a SUPPORTED name
-//!   the asset does not carry is the modelled `EntityNotFoundException` — the one that mis-signals
-//!   nothing, because such a form could be written later;
+//!   so the request is refused as invalid input naming the supported set, while inside a
+//!   SUPPORTED form what is resolved is the ITEM — an identifier that form holds no item under is
+//!   the modelled `EntityNotFoundException` naming that item, the refusal that mis-signals
+//!   nothing, because such an item could be written later;
 //! * an attachment's content is held to the schema of a form type, so a write naming none is
 //!   refused rather than stored unchecked.
 //!
@@ -144,7 +145,8 @@ async fn one_half_of_the_iterable_form_target_is_refused_with_the_pairing_rule()
 }
 
 /// RULE: an `IterableFormName` outside the supported set is a bad REQUEST and names the set,
-/// while a supported name the asset does not carry is the surface's own miss.
+/// while inside a supported form the resolution is of the ITEM, so an identifier that form holds
+/// no item under is the surface's own miss, naming that item.
 #[tokio::test]
 async fn an_iterable_form_outside_the_supported_set_is_refused_as_invalid_input() {
     let router = emulator();
@@ -190,12 +192,12 @@ async fn an_iterable_form_outside_the_supported_set_is_refused_as_invalid_input(
             if *supported {
                 assert!(
                     error_code(&body).contains("EntityNotFoundException"),
-                    "case {case:?}: a supported form the asset does not carry is a miss, got \
+                    "case {case:?}: an item a supported form holds nothing under is a miss, got \
                      {body}"
                 );
                 assert_eq!(
                     error_message(&body),
-                    format!("Iterable form {form_name} not found on asset {asset}"),
+                    "Item 'column_1' not found",
                     "case {case:?}: unexpected miss wording, got {body}"
                 );
             } else {

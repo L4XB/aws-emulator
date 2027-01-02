@@ -898,7 +898,7 @@ pub fn is_supported_iterable_form(iterable_form_name: &str) -> bool {
 /// catalog does support, listed as [`SUPPORTED_ITERABLE_FORMS`] holds it. A name the catalog has
 /// no iterable form for at all makes the REQUEST unservable rather than naming an entity that
 /// might appear later, which is why this is the operation's invalid-input error and not the
-/// miss [`iterable_form_not_found_message`] words.
+/// miss [`item_not_found_refusal_message`] words.
 ///
 /// One copy, shared by every operation of this surface that reads the member, so none of them
 /// can disagree about how the one bad request is worded.
@@ -909,20 +909,25 @@ pub fn unknown_iterable_form_message(iterable_form_name: &str) -> String {
     )
 }
 
-/// The message this surface refuses a request that targets an item inside an iterable form
-/// an asset does not carry with: the value of that refusal's
-/// `EntityNotFoundException$Message`.
+/// The message this surface refuses a request that targets an item an asset's iterable form
+/// does not hold with: the value of that refusal's `EntityNotFoundException$Message`.
 ///
-/// Nothing writes an iterable form onto an asset — the model binds no operation that stores
-/// one, so every asset this store holds carries none — so a request naming a SUPPORTED form
-/// ([`is_supported_iterable_form`]) still names an entity that does not exist. The wording is
-/// pinned by no recording or doc, so it is derived from the request: it names the iterable form
-/// and the asset it was looked for on, which are its two variable parts.
+/// RECORDED template: the refusal is about the absent ITEM and names it — the fixed text
+/// `Item '`, the identifier the request asked for, and `' not found` — so a client holding a
+/// batch of identifiers can tell which one resolved to nothing. The identifier is its only
+/// variable part, echoed exactly as sent. A supported iterable form
+/// ([`is_supported_iterable_form`]) is a projection this catalog defines on every asset rather
+/// than a record a write puts there, so what such a request fails to resolve is the item inside
+/// it and never the form.
+///
+/// The per-item entry a BATCH read reports instead carries the fixed [`item_not_found_message`]
+/// and names the identifier in its own `ItemIdentifier` member, which is why the two are not
+/// one string: a refusal of the CALL has only its sentence to name the item in.
 ///
 /// One copy, shared by every operation of this surface that takes that target, so none of
 /// them can disagree about how the one miss is worded.
-pub fn iterable_form_not_found_message(iterable_form_name: &str, asset_identifier: &str) -> String {
-    format!("Iterable form {iterable_form_name} not found on asset {asset_identifier}")
+pub fn item_not_found_refusal_message(item_identifier: &str) -> String {
+    format!("Item '{item_identifier}' not found")
 }
 
 /// How many forms one asset may hold.
@@ -1021,8 +1026,8 @@ pub struct AssetEntry {
     /// EMPTY for every asset this store holds, and not because a reader says so: the model
     /// binds no operation that writes an iterable form, or an item inside one, onto an asset
     /// — `PutAsset` sets `Forms` and nothing else, and the operations that TARGET an item
-    /// refuse because the form is not there
-    /// ([`iterable_form_not_found_message`]) — so no write has ever put an entry in this map.
+    /// refuse because the item is not there
+    /// ([`item_not_found_refusal_message`]) — so no write has ever put an entry in this map.
     /// It is held on the record that owns those items all the same, because it is what the
     /// readers of them READ: the asset's own projection ([`Self::iterable_forms_map`]), the
     /// batch read of the items inside one form ([`Self::iterable_form_items`]) and the
@@ -1152,6 +1157,23 @@ impl AssetEntry {
         self.iterable_forms
             .get(iterable_form_name)
             .map(|form| &form.items)
+    }
+
+    /// Whether the iterable form `iterable_form_name` of this asset holds an item under
+    /// `item_identifier`.
+    ///
+    /// The ONE resolution of the item a request TARGETS ("the identifier of the item within the
+    /// iterable form"), so the attachment write, the attachment delete and the two glossary
+    /// term operations agree about which targets resolve — and the same reading of the items of
+    /// a form the batch read of several of them takes ([`Self::iterable_form_items`]), so an
+    /// identifier one of them resolves is one the others resolve too.
+    pub fn holds_iterable_form_item(
+        &self,
+        iterable_form_name: &str,
+        item_identifier: &str,
+    ) -> bool {
+        self.iterable_form_items(iterable_form_name)
+            .is_some_and(|items| items.contains_key(item_identifier))
     }
 
     /// The items of the iterable form `iterable_form_name` as an ENUMERATION of them reports

@@ -44,8 +44,8 @@
 //!
 //! That last point is what separates this read from the operations that TARGET an item inside
 //! an iterable form — the attachment write, the attachment delete and the two glossary term
-//! operations — which address that item as the resource they act on and so refuse a SUPPORTED
-//! form the asset does not carry: this one is handed a list of identifiers to report on and a
+//! operations — which address that item as the resource they act on and so refuse an identifier
+//! the form holds no item under: this one is handed a list of identifiers to report on and a
 //! member to report each miss in.
 //!
 //! No asset carries an iterable form yet: the model binds no operation that WRITES one, which
@@ -296,8 +296,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A SUPPORTED form name the asset carries nothing under is no refusal here either, which
         // is what separates this read from the operations that TARGET an item inside an iterable
         // form — the attachment write, the attachment delete and the two glossary term
-        // operations — which address that item as the resource they act on and so refuse a form
-        // the asset does not carry (`crate::state::iterable_form_not_found_message`): this one is
+        // operations — which address that item as the resource they act on and so refuse an
+        // identifier that resolves to no item (`crate::state::item_not_found_refusal_message`):
+        // this one is
         // handed a list of identifiers to report on and a member to report each miss in.
         //
         // An identifier that names no item of that form is reported in `Errors` — "the list of

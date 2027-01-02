@@ -274,8 +274,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modelled `EntityNotFoundException`, worded the one way the catalog's asset surface
         // words a miss (`crate::state::asset_not_found_message`). A request whose asset and
         // whose form type are both absent therefore reports the ASSET, the resource it
-        // addressed.
-        if store.asset(&input.asset_identifier).is_none() {
+        // addressed. The record is resolved ONCE here and is the one the item target below is
+        // judged against.
+        let Some(asset) = store.asset(&input.asset_identifier) else {
             return Err(PutAttachmentErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::asset_not_found_message(
@@ -285,7 +286,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
-        }
+        };
 
         // An attachment that names an ITEM targets that item inside one of the asset's
         // iterable forms, so the item is part of what the request ADDRESSES and is resolved
@@ -294,11 +295,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::is_supported_iterable_form`) names no iterable form at all, so the
         // request itself is unservable and is refused with the modelled
         // `InvalidInputException` naming the supported set
-        // (`crate::state::unknown_iterable_form_message`); a SUPPORTED name still has to be
-        // one the asset carries, and nothing writes an iterable form onto an asset, so such
-        // a request names an entity that does not exist and is refused with the modelled
-        // miss, in the one wording this surface refuses that target with
-        // (`crate::state::iterable_form_not_found_message`).
+        // (`crate::state::unknown_iterable_form_message`). A SUPPORTED name is a projection
+        // this catalog defines on every asset rather than a record a write puts there, so what
+        // is resolved inside it is the ITEM: an identifier the asset's form holds nothing under
+        // names an entity that does not exist and is refused with the modelled miss NAMING THAT
+        // ITEM (`crate::state::item_not_found_refusal_message`), the one wording this surface
+        // refuses an absent item with. The item identifier is there for every such request:
+        // the two members name one target together, which the pair check above has already
+        // established.
         if let Some(iterable_form_name) = input.iterable_form_name.as_deref() {
             if !crate::state::is_supported_iterable_form(iterable_form_name) {
                 return Err(PutAttachmentErrorModeled::InvalidInputException(
@@ -311,16 +315,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            return Err(PutAttachmentErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::iterable_form_not_found_message(
-                        iterable_form_name,
-                        &input.asset_identifier,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
+            let item_identifier = input.item_identifier.as_deref().unwrap_or_default();
+            if !asset.holds_iterable_form_item(iterable_form_name, item_identifier) {
+                return Err(PutAttachmentErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::item_not_found_refusal_message(
+                            item_identifier,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
         }
 
         // "The identifier of the form type for this attachment": the attachment's content is

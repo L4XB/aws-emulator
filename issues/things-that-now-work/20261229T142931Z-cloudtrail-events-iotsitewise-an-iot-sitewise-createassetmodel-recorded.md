@@ -39,3 +39,30 @@ Actual: the queue stays empty across the whole polling window (the check retries
 3. events.put_targets(Rule=<r>, Targets=[{"Id":"queue","Arn":<queue arn>}]) — observe FailedEntryCount 0.
 4. iotsitewise.create_asset_model(assetModelName="<prefix>-0", assetModelDescription="...") — observe 202 with assetModelStatus.state "CREATING".
 5. Poll sqs.receive_message(QueueUrl=<q>, MaxNumberOfMessages=10, WaitTimeSeconds=1) repeatedly. Observe: no message ever arrives, instead of one AWS API Call via CloudTrail event naming the model.
+
+## Resolution
+
+The IoT SiteWise side of this report is closed. The service served NONE of its calls through the
+shared management-event recorder, so no record of `iotsitewise.amazonaws.com` existed for event
+history to report, for a trail to deliver or for the default-bus fan-out to publish. All 151 of its
+modelled operations but `InvokeAssistant` — which answers an event-stream body and so has no typed
+operation seam to wrap — are now served through that recorder
+(`services/service-com-amazonaws-iotsitewise-awsiotsitewise/src/service/management_events.rs`), each
+call recorded under `iotsitewise.amazonaws.com` with the Region it was signed for, the account it
+was served for, the operation's own `readOnly`, its parameters and what a mutating call answered.
+The record is pinned over a table of served and refused calls by that crate's own
+`tests/all/management_event_recording.rs`, and the event published from it is driven end to end —
+logging trail, default-bus rule, SQS target, envelope and CloudTrail record, `responseElements`
+carrying `assetModelStatus.state` `CREATING` included — by
+`core/router/tests/all/cloudtrail_iotsitewise_api_call_events.rs`.
+
+The replayed check for this trace is still cut at its 60 s cap. The delivery it waits for is
+CloudTrail's, which AWS makes only while a trail of the account is logging management events, and
+the check's own steps (above) create no trail: the account it was recorded against already had one.
+That residual is the SHARED delivery leg rather than anything of this service — the same check times
+out for services whose recorder has been in place for some time, which
+`issues/things-that-do-not-work/20261231T172952Z-cloudtrail-events-mq-an-amazon-mq-createconfiguration-call.md`
+(Amazon MQ) and
+`issues/things-that-do-not-work/20270101T073514Z-cloudtrail-events-keyspaces-a-createkeyspace-is-still-never.md`
+(Amazon Keyspaces) report. A fixer reaching that leg should read those rather than re-file this
+service.

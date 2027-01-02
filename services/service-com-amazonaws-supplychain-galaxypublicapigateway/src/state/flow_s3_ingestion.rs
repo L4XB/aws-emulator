@@ -29,10 +29,14 @@
 //! takes the flow away, so what a reporting call answers is what that task has already
 //! recorded.
 //!
-//! That same task is what WRITES the objects a flow's S3 target is owed
-//! ([`super::flow_target_write`]): writing one is a call into Amazon S3, which only a holder of
-//! the in-process transport can await, so a flow whose target is an S3 one is followed here
-//! whether or not it reads an S3 source at all.
+//! That same task is what CARRIES OUT what a run's success owes the flow's target
+//! ([`super::flow_target_write`]): the OBJECT an S3 target receives, because writing one is a
+//! call into Amazon S3 and only a holder of the in-process transport can await it, and the LOAD
+//! a data-lake dataset target takes, because making one begins a run of every flow reading that
+//! dataset and a run begins here rather than on whichever call ran the clock's pass. So a flow
+//! whose target is either of those is followed here whether or not it reads an S3 source at all
+//! — which is what carries a chain of flows joined through one dataset, each run beginning the
+//! next, with no client polling anything.
 
 use ::std::sync::Arc;
 use ::std::time::{Duration, SystemTime};
@@ -229,9 +233,9 @@ impl ServiceState {
     }
 }
 
-/// Follow the S3 sources of flow `flow_name` of `instance_id`, beginning a run for each object
-/// that comes to sit under one of them and writing each object its S3 target comes to be owed,
-/// for as long as that flow exists.
+/// Follow flow `flow_name` of `instance_id`: beginning a run for each object that comes to sit
+/// under one of its S3 sources, making each load and writing each object its target comes to be
+/// owed, for as long as that flow exists.
 ///
 /// Returns at once: the following is work the flow OWES for the rest of its life, and the
 /// objects it reads belong to another service, which the call that starts this cannot wait on
@@ -252,8 +256,9 @@ pub fn watch_flow_s3_sources<Eng: Send + Sync + 'static>(
     })
 }
 
-/// What a flow WRITE owes the Amazon S3 ends of the flow it just stored: a flow that READS an
-/// S3 source, or WRITES an S3 target, is followed from now on, and one with neither end in S3 is
+/// What a flow WRITE owes the ends of the flow it just stored: a flow that READS an S3 source, or
+/// whose target is owed the work a run's success makes — an object written into Amazon S3, or a
+/// load made into a data-lake dataset — is followed from now on, and one owed none of those is
 /// followed no longer.
 ///
 /// Called with the store already held, which is what makes the decision and the registration
@@ -268,7 +273,10 @@ pub fn watch_written_flow<Eng: Send + Sync + 'static>(
     let reads_objects = store
         .flow_s3_sources(instance_id, flow_name)
         .is_some_and(|sources| !sources.is_empty());
-    if !reads_objects && !store.flow_writes_objects(instance_id, flow_name) {
+    if !reads_objects
+        && !store.flow_writes_objects(instance_id, flow_name)
+        && !store.flow_loads_dataset(instance_id, flow_name)
+    {
         store.abort_flow_watcher(instance_id, flow_name);
         return;
     }
@@ -281,14 +289,16 @@ pub fn watch_written_flow<Eng: Send + Sync + 'static>(
     store.register_flow_watcher(flow_key(instance_id, flow_name), task);
 }
 
-/// One round after another: the transitions the clock owes this flow's runs, what the flow's
-/// sources hold now, the runs the objects there are owed, and the objects the flow's own S3
-/// target has come to be owed — until the flow is gone, or has no end in Amazon S3 any more.
+/// One round after another: the transitions the clock owes this flow's runs, the loads and
+/// objects its settled runs owe its target, what the flow's sources hold now, and the runs the
+/// objects there are owed — until the flow is gone, or its definition leaves it owed none of
+/// that.
 ///
 /// The store guard is taken twice per source and held across no await: the listing is made
-/// with nothing locked, and the runs the answer owes are recorded under the guard. The writes
-/// the flow's target is owed are TAKEN under the guard and made with nothing locked, for the
-/// same reason.
+/// with nothing locked, and the runs the answer owes are recorded under the guard. The loads a
+/// dataset target is owed are MADE under the guard, which is where they begin the runs they owe
+/// the flows reading that dataset; the writes an S3 target is owed are TAKEN under the guard and
+/// made with nothing locked, since each is a call into another service.
 ///
 /// The wait between rounds grows from [`SOURCE_POLL_PAUSE`] towards [`IDLE_POLL_PAUSE`] while
 /// a round neither begins a run nor writes an object, and drops back as soon as one does, so a
@@ -313,13 +323,18 @@ async fn follow<Eng: Send + Sync + 'static>(
         // so it is a property of the flow rather than of whichever call last wrote it. Which
         // END of the flow is in Amazon S3 is read under the same guard, so a round acts on the
         // definition as it stands now.
-        let (region, sources, writes_objects) = {
+        let (region, sources, writes_objects, loads_dataset, loaded) = {
             let mut store = state.lock();
             // The clock's own work first: a run of this flow whose terminal status was owed
             // before this round is owed it whether or not anybody called, and what that
-            // settlement leaves for this round to carry out is the write its target is owed.
+            // settlement leaves for this round to carry out is the work its target is owed.
             // Reading it here is what makes a pipeline run through without a client polling it.
             store.materialize_due_transitions(SystemTime::now());
+            // The loads this flow's settled runs owe its dataset target, MADE here: each is a
+            // change at the data of that dataset and so begins one run of each flow of the
+            // instance reading it, which is why it is made by this following rather than by the
+            // call that happened to settle the run.
+            let loaded = store.load_due_flow_target_datasets(instance_id, flow_name);
             match store.flow_s3_following(instance_id, flow_name) {
                 // A flow that is gone — deleted, or taken with its instance — owes nothing
                 // further, which is how the delete stops this task.
@@ -328,13 +343,16 @@ async fn follow<Eng: Send + Sync + 'static>(
                     region,
                     sources,
                     store.flow_writes_objects(instance_id, flow_name),
+                    store.flow_loads_dataset(instance_id, flow_name),
+                    loaded,
                 ),
             }
         };
         let region = region.as_str();
-        // A flow with no end in Amazon S3 at all has nothing to list and nothing to write: an
-        // update may have taken both away, and then this task is owed nothing further.
-        if sources.is_empty() && !writes_objects {
+        // A flow owed none of this round's work at all has nothing to list, nothing to load and
+        // nothing to write: an update may have taken every such end away, and then this task is
+        // owed nothing further.
+        if sources.is_empty() && !writes_objects && !loads_dataset {
             return;
         }
         let mut began = 0;
@@ -371,7 +389,7 @@ async fn follow<Eng: Send + Sync + 'static>(
         // owe this flow's S3 target, which is where their data belongs once they succeeded.
         let written =
             write_due_flow_target_objects(&state, callback, region, instance_id, flow_name).await;
-        pause = if began > 0 || written > 0 {
+        pause = if began > 0 || written > 0 || loaded > 0 {
             SOURCE_POLL_PAUSE
         } else {
             (pause * 2).min(IDLE_POLL_PAUSE)

@@ -138,7 +138,8 @@ pub use flow_dataset_load::*;
 
 /// What a run that SUCCEEDED owes the flow's TARGET: the object an S3 target receives, and the
 /// LOAD a data-lake dataset target takes — which is a change at that dataset's data, and so
-/// begins one run of each flow reading it, whichever loader made it.
+/// begins one run of each flow reading it, whichever loader made it. Both are RECORDED at the
+/// settlement and made by the task following the flow.
 mod flow_target_write;
 pub use flow_target_write::*;
 
@@ -2048,6 +2049,19 @@ pub struct ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// and makes it. Bounded at the one site that records one, and dropped with the flow
     /// ([`Self::drop_flow_target_object_writes`]) and with its instance.
     pub flow_target_object_writes: VecDeque<FlowTargetObjectWrite>,
+    /// The loads the data-lake dataset targets of this store's flows are OWED: one per run that
+    /// has settled and whose data has not been loaded into its target yet, in the order those
+    /// runs settled.
+    ///
+    /// Held beside the records for the same reason as [`Self::flow_target_object_writes`], and
+    /// taken by the same task: making a load BEGINS one run of each flow reading the loaded
+    /// dataset ([`Self::begin_flow_runs_for_dataset_load`]), and a run is begun by a write or by
+    /// the flow's own following, never by a call that merely reports what the store already
+    /// holds — so the settlement RECORDS what the target is owed and the flow's own task takes
+    /// it ([`Self::take_flow_target_dataset_loads`]) and makes it. Bounded at the one site that
+    /// records one, and dropped with the flow ([`Self::drop_flow_target_dataset_loads`]) and with
+    /// its instance.
+    pub flow_target_dataset_loads: VecDeque<FlowTargetDatasetLoad>,
     /// The task FOLLOWING the S3 sources of one flow, for each flow that has any, keyed by
     /// the flow it follows ([`FlowKey`]).
     ///
@@ -2088,9 +2102,11 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     ///   ([`DataIntegrationFlowExecutionRecord::settle`]),
     ///   [`FLOW_EXECUTION_SETTLE_DELAY`] after it began — which is why a listing taken
     ///   straight after the flow write still reports the run `IN_PROGRESS`, and a client
-    ///   polling for it to finish converges; a run that settles has SUCCEEDED, so its data is
-    ///   at the flow's target from that instant ([`Self::write_settled_run_target`]), which is
-    ///   also where a dataset target's load begins the runs it owes the flows reading it;
+    ///   polling for it to finish converges; a run that settles has SUCCEEDED, so what its data
+    ///   owes the flow's target is recorded from that instant
+    ///   ([`Self::write_settled_run_target`]) for the flow's own following to carry out, which
+    ///   is where a dataset target's load is made and where the runs that load owes the flows
+    ///   reading it begin;
     /// * the END of a send token's lifetime ([`EVENT_IDEMPOTENCY_TOKEN_LIFETIME`] after the
     ///   send that used it), which is why a token presented past it names no event any more
     ///   and its send is recorded as a fresh one.
@@ -2157,11 +2173,12 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// [`Self::next_flow_run_settlement`] naming the earliest instant still pending — `None`
     /// once every stored run has settled, which is what keeps later calls off this pass.
     ///
-    /// A run that settles has SUCCEEDED, so its data is at the flow's target from that instant
-    /// ([`Self::write_settled_run_target`]): the dataset a DATASET target names is loaded here
-    /// — which begins the runs that load owes the flows reading it — and the object an S3
-    /// target is owed is recorded for the flow's own task to write. This is the one place a run
-    /// reaches its terminal status, so each run's target is written exactly once.
+    /// A run that settles has SUCCEEDED, so what its data owes the flow's target is recorded
+    /// from that instant ([`Self::write_settled_run_target`]): the load a DATASET target takes
+    /// and the object an S3 target receives alike are recorded here for the flow's own following
+    /// to carry out ([`crate::state::flow_s3_ingestion`]), so no call that merely reports what
+    /// the store holds begins a run. This is the one place a run reaches its terminal status, so
+    /// each run's target is owed its work exactly once.
     fn settle_due_flow_runs(&mut self, now: SystemTime) {
         let mut next: Option<SystemTime> = None;
         // The runs this pass settled, named before anything is written: the writes below reach
@@ -2831,6 +2848,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             self.drop_flow_reads(instance_id, name);
             self.abort_flow_watcher(instance_id, name);
             self.drop_flow_target_object_writes(instance_id, name);
+            self.drop_flow_target_dataset_loads(instance_id, name);
         }
         removed
     }
@@ -2844,6 +2862,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         self.drop_instance_flow_reads(instance_id);
         self.abort_instance_flow_watchers(instance_id);
         self.drop_instance_target_object_writes(instance_id);
+        self.drop_instance_target_dataset_loads(instance_id);
     }
 
     /// The stored run `execution_id` of flow `flow_name` of instance `instance_id`, or

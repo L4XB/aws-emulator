@@ -13,11 +13,14 @@
 //! are ([`super::flow_s3_ingestion`]). All of them reach the store through the one site that
 //! records a run ([`ServiceState::begin_flow_run`]).
 //!
-//! This service's one loader of a dataset is `SendDataIntegrationEvent`, whose accepted event
-//! is loaded either into the dataset its own request names or into the dataset the service
-//! keeps for its event type ([`super::ENTITY_EVENT_DATASETS`]) — which is why
+//! This service's loaders of a dataset are `SendDataIntegrationEvent`, whose accepted event is
+//! loaded either into the dataset its own request names or into the dataset the service keeps
+//! for its event type ([`super::ENTITY_EVENT_DATASETS`]) — which is why
 //! [`ServiceState::event_loaded_dataset_arn`] answers for both and the runs follow from the
-//! load the send reported rather than from the event type.
+//! load the send reported rather than from the event type — and the run of a flow whose TARGET
+//! is a dataset, whose load the flow's own following makes
+//! ([`ServiceState::load_due_flow_target_datasets`]). A load is a load whichever of them made
+//! it, so both begin the runs it owes through this one site.
 
 use ::std::time::SystemTime;
 
@@ -109,6 +112,10 @@ impl ServiceState {
     /// instance and reads either admitted spelling of the identifier — so a flow of another
     /// instance reads nothing of this lake and begins nothing. A dataset this lake does not
     /// hold is no dataset to have been loaded, and begins nothing either.
+    ///
+    /// Called from a WRITE that loads a dataset (`SendDataIntegrationEvent`) and from the task
+    /// following the flow whose run loaded one ([`Self::load_due_flow_target_datasets`]) — never
+    /// from a call that merely reports what the store holds.
     pub fn begin_flow_runs_for_dataset_load(
         &mut self,
         instance_id: &str,

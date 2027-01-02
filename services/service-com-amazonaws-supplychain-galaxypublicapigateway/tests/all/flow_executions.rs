@@ -28,7 +28,9 @@
 //!   none at the write;
 //! * no REPORTING call begins a run, however often a client polls it — not even once the data
 //!   its flow's source names has appeared (what the arrival of an object under an S3 source's
-//!   prefix begins is `flow_s3_source_ingestion`'s subject);
+//!   prefix begins is `flow_s3_source_ingestion`'s subject), and not even where a run that
+//!   settles LOADS the dataset another flow of the instance reads: such a chain is carried by
+//!   the following each flow's own definition owes it, with no call made at all;
 //! * a dataset an end names by identifier is resolved against the data lake of the INSTANCE
 //!   the call addresses, so an identifier naming a dataset of another instance's lake
 //!   resolves to nothing — no `datasetId` on that end and no run over it — exactly as an
@@ -41,7 +43,7 @@
 //! from persisted records, which is what every assertion below pins.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -2361,5 +2363,242 @@ async fn a_reporting_call_begins_no_run_however_often_a_client_polls_it() {
         listed_again, begun_ids,
         "case \"the runs a client polls\": the runs a client reads must stay the runs the write \
          began, got {listed_again:?}"
+    );
+}
+
+/// How long a case waits for a chain of flows to have carried before it gives up.
+///
+/// Generous: the case looks again until the run population it is waiting for is there, so this
+/// bounds only how long a BROKEN emulator is waited for, and nothing here is asserted about how
+/// fast the host got there.
+const CHAIN_WITHIN: Duration = Duration::from_secs(60);
+
+/// How long one look waits before the next, so a case that is waiting is not spinning.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(50);
+
+/// The `executionId`s flow `flow` of `instance_id` holds IN THE STORE, in `executionId` order.
+fn stored_ids(emulator: &Emulator, instance_id: &str, flow: &str) -> Vec<String> {
+    emulator
+        .stored_runs(instance_id, flow)
+        .iter()
+        .map(|record| record.execution_id.clone())
+        .collect()
+}
+
+/// Look again until flow `flow` of `instance_id` holds at least `expected` runs IN THE STORE, or
+/// [`CHAIN_WITHIN`] passes.
+///
+/// The looking reads the STORE, never the service: a case that waited by polling a reporting
+/// call could not tell a chain the flows carried themselves from one the polling carried.
+async fn await_stored_runs(
+    emulator: &Emulator,
+    case: &str,
+    instance_id: &str,
+    flow: &str,
+    expected: usize,
+) -> Vec<String> {
+    let deadline = Instant::now() + CHAIN_WITHIN;
+    loop {
+        let held = stored_ids(emulator, instance_id, flow);
+        if held.len() >= expected {
+            return held;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {flow} to hold {expected} runs, got {held:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// RULE: a run is begun by a WRITE that points a flow at data this service already holds or by
+/// the following the flow's own definition owes it — which is what carries a run's data into the
+/// flow's target and, for a data-lake dataset target, makes the load that begins one run of each
+/// flow reading that dataset. So a chain of flows joined through the datasets they write carries
+/// on its own with NO call made at all, and a reporting call neither adds a run to the
+/// instance's population nor drops one from it.
+///
+/// The chain here has no end in Amazon S3 at all, so nothing but each flow's own following can
+/// carry it; the reads polled over it are the `@readonly` ones of this service's model
+/// (`smithy_query(query="operation", operation="ListDataIntegrationFlowExecutions,\
+/// GetDataIntegrationFlow,ListDataIntegrationFlows,GetDataLakeDataset,GetInstance,\
+/// ListInstances")`), each looked at twice so a call that begins a run on the first look and one
+/// that begins it on a later look both fail here.
+#[tokio::test]
+async fn a_chain_of_flows_joined_through_a_dataset_carries_with_no_reporting_call() {
+    let case = "two flows joined through the dataset the first writes";
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    emulator.given_namespace(&instance_id, "warehouse").await;
+    let orders = emulator
+        .given_dataset(&instance_id, "warehouse", "orders")
+        .await;
+    let staged = emulator
+        .given_dataset(&instance_id, "warehouse", "staged")
+        .await;
+    let archive = emulator
+        .given_dataset(&instance_id, "warehouse", "archive")
+        .await;
+
+    // The upstream flow reads one dataset and WRITES another: the records `orders` already holds
+    // are the one source change its own write sees, so that write begins exactly one run, and
+    // that run's success is a load of `staged`.
+    let (status, body) = emulator
+        .create_flow(
+            &instance_id,
+            "stage-orders",
+            flow_request_to_dataset(vec![dataset_source("orders", &orders)], &staged),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateDataIntegrationFlow for the upstream flow expected 200, got \
+         {status} with {body}"
+    );
+    let upstream = stored_ids(&emulator, &instance_id, "stage-orders");
+    assert_eq!(
+        upstream.len(),
+        1,
+        "case {case:?}: the upstream write begins one run over the dataset it came to read, got \
+         {upstream:?}"
+    );
+
+    // ... and the downstream flow reads the dataset the upstream writes, and writes a third: its
+    // own write sees the records `staged` already holds and begins one run of its own.
+    let (status, body) = emulator
+        .create_flow(
+            &instance_id,
+            "archive-staged",
+            flow_request_to_dataset(vec![dataset_source("staged", &staged)], &archive),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateDataIntegrationFlow for the downstream flow expected 200, got \
+         {status} with {body}"
+    );
+    let downstream = stored_ids(&emulator, &instance_id, "archive-staged");
+    assert_eq!(
+        downstream.len(),
+        1,
+        "case {case:?}: the downstream write begins one run over the dataset it came to read, \
+         got {downstream:?}"
+    );
+
+    // From here on NOTHING is called: the chain carries because each flow is followed, so the
+    // upstream run settles, loads the dataset the downstream reads, and that load begins one
+    // further run downstream. The waiting reads the store, so no reporting call is made at all.
+    let chained = await_stored_runs(&emulator, case, &instance_id, "archive-staged", 2).await;
+    assert_eq!(
+        chained.len(),
+        2,
+        "case {case:?}: the load the upstream run made begins one further run of the flow \
+         reading that dataset, got {chained:?}"
+    );
+    assert!(
+        chained.contains(&downstream[0]),
+        "case {case:?}: the run the downstream write began must still be held, got {chained:?} \
+         for {downstream:?}"
+    );
+    let carried = stored_ids(&emulator, &instance_id, "stage-orders");
+    assert_eq!(
+        carried, upstream,
+        "case {case:?}: nothing loaded the dataset the upstream reads, so it keeps the one run \
+         its write began, got {carried:?}"
+    );
+
+    // The population the chain settled on, which every read below must leave exactly as it is.
+    let settled_count = emulator.stored_instance_run_count(&instance_id);
+    assert_eq!(
+        settled_count,
+        3,
+        "case {case:?}: the chain owes one upstream run and two downstream ones, got \
+         {settled_count}"
+    );
+
+    let unheld_run = execution_id(9);
+    let rows: Vec<(&str, String, u16)> = vec![
+        (
+            "the upstream flow's run listing",
+            format!(
+                "/api-data/data-integration/instance/{instance_id}/data-integration-flows/\
+                 stage-orders/executions"
+            ),
+            200,
+        ),
+        (
+            "the downstream flow's run listing",
+            format!(
+                "/api-data/data-integration/instance/{instance_id}/data-integration-flows/\
+                 archive-staged/executions?maxResults=1"
+            ),
+            200,
+        ),
+        (
+            "a single-run read of an id the downstream flow holds no run under",
+            format!(
+                "/api-data/data-integration/instance/{instance_id}/data-integration-flows/\
+                 archive-staged/executions/{unheld_run}"
+            ),
+            404,
+        ),
+        (
+            "the downstream flow read",
+            format!(
+                "/api/data-integration/instance/{instance_id}/data-integration-flows/\
+                 archive-staged"
+            ),
+            200,
+        ),
+        (
+            "the instance's flow listing",
+            format!("/api/data-integration/instance/{instance_id}/data-integration-flows"),
+            200,
+        ),
+        (
+            "the read of the dataset the chain is joined through",
+            format!("/api/datalake/instance/{instance_id}/namespaces/warehouse/datasets/staged"),
+            200,
+        ),
+        (
+            "the instance read",
+            format!("/api/instance/{instance_id}"),
+            200,
+        ),
+        ("the instance listing", "/api/instance".to_string(), 200),
+    ];
+
+    for round in 1..=2 {
+        for (row, path, expected_status) in &rows {
+            let (status, body) = emulator.send("GET", path, None).await;
+            assert_eq!(
+                status, *expected_status,
+                "case {case:?} / {row:?} (look {round}): expected {expected_status}, got {status} \
+                 with {body}"
+            );
+            assert_eq!(
+                emulator.stored_instance_run_count(&instance_id),
+                settled_count,
+                "case {case:?} / {row:?} (look {round}): a reporting call must begin no run; it \
+                 answered {body}"
+            );
+            // ... and it drops none either: the runs a client has already read are still the
+            // runs it reads, whichever of them the instance's oldest is.
+            for (flow, expected) in [("stage-orders", &upstream), ("archive-staged", &chained)] {
+                let held = stored_ids(&emulator, &instance_id, flow);
+                assert_eq!(
+                    &held, expected,
+                    "case {case:?} / {row:?} (look {round}): {flow} must keep exactly the runs it \
+                     held, got {held:?}"
+                );
+            }
+        }
+    }
+
+    // What the client READS is that same population, reported through the listing itself.
+    let listed = emulator.listed_ids(&instance_id, "archive-staged", "").await;
+    assert_eq!(
+        listed, chained,
+        "case {case:?}: the listing reports the runs the chain began, got {listed:?}"
     );
 }

@@ -15,11 +15,14 @@
 //! chain.
 //!
 //! WHEN: at the run's SETTLEMENT ([`super::DataIntegrationFlowExecutionRecord::settle`]), the
-//! one instant the clock moves a run to its terminal status, and so exactly once per run. The
-//! dataset load is state and nothing else, so it is made there and then; the object is written
-//! by the task that holds this emulator's in-process transport ([`super::flow_s3_ingestion`]),
-//! which is the only place a call into another service can be awaited, so the settlement
-//! RECORDS the write that is owed ([`FlowTargetObjectWrite`]) and the task carries it out.
+//! one instant the clock moves a run to its terminal status, and so exactly once per run. What
+//! the target is owed is RECORDED there ([`FlowTargetObjectWrite`] for an S3 target,
+//! [`FlowTargetDatasetLoad`] for a dataset one) and CARRIED OUT by the task that follows the
+//! flow ([`super::flow_s3_ingestion`]) — the object because writing it is a call into another
+//! service, which only a holder of this emulator's in-process transport can await, and the
+//! dataset load because making it begins one run of each flow reading that dataset, and a run
+//! begins where the flow's own following records it rather than on whichever call happened to
+//! settle the run that owed it.
 //!
 //! WHAT THE OBJECT HOLDS: the records the run READ. A flow whose transformation is `NONE`
 //! carries its records through unchanged, so the object the target receives is the object the
@@ -60,6 +63,14 @@ use super::{
 /// run whose target stays empty — so the writes still to be made are always the most recent.
 const MAX_OWED_TARGET_OBJECT_WRITES: usize = MAX_FLOW_EXECUTIONS_PER_INSTANCE;
 
+/// How many loads this store holds, PER INSTANCE, for dataset targets that have not been loaded
+/// yet — [`MAX_OWED_TARGET_OBJECT_WRITES`] for the other kind of target, bounded for the same
+/// reason and on the same terms: a run owes at most one load, an entry is recorded when a run
+/// settles and taken when the flow's task makes it, and an entry recorded at the bound drops the
+/// oldest load owed BY THAT INSTANCE, traced, so one instance can neither grow this store without
+/// limit nor crowd out another's.
+const MAX_OWED_TARGET_DATASET_LOADS: usize = MAX_FLOW_EXECUTIONS_PER_INSTANCE;
+
 /// One write a settled run owes the S3 target of its flow: WHICH object the run read, and WHERE
 /// under the target that data goes.
 ///
@@ -81,6 +92,28 @@ pub struct FlowTargetObjectWrite {
     pub target_bucket: String,
     /// The object the target receives, under the folder the target's own `prefix` names.
     pub target_key: String,
+}
+
+/// One LOAD a settled run owes the data-lake dataset target of its flow: WHICH dataset the data
+/// of the run goes into, and WHEN that change at the dataset's data was made, which is the
+/// instant the run settled.
+///
+/// The dataset is resolved when the run settles, from the flow's definition as it stood then —
+/// so a flow pointed at another dataset afterwards does not move a load already owed — and the
+/// instant is kept with it, so the runs the load begins begin when the load was made rather than
+/// when the flow's task came round to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowTargetDatasetLoad {
+    /// The instance whose flow owes it — the flow is addressed through its instance, as every
+    /// resource of this store is.
+    pub instance_id: String,
+    /// The flow that owes it, so the task following that flow is the one that makes it.
+    pub flow_name: String,
+    /// The dataset the flow's `datasetTarget` names, in the spelling the flow's own
+    /// configuration carries ([`ServiceState::instance_dataset`] resolves either admitted form).
+    pub dataset_identifier: String,
+    /// The instant the run settled, which is the instant its data was at this target.
+    pub at: SystemTime,
 }
 
 /// The key the object read at `source_key` takes under an S3 target, for a source that reads the
@@ -112,12 +145,25 @@ impl ServiceState {
     ///
     /// Read from the flow's STORED definition, beside the question of which sources it reads
     /// ([`Self::flow_s3_sources`]), because both decide the same thing: whether this flow needs
-    /// the task that holds the in-process transport
+    /// the task that makes what its runs' successes owe
     /// ([`super::flow_s3_ingestion::watch_written_flow`]).
     #[must_use]
     pub fn flow_writes_objects(&self, instance_id: &str, flow_name: &str) -> bool {
         self.flow(instance_id, flow_name)
             .is_some_and(|flow| flow.target.target_type == FLOW_ENDPOINT_TYPE_S3)
+    }
+
+    /// Whether flow `flow_name` of `instance_id` LOADS a data-lake dataset — a flow whose target
+    /// is a DATASET one, which is therefore owed a load per run that succeeds.
+    ///
+    /// Asked for the same reason as [`Self::flow_writes_objects`], and read from the same stored
+    /// definition: a flow owed either kind of target work needs the task that carries it out, so
+    /// what its runs' successes owe is made by the flow's own following rather than by whichever
+    /// call happened to settle one of them.
+    #[must_use]
+    pub fn flow_loads_dataset(&self, instance_id: &str, flow_name: &str) -> bool {
+        self.flow(instance_id, flow_name)
+            .is_some_and(|flow| flow.target.target_type == FLOW_ENDPOINT_TYPE_DATASET)
     }
 
     /// Carry the data of the run of `flow_name` of `instance_id` that just settled at `at` — the
@@ -126,18 +172,21 @@ impl ServiceState {
     /// Called from the one site that settles a run — the clock's own pass over the runs — so a
     /// run's target is written exactly once: a run settles once, and nothing settles it again.
     ///
-    /// A DATASET target is LOADED here, which is a change at the data of that dataset and so
-    /// begins one run of each flow of this instance reading it
-    /// ([`Self::begin_flow_runs_for_dataset_load`]) — the same rule, and the same site, as the
-    /// load a send makes, because a load is a load whoever made it. A flow chained onto the
-    /// dataset a flow of its own instance writes therefore runs whenever that flow does. (A flow
-    /// whose target is its OWN source is a pipeline that feeds itself, exactly as it would be at
-    /// AWS: each run begins the next, one per [`super::FLOW_EXECUTION_SETTLE_DELAY`], and the
-    /// per-instance run cap is what keeps the store it grows bounded.)
+    /// Neither kind of target work is MADE here: this records what the target is owed — a
+    /// [`FlowTargetDatasetLoad`] for a DATASET target, a [`FlowTargetObjectWrite`] for an S3 one
+    /// — and the task following the flow ([`super::flow_s3_ingestion`]) takes it and carries it
+    /// out. The settlement is the clock's work and so is materialised by whichever call runs the
+    /// clock's pass ([`Self::materialize_due_transitions`]), including a reporting one, while
+    /// MAKING the load begins one run of each flow reading the loaded dataset
+    /// ([`Self::begin_flow_runs_for_dataset_load`]) — and a run is begun by a write or by a
+    /// flow's own following, never by a call that merely reports. A flow chained onto the dataset
+    /// a flow of its own instance writes therefore still runs whenever that flow does, through
+    /// that following. (A flow whose target is its OWN source is a pipeline that feeds itself,
+    /// exactly as it would be at AWS: each run begins the next, one per
+    /// [`super::FLOW_EXECUTION_SETTLE_DELAY`], and the per-instance run cap is what keeps the
+    /// store it grows bounded.)
     ///
-    /// An S3 target is owed an OBJECT, which this records for the flow's own task to write
-    /// ([`FlowTargetObjectWrite`]); the module's own documentation states which runs carry data
-    /// an object can hold at all.
+    /// The module's own documentation states which runs carry data an object can hold at all.
     pub fn write_settled_run_target(
         &mut self,
         instance_id: &str,
@@ -147,7 +196,7 @@ impl ServiceState {
     ) {
         // Read from the flow's STORED definition — the target a run writes is the one the flow
         // names, never one a caller handed the run — and cloned, so the store is no longer
-        // borrowed when the load below begins the runs it owes.
+        // borrowed when what the target is owed is recorded below.
         let Some(flow) = self.flow(instance_id, flow_name) else {
             return;
         };
@@ -163,11 +212,13 @@ impl ServiceState {
 
         if target.target_type == FLOW_ENDPOINT_TYPE_DATASET {
             if let Some(configuration) = target.dataset_target.as_ref() {
-                self.begin_flow_runs_for_dataset_load(
-                    instance_id,
-                    &configuration.dataset_identifier,
+                let owed = FlowTargetDatasetLoad {
+                    instance_id: instance_id.to_string(),
+                    flow_name: flow_name.to_string(),
+                    dataset_identifier: configuration.dataset_identifier.clone(),
                     at,
-                );
+                };
+                self.record_owed_target_dataset_load(owed);
             }
             return;
         }
@@ -272,6 +323,101 @@ impl ServiceState {
     /// by.
     pub fn drop_instance_target_object_writes(&mut self, instance_id: &str) {
         self.flow_target_object_writes
+            .retain(|owed| owed.instance_id != instance_id);
+    }
+
+    /// Record the load `owed` names, bounded per instance exactly as a recorded object write is.
+    ///
+    /// The one site that records a load a settled run owes its dataset target, so the instance's
+    /// own owed loads make room for this one and neither this instance nor another can grow the
+    /// store without limit. Dropping one is traced — the run that owed it has already reported
+    /// its success, and the dataset will not take that load.
+    fn record_owed_target_dataset_load(&mut self, owed: FlowTargetDatasetLoad) {
+        while self.owed_target_dataset_load_count(&owed.instance_id) >= MAX_OWED_TARGET_DATASET_LOADS
+        {
+            let Some(position) = self
+                .flow_target_dataset_loads
+                .iter()
+                .position(|held| held.instance_id == owed.instance_id)
+            else {
+                break;
+            };
+            if let Some(dropped) = self.flow_target_dataset_loads.remove(position) {
+                ::tracing::warn!(
+                    flow = %dropped.flow_name,
+                    dataset = %dropped.dataset_identifier,
+                    "this instance owes more target loads than this store holds, so the oldest \
+                     of them is dropped and its dataset takes no load"
+                );
+            }
+        }
+        self.flow_target_dataset_loads.push_back(owed);
+    }
+
+    /// How many loads `instance_id` owes the dataset targets of its flows — what
+    /// [`MAX_OWED_TARGET_DATASET_LOADS`] caps, counted over the span of the queue that instance's
+    /// entries occupy.
+    #[must_use]
+    pub fn owed_target_dataset_load_count(&self, instance_id: &str) -> usize {
+        self.flow_target_dataset_loads
+            .iter()
+            .filter(|held| held.instance_id == instance_id)
+            .count()
+    }
+
+    /// MAKE the loads the settled runs of flow `flow_name` of `instance_id` owe its dataset
+    /// target, and report how many runs they began.
+    ///
+    /// Called from the task following that flow, under the store guard: a load is state and
+    /// nothing else, so it needs nothing awaited — what it needs is to be made where a run may
+    /// BEGIN, which is the flow's own following rather than whichever call ran the clock's pass
+    /// over the runs. Each load is taken rather than read, so one settled run loads its target
+    /// once however many rounds that task makes, and is made AT the instant its run settled, so
+    /// the runs it begins begin when the load was made.
+    pub fn load_due_flow_target_datasets(&mut self, instance_id: &str, flow_name: &str) -> usize {
+        let owed = self.take_flow_target_dataset_loads(instance_id, flow_name);
+        let mut began = 0;
+        for load in owed {
+            began += self.begin_flow_runs_for_dataset_load(
+                instance_id,
+                &load.dataset_identifier,
+                load.at,
+            );
+        }
+        began
+    }
+
+    /// TAKE the loads flow `flow_name` of `instance_id` owes its dataset target, in the order
+    /// their runs settled — the dataset-target counterpart of
+    /// [`Self::take_flow_target_object_writes`], taken for the same reason.
+    pub fn take_flow_target_dataset_loads(
+        &mut self,
+        instance_id: &str,
+        flow_name: &str,
+    ) -> Vec<FlowTargetDatasetLoad> {
+        let mut taken = Vec::new();
+        self.flow_target_dataset_loads.retain(|owed| {
+            if owed.instance_id == instance_id && owed.flow_name == flow_name {
+                taken.push(owed.clone());
+                return false;
+            }
+            true
+        });
+        taken
+    }
+
+    /// Forget the loads flow `flow_name` of `instance_id` owed — what the DELETE of that flow
+    /// does, a flow that is gone loading nothing further.
+    pub fn drop_flow_target_dataset_loads(&mut self, instance_id: &str, flow_name: &str) {
+        self.flow_target_dataset_loads
+            .retain(|owed| owed.instance_id != instance_id || owed.flow_name != flow_name);
+    }
+
+    /// [`Self::drop_flow_target_dataset_loads`] for every flow of `instance_id` — what the
+    /// removal of an instance does, since a flow does not outlive the instance it is addressed
+    /// by.
+    pub fn drop_instance_target_dataset_loads(&mut self, instance_id: &str) {
+        self.flow_target_dataset_loads
             .retain(|owed| owed.instance_id != instance_id);
     }
 }

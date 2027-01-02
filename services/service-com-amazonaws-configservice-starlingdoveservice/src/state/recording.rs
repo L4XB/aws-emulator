@@ -119,10 +119,10 @@ impl ObservedResources {
 /// as many reads as the account holds resources — and every report whose answer is read
 /// from that observation ([`materialise_recorded_types`]) would cost it again, which is a
 /// Config read whose latency grows without bound with the size of the account it is made
-/// in. A resource the inventory holds no item for is read whatever this says — it is the
-/// resource a client that has just created one is waiting for, and there is no item to
-/// answer from — while the already-recorded ones take turns
-/// ([`ComAmazonawsConfigserviceStarlingdoveserviceState::observation_resumes_after`]).
+/// in. The already-recorded resources therefore take turns
+/// ([`ComAmazonawsConfigserviceStarlingdoveserviceState::observation_resumes_after`]), and
+/// so do the resources the inventory holds no item for yet
+/// ([`NEW_RESOURCES_READ_PER_OBSERVATION`]).
 ///
 /// CHOSEN, and generous against the accounts this emulator's own suites hold: an account
 /// holding no more resources of a type than this is observed in full by every observation,
@@ -132,16 +132,43 @@ impl ObservedResources {
 /// configuration item within minutes of a change") rather than a read nobody can afford.
 pub const RESOURCES_REFRESHED_PER_OBSERVATION: usize = 20;
 
-/// Which of the resources ONE observation of a type finds it READS in full: every resource
-/// the inventory holds no configuration item for, and the turn's worth of already-recorded
-/// ones ([`RESOURCES_REFRESHED_PER_OBSERVATION`]).
+/// How many resources the inventory holds NO configuration item for yet one observation of
+/// a type reads.
+///
+/// The companion of [`RESOURCES_REFRESHED_PER_OBSERVATION`], and bounded for the same
+/// reason: a resource's configuration item is read from the owning service one resource at
+/// a time, so an observation that read EVERY resource new to the inventory would cost as
+/// many reads as the account holds resources it has not recorded yet — which in an account
+/// holding more than a handful is more than the bound the observation is given
+/// ([`INLINE_PASS_ANSWERS_WITHIN`], [`PASS_ANSWERS_WITHIN`]), so the observation is cut off
+/// by that bound instead of finishing inside it: the read that performed it then spends the
+/// whole bound and still answers without the resources it did not reach.
+///
+/// The resources new to the inventory are therefore read in TURNS as well: an observation
+/// takes this many of them, in the order the type's own listing reports them, and the ones
+/// it did not take are read by the observations that follow — the recorder keeps recording,
+/// so the next pass falls due a fraction of a second later
+/// ([`RECORDING_PASS_DUE_AFTER`]) and takes the next of them, which is how the inventory of
+/// a big account is recorded without any one observation costing it. A read ABOUT named
+/// resources is bounded by nothing here ([`ObservationPlan::everything`]): those resources
+/// are what the request is about, and there are as many of them as the request named.
+///
+/// CHOSEN, like its companion, and generous against the accounts this emulator's own suites
+/// hold: an account with no more unrecorded resources of a type than this records them all
+/// in one observation, so nothing about a small account changes.
+pub const NEW_RESOURCES_READ_PER_OBSERVATION: usize = 20;
+
+/// Which of the resources ONE observation of a type finds it READS in full: the turn's worth
+/// of the resources new to the inventory ([`NEW_RESOURCES_READ_PER_OBSERVATION`]), and the
+/// turn's worth of the already-recorded ones ([`RESOURCES_REFRESHED_PER_OBSERVATION`]).
 ///
 /// A resource the plan does not read is still SPOKEN ABOUT by the observation — the listing
 /// that reported it is read in full, so a resource that went away is still seen to be gone —
-/// it is simply not re-read, which is the same thing to the write behind it as a resource
+/// it is simply not read, which is the same thing to the write behind it as a resource
 /// whose own read could not be answered ([`ObservedResources::unread`]): its held item
-/// stands, and it is reported neither as recorded again nor as gone.
-#[derive(Debug, Default)]
+/// stands (a resource new to the inventory has none, so nothing is recorded for it yet), and
+/// it is reported neither as recorded again nor as gone.
+#[derive(Debug)]
 pub struct ObservationPlan {
     /// The ids of the resources of this type the inventory already holds an item for.
     ///
@@ -152,21 +179,61 @@ pub struct ObservationPlan {
     held: BTreeSet<String>,
     /// The ids of the held resources this observation re-reads.
     refresh: BTreeSet<String>,
+    /// How many resources NEW to the inventory this observation reads
+    /// ([`NEW_RESOURCES_READ_PER_OBSERVATION`]).
+    new_reads: usize,
+    /// The resources new to the inventory this observation has taken a turn for.
+    ///
+    /// Which resources are new to the inventory is known only once the type has been LISTED,
+    /// and the listing is read with the store's guard released, so this observation's turn
+    /// is spent as it walks that listing rather than decided with the rest of the plan.
+    /// Remembering the ids — instead of counting them — is what makes asking about one
+    /// resource twice cost one turn.
+    new_reads_taken: ::std::sync::Mutex<BTreeSet<String>>,
 }
 
 impl ObservationPlan {
     /// The plan that reads every resource of the type in full: nothing is held, so nothing
-    /// is deferred. What an observation about NAMED resources uses — the request is about
-    /// those resources, so they are read whatever the inventory holds for them.
+    /// is deferred, and no turn bounds the resources new to the inventory. What an
+    /// observation about NAMED resources uses — the request is about those resources, so
+    /// they are read whatever the inventory holds for them.
     #[must_use]
     pub fn everything() -> Self {
-        Self::default()
+        Self::reading(BTreeSet::new(), BTreeSet::new(), usize::MAX)
     }
 
-    /// Whether this observation re-reads the resource `resource_id`.
+    /// The plan that re-reads `refresh` of the resources `held` and reads `new_reads` of the
+    /// resources the inventory holds no item for.
+    fn reading(held: BTreeSet<String>, refresh: BTreeSet<String>, new_reads: usize) -> Self {
+        Self {
+            held,
+            refresh,
+            new_reads,
+            new_reads_taken: ::std::sync::Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    /// Whether this observation reads the resource `resource_id`, TAKING that resource's
+    /// turn when it does: a resource the inventory already holds an item for is re-read when
+    /// this observation's window covers it, and one it holds none for is read while this
+    /// observation's turn for new resources lasts.
     #[must_use]
     pub fn reads(&self, resource_id: &str) -> bool {
-        !self.held.contains(resource_id) || self.refresh.contains(resource_id)
+        if self.held.contains(resource_id) {
+            return self.refresh.contains(resource_id);
+        }
+        let mut taken = self
+            .new_reads_taken
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner);
+        if taken.contains(resource_id) {
+            return true;
+        }
+        if taken.len() >= self.new_reads {
+            return false;
+        }
+        taken.insert(resource_id.to_string());
+        true
     }
 }
 
@@ -1057,7 +1124,11 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             }
         }
         let refresh: BTreeSet<String> = window.into_iter().collect();
-        ObservationPlan { held, refresh }
+        // The resources the inventory holds no item for take turns as well
+        // ([`NEW_RESOURCES_READ_PER_OBSERVATION`]); which ones they are is known only once
+        // the type has been listed, so this observation's turn is a budget it spends as it
+        // walks that listing.
+        ObservationPlan::reading(held, refresh, NEW_RESOURCES_READ_PER_OBSERVATION)
     }
 
     /// Record what a pass OBSERVED for one resource type: a configuration item per
@@ -1449,9 +1520,9 @@ async fn run_recording_pass<Eng: Send + Sync + 'static>(
 /// is what a recording pass does.
 ///
 /// `plan` is what bounds THAT observation in turn ([`ObservationPlan`]): the resources the
-/// inventory already holds an item for take turns at being re-read, so an observation of a
-/// whole type costs the reads of the resources that are new to the inventory and a bounded
-/// number besides, rather than one read per resource the account holds. It decides nothing
+/// inventory already holds an item for take turns at being re-read, and the resources new to
+/// it take turns at being read, so an observation of a whole type costs a bounded number of
+/// reads rather than one read per resource the account holds. It decides nothing
 /// for an observation narrowed by `only`, whose resources are what the request is about.
 async fn observed_resources(
     callback: &smithy_server_runtime::EmbeddedEmulator,

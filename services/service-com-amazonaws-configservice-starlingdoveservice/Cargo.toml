@@ -170,6 +170,10 @@ service-com-amazonaws-ssm-amazonssm = { workspace = true }
 # discovers: the recorder reads them from EC2's own API, so without EC2 mounted there is
 # nothing to discover.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# CloudTrail is mounted beside Config where the suite is about an ACCOUNT-wide managed rule:
+# the trail such a rule judges the account by, and the logging state it reports for it, are
+# CloudTrail's own, so without it mounted there is nothing for the rule to read.
+service-com-amazonaws-cloudtrail-cloudtrail-20131101 = { workspace = true }
 # Lambda is mounted beside Config where the suite is about a Custom Lambda rule: Config
 # INVOKES the function the rule names and the function's own run delivers the verdict back
 # with `PutEvaluations`, so without Lambda mounted there is no evaluator to invoke.

@@ -15612,6 +15612,7 @@ dependencies = [
  "service-com-amazonaws-acm-certificatemanager",
  "service-com-amazonaws-apigatewayv2-apigatewayv2",
  "service-com-amazonaws-cloudformation-cloudformation",
+ "service-com-amazonaws-cloudtrail-cloudtrail-20131101",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",

@@ -591,6 +591,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                     return Err(user_not_found());
                 }
             }
+            // The user's own CONFIRMATION state decides the response before the
+            // session it presents does: a user that never confirmed its sign-up has
+            // no sign-in to complete at all, so the call is refused for that state
+            // rather than for the session it carries — the refusal a sign-in of such
+            // a user earns too ([`crate::ops::admin_initiate_auth`]), and the one a
+            // client branches on to finish confirming the account.
+            // `UserNotConfirmedException` is "thrown when a user isn't confirmed
+            // successfully" and this operation models it with HTTP 400, beside the
+            // `NotAuthorizedException` the model types 403
+            // (`smithy_query(query="operation",operation="AdminRespondToAuthChallenge")`).
+            // Read off the `USERNAME` entry every challenge response carries, which
+            // is the name the response answers for, so the state is reported whether
+            // the session presented is that sign-in's own or another's. A name the
+            // pool holds nobody under has no state to report and is left to the
+            // session and the claim, which is what keeps the existence of a user out
+            // of this refusal. The states a user the pool holds and has DEACTIVATED
+            // or put in `RESET_REQUIRED` leave are read where they always were, once
+            // the session has resolved ([`usable_user`]): those users have a sign-in
+            // a session can still be bound to, which is what such a session is
+            // refused as ([`crate::state::ChallengeSessionRefusal::UserCannotSignIn`]).
+            if guard
+                .pool(&input.user_pool_id)
+                .and_then(|pool| pool.user(responses.get(USERNAME).map_or("", String::as_str)))
+                .is_some_and(|user| {
+                    matches!(user.status, crate::state::UserStatus::Unconfirmed)
+                })
+            {
+                return Err(user_not_confirmed());
+            }
             // `Session` is "the session identifier that maintains the state of
             // authentication requests and challenge responses": a challenge the sign-in
             // was handed one with is answered ON it, so a response that presents none
@@ -785,17 +814,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             // rule both response operations resolve a session by
             // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::challenge_session`]):
             // a value the pool never handed out resolves no challenge at all, one
-            // it handed out for another app client or for another user than this
-            // response names is bound to a sign-in this request is not part of,
-            // and only a session of this request is refused on its own state — one
-            // an earlier response answered, one the clock has already expired, and
-            // one whose user the pool has deactivated or no longer holds.
+            // it handed out for another app client is bound to a sign-in this
+            // request is not part of, and only a session of this request is refused
+            // on its own state — one an earlier response answered, one the clock has
+            // already expired, and one whose user the pool has deactivated or no
+            // longer holds. WHICH USER the session was started for is judged after
+            // the challenge the response names, below.
             let session = guard
                 .challenge_session(
                     &session_token,
                     &input.user_pool_id,
                     &input.client_id,
-                    responses.get(USERNAME).map(String::as_str),
+                    None,
                     now,
                 )
                 .map_err(challenge_session_refused)?;
@@ -804,7 +834,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             // waiting on answers none — and WHICH refusal it earns is decided by the
             // challenge the REQUEST names, each one's own precondition on the sign-in
             // ([`crate::state::challenge_name_refusal`]), by the one rule both
-            // response operations judge a named challenge by.
+            // response operations judge a named challenge by. Which challenge the
+            // session is waiting on is a fact about the session and the request
+            // alone, so it is judged before the session's binding to the user the
+            // response names: a response naming a challenge nothing is waiting on
+            // answers no outstanding challenge whoever it names.
             if input.challenge_name != session.challenge_name {
                 let refusal = crate::state::challenge_name_refusal(
                     &input.challenge_name,
@@ -817,6 +851,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                     guard.end_session(&session_token);
                 }
                 return Err(challenge_name_refused(refusal));
+            }
+            // The response answers the challenge its session is waiting on, so WHOSE
+            // sign-in that session maintains the state of decides next: a name that
+            // is not the session's own user answers no challenge of this sign-in, as
+            // the code/auth-state mismatch for a name the pool holds nobody under or
+            // as the session this request may not answer with
+            // ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::named_user_refusal`]).
+            if let Some(refusal) = guard.named_user_refusal(
+                &session,
+                &input.user_pool_id,
+                responses.get(USERNAME).map(String::as_str),
+            ) {
+                return Err(challenge_session_refused(refusal));
             }
             // The response names the challenge its session really is waiting on,
             // so what is behind that session decides from here: the user may

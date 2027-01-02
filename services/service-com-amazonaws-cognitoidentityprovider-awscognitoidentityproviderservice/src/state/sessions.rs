@@ -189,21 +189,65 @@ impl super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderservice
             client_id,
             self.superseded_sessions.contains(token),
         )?;
-        // A response names the user it answers for, and it answers only the
-        // challenge of the user ITS OWN session was started for: a session this
-        // pool issued for another user maintains the state of a sign-in this
-        // response is not part of, which is the refusal a session of another app
-        // client earns too. Judged on the two NAMES, so it is answered whether or
-        // not the pool still holds either of them.
-        let names_another_user = named_username.is_some_and(|named| {
-            self.pool(user_pool_id).is_some_and(|pool| {
-                pool.user_storage_key(named) != pool.user_storage_key(&session.username)
-            })
-        });
-        if names_another_user {
-            return Err(ChallengeSessionRefusal::BoundElsewhere);
+        if let Some(refusal) = self.named_user_refusal(&session, user_pool_id, named_username) {
+            return Err(refusal);
         }
         Ok(session)
+    }
+
+    /// What the NAME a challenge response answers for leaves of the stored session
+    /// `session` of the pool `user_pool_id`, where the response names
+    /// `named_username` — `None` when that name is the session's own user, which is
+    /// the only name that answers its challenge.
+    ///
+    /// A response names the user it answers for, and it answers only the challenge
+    /// of the user ITS OWN session was started for, so a name that is not the
+    /// session's own answers none. WHICH refusal that is follows the same split the
+    /// session's own user is read by ([`Self::challenge_session_user`]), because it
+    /// is the same question — what is left for this answer to be checked against
+    /// once the user behind it is not the one the challenge is outstanding for:
+    ///
+    /// * a challenge answered by WRITING the user's own state
+    ///   ([`answered_by_writing_the_user`]) has nothing to write onto for a user the
+    ///   session was not started for, so what the response cannot use is the
+    ///   SESSION ([`ChallengeSessionRefusal::BoundElsewhere`]) — the refusal a
+    ///   session of another app client earns too;
+    /// * every other challenge is answered against the AUTHENTICATION STATE of the
+    ///   sign-in that started it — a credential, a delivered code, a chosen factor —
+    ///   and that state belongs to the session's own user, so for another name there
+    ///   is no state the answer could be checked against at all: the code/auth-state
+    ///   mismatch ([`ChallengeSessionRefusal::AuthStateUnresolvable`], the refusal a
+    ///   session whose own user the pool no longer holds earns for the same reason).
+    ///
+    /// Neither refusal states anything about the user: both name the code, the
+    /// session or the auth state alone, so a caller learns nothing about whether the
+    /// pool holds the name it presented. The two names are matched on the pool's own
+    /// storage key, so a name that resolves to the same user resolves the same
+    /// session.
+    ///
+    /// Read by the main path of both response operations once the challenge the
+    /// response NAMES has been judged against the one the session is waiting on, and
+    /// by [`Self::challenge_session`] for the legs that resolve a session and that
+    /// challenge together.
+    ///
+    /// A PURE read: it moves nothing.
+    #[must_use]
+    pub fn named_user_refusal(
+        &self,
+        session: &AuthSession,
+        user_pool_id: &str,
+        named_username: Option<&str>,
+    ) -> Option<ChallengeSessionRefusal> {
+        let named = named_username?;
+        let pool = self.pool(user_pool_id)?;
+        if pool.user_storage_key(named) == pool.user_storage_key(&session.username) {
+            return None;
+        }
+        Some(if answered_by_writing_the_user(&session.challenge_name) {
+            ChallengeSessionRefusal::BoundElsewhere
+        } else {
+            ChallengeSessionRefusal::AuthStateUnresolvable
+        })
     }
 
     /// What the STORED user the session `session` was started for leaves of the

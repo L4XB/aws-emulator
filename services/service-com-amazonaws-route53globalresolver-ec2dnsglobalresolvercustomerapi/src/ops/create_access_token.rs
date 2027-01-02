@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateAccessToken
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateAccessToken`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateAccessToken::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints an access token under an existing DNS View into [`crate::state`] and answers with the
+//! stored record; an unknown `dnsViewId` is the modelled 404. `@idempotent` with an
+//! `@idempotencyToken`, like `CreateCoreNetworkEndpoint`.
 //!
 //! ## Shape of an operation
 //!
@@ -188,18 +183,156 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateAccessToken` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateAccessTokenErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateAccessToken"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateAccessTokenErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        // The instant the request asked the token to expire at, read before the view it names
+        // is resolved: a value the wire's own timestamp form cannot be held at is not an
+        // instant at all, which is the request's to fix whatever the store holds.
+        let asked_expiry = match input.expires_at {
+            None => None,
+            Some(asked) => match ::std::time::SystemTime::try_from(asked) {
+                Ok(asked) => Some(asked),
+                Err(_) => {
+                    return Err(CreateAccessTokenErrorModeled::ValidationException(
+                        crate::state::field_validation(
+                            crate::state::EXPIRES_AT_MEMBER,
+                            "must be an instant this service can hold",
+                        ),
+                    )
+                    .into())
+                }
+            },
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        // The window the documented minimum and maximum life leave, resolved against the
+        // instant the token is created at.
+        let expires_at = crate::state::access_token_expiry(now, asked_expiry)
+            .map_err(CreateAccessTokenErrorModeled::ValidationException)?;
+        let tags: ::std::collections::BTreeMap<String, String> =
+            input.tags.clone().unwrap_or_default().into_iter().collect();
+
+        let mut state = state.lock();
+        state.settle(now);
+
+        // A token only exists under a DNS View, so an unknown view is a 404. The view's own
+        // parent and the instant it is itself ready are read here: a token is ready only once
+        // the view it authorizes queries of is.
+        let Some(view) = state.dns_views.get(&input.dns_view_id) else {
+            return Err(CreateAccessTokenErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::DNS_VIEW_KIND, &input.dns_view_id),
+            )
+            .into());
+        };
+        let global_resolver_id = view.global_resolver_id.clone();
+        let view_ready_at = view.operational_at;
+
+        // The `@idempotent` replay: the same `clientToken` answers with the token it already
+        // minted, and only when this request asks for the same token — a token reused with
+        // different parameters is a conflict.
+        if let Some(client_token) = input.client_token.as_deref() {
+            let minted = state.access_token_idempotency.get(client_token).cloned();
+            if let Some(token) = minted.and_then(|id| state.access_tokens.get(&id)) {
+                if token.matches_create(
+                    &input.dns_view_id,
+                    input.name.as_deref(),
+                    asked_expiry,
+                    &tags,
+                ) {
+                    return Ok(output(token));
+                }
+                return Err(CreateAccessTokenErrorModeled::ConflictException(
+                    crate::state::idempotency_conflict(
+                        crate::state::ACCESS_TOKEN_RESOURCE,
+                        &token.id,
+                    ),
+                )
+                .into());
+            }
+        }
+
+        // Not a replay, so this request would add a token: refuse it when the view is already
+        // at its ceiling, rather than growing without limit.
+        let held = state
+            .access_tokens
+            .values()
+            .filter(|token| token.dns_view_id == input.dns_view_id)
+            .count();
+        if held >= crate::state::MAX_ACCESS_TOKENS_PER_DNS_VIEW {
+            return Err(CreateAccessTokenErrorModeled::ServiceQuotaExceededException(
+                crate::state::quota_exceeded(
+                    crate::state::ACCESS_TOKEN_RESOURCE,
+                    Some(&input.dns_view_id),
+                    crate::state::MAX_ACCESS_TOKENS_PER_DNS_VIEW,
+                ),
+            )
+            .into());
+        }
+
+        // The token VALUE is a secret, so it is cut from one the emulator's credential store
+        // minted rather than composed here ([`crate::state::mint_access_token_value`]).
+        let Some(value) = crate::state::mint_access_token_value(ctx.credential_store()) else {
+            return Err(CreateAccessTokenErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        let sequence = state.next_sequence();
+        let id = crate::state::access_token_id(sequence);
+        let client_token = input
+            .client_token
+            .unwrap_or_else(|| crate::state::minted_client_token(sequence));
+        let token = crate::state::AccessToken {
+            arn: crate::state::resource_arn(&region, crate::state::ACCESS_TOKEN_RESOURCE, &id),
+            id: id.clone(),
+            dns_view_id: input.dns_view_id,
+            global_resolver_id,
+            name: input.name,
+            client_token: client_token.clone(),
+            value,
+            // A token is being provisioned, not ready: it reports CREATING until the clock
+            // owes it OPERATIONAL, and a token under a view that is itself still provisioning
+            // waits for that view first.
+            status: crate::state::TokenStatus::Creating,
+            created_at: now,
+            updated_at: now,
+            expires_at,
+            operational_at: now.max(view_ready_at) + crate::state::PROVISIONING_DELAY,
+            tags,
+        };
+
+        state
+            .access_token_idempotency
+            .insert(client_token, id.clone());
+        state.access_tokens.insert(id.clone(), token);
+        // Read the stored record back, so the response is the state rather than the value
+        // that went into it.
+        let stored = state.access_tokens.get(&id).ok_or_else(|| {
+            CreateAccessTokenErrorModeled::InternalServerException(crate::state::state_unavailable())
+        })?;
+        Ok(output(stored))
+    }
+}
+
+/// This operation's output for a stored token — every member read off the record, so a create
+/// answers exactly what the following `GetAccessToken` answers.
+fn output(token: &crate::state::AccessToken) -> CreateAccessTokenOutput {
+    CreateAccessTokenOutput {
+        id: token.id.clone(),
+        arn: token.arn.clone(),
+        client_token: Some(token.client_token.clone()),
+        dns_view_id: token.dns_view_id.clone(),
+        name: token.name.clone(),
+        value: token.value.clone(),
+        status: token.status.as_wire().to_string(),
+        created_at: ::aws_smithy_types::DateTime::from(token.created_at),
+        expires_at: ::aws_smithy_types::DateTime::from(token.expires_at),
     }
 }

@@ -192,6 +192,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The request-shape stage of this update, BEFORE the endpoint it names is resolved:
+        // every rule an entry can break that is decidable from the request alone is settled
+        // here, so a malformed entry is refused as the bad request it is whether or not the
+        // endpoint exists — a missing resource never masks it.
+        if let Some(entries) = input.update_ip_addresses.as_deref() {
+            crate::state::validated_ip_address_changes(entries)
+                .map_err(|refusal| refused(refusal, &input.core_network_endpoint_id))?;
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();
         state.settle(now);
@@ -212,36 +221,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // address as the store already holds it.
         let ip_addresses = match input.update_ip_addresses.as_deref() {
             None | Some([]) => held.ip_addresses.clone(),
-            Some(entries) => match crate::state::updated_dns_ips(&held.ip_addresses, entries) {
-                Ok(addresses) => addresses,
-                Err(crate::state::IpAddressUpdateRefusal::Invalid(refusal)) => {
-                    return Err(
-                        UpdateCoreNetworkEndpointErrorModeled::ValidationException(refusal).into(),
-                    )
-                }
-                Err(crate::state::IpAddressUpdateRefusal::Conflict {
-                    index,
-                    what,
-                    value,
-                }) => {
-                    return Err(UpdateCoreNetworkEndpointErrorModeled::ConflictException(
-                        crate::state::conflicting_dns_ip(&held.id, index, what, &value),
-                    )
-                    .into())
-                }
-                Err(crate::state::IpAddressUpdateRefusal::TooMany) => {
-                    return Err(
-                        UpdateCoreNetworkEndpointErrorModeled::ServiceQuotaExceededException(
-                            crate::state::quota_exceeded(
-                                crate::state::CORE_NETWORK_ENDPOINT_DNS_IP_RESOURCE,
-                                Some(&held.id),
-                                crate::state::MAX_DNS_IPS_PER_CORE_NETWORK_ENDPOINT,
-                            ),
-                        )
-                        .into(),
-                    )
-                }
-            },
+            Some(entries) => crate::state::updated_dns_ips(&held.ip_addresses, entries)
+                .map_err(|refusal| refused(refusal, &held.id))?,
         };
 
         let name = input.name.clone().or_else(|| held.name.clone());
@@ -287,5 +268,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at: ::aws_smithy_types::DateTime::from(endpoint.created_at),
             updated_at: ::aws_smithy_types::DateTime::from(endpoint.updated_at),
         })
+    }
+}
+
+/// This operation's answer to a refused `updateIpAddresses`, whichever stage took the refusal:
+/// the modelled 400 for an entry this service cannot apply, the modelled 409 for a change that
+/// conflicts with what the endpoint already holds, and the modelled 402 for one that would
+/// leave the endpoint holding more addresses than this emulator keeps for one.
+///
+/// `endpoint_id` is the endpoint the request addressed — the id the REQUEST named, which is
+/// also the id of the record once it has been resolved.
+fn refused(
+    refusal: crate::state::IpAddressUpdateRefusal,
+    endpoint_id: &str,
+) -> UpdateCoreNetworkEndpointError {
+    match refusal {
+        crate::state::IpAddressUpdateRefusal::Invalid(refusal) => {
+            UpdateCoreNetworkEndpointErrorModeled::ValidationException(refusal).into()
+        }
+        crate::state::IpAddressUpdateRefusal::Conflict { index, what, value } => {
+            UpdateCoreNetworkEndpointErrorModeled::ConflictException(
+                crate::state::conflicting_dns_ip(endpoint_id, index, what, &value),
+            )
+            .into()
+        }
+        crate::state::IpAddressUpdateRefusal::TooMany => {
+            UpdateCoreNetworkEndpointErrorModeled::ServiceQuotaExceededException(
+                crate::state::quota_exceeded(
+                    crate::state::CORE_NETWORK_ENDPOINT_DNS_IP_RESOURCE,
+                    Some(endpoint_id),
+                    crate::state::MAX_DNS_IPS_PER_CORE_NETWORK_ENDPOINT,
+                ),
+            )
+            .into()
+        }
     }
 }

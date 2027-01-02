@@ -84,6 +84,12 @@ mod core_network_reference;
 #[path = "global_resolver_lifecycle/hosted_zone_associations.rs"]
 mod hosted_zone_associations;
 
+// The ACCESS TOKEN resource — what a DNS-over-HTTPS or DNS-over-TLS client presents to be
+// answered — as a twelfth child module of this suite, in the same directory and reusing this
+// file's emulator for the same reason.
+#[path = "global_resolver_lifecycle/access_tokens.rs"]
+mod access_tokens;
+
 /// The Region the request's SigV4 credential scope names. Route 53 Global
 /// Resolver's own docs tell callers to use US East (Ohio).
 const REGION: &str = "us-east-2";
@@ -170,8 +176,20 @@ impl Emulator {
     }
 
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Answer {
+        self.call_signed_for(REGION, method, path, body).await
+    }
+
+    /// The same call, signed under a credential scope naming `region` — the one element of a
+    /// request a suite varies to ask which endpoint the scope addresses.
+    async fn call_signed_for(
+        &self,
+        region: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Answer {
         let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/{REGION}/{SIGNING_NAME}/aws4_request, \
+            "AWS4-HMAC-SHA256 Credential=AKIDEMULATOR/20260101/{region}/{SIGNING_NAME}/aws4_request, \
              SignedHeaders=host;x-amz-date, Signature=0000000000000000000000000000000000000000000000000000000000000000"
         );
         let payload = body.map_or_else(Vec::new, |value| {

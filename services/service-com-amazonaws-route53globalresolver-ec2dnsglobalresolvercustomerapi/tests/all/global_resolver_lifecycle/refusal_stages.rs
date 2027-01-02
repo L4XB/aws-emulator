@@ -17,11 +17,17 @@
 //!    stated first and the other requirement behind it;
 //! 4. a constraint broken by a collection's ELEMENTS is stated once at the collection member,
 //!    quoting the collection the request sent and nesting the element shape's whole declared
-//!    set.
+//!    set;
+//! 5. a SigV4 credential scope naming another Region than this single-Region endpoint serves is
+//!    refused ahead of every one of those layers, in the one sentence AWS words that class with.
 
 use serde_json::{json, Value};
 
 use super::{Emulator, REGION};
+
+/// The sentence AWS refuses a credential scoped to another Region with: fixed text, ending in
+/// the full stop and the space AWS sends, and naming no Region at all.
+const MISREGIONED_CREDENTIAL: &str = "Credential should be scoped to a valid region. ";
 
 /// The one sentence this service states for a resource it cannot name from the value supplied.
 /// Fixed text: it names neither the value nor the form the value had to take.
@@ -475,4 +481,90 @@ async fn an_elements_constraint_is_reported_at_the_collection_member() {
         "case {:?}: a Region inside the bound reaches the handler, got {} with {}",
         "a Region within the declared bound", within.status, within.body
     );
+}
+
+#[tokio::test]
+async fn a_credential_scoped_to_another_region_is_refused_before_any_operation_runs() {
+    let emulator = Emulator::new();
+    let resolver = emulator
+        .create_resolver(json!({ "name": "scoped-elsewhere", "regions": [REGION] }))
+        .await;
+    assert_eq!(
+        resolver.status, 200,
+        "case {:?}: setup must mint a resolver, got {} with {}",
+        "scope setup", resolver.status, resolver.body
+    );
+
+    // Rows: the requests a misregioned scope arrives on, spanning what the rule generalises
+    // over — a reporting operation, a read of a resource by id, a read of a resource the store
+    // DOES hold, and a mutating one — each tried under several Regions, including another
+    // partition's.
+    // (case, method, path, body)
+    let requests: Vec<(&str, &str, String, Option<Value>)> = vec![
+        ("a list", "GET", "/global-resolver".to_string(), None),
+        (
+            "a read of an id the store does not hold",
+            "GET",
+            "/tokens/at-000000000009".to_string(),
+            None,
+        ),
+        (
+            "a read of a resolver the store holds",
+            "GET",
+            format!("/global-resolver/{}", resolver.text("id")),
+            None,
+        ),
+        (
+            "a create",
+            "POST",
+            "/global-resolver".to_string(),
+            Some(json!({ "name": "from-elsewhere", "regions": [REGION] })),
+        ),
+    ];
+    for (case, method, path, body) in &requests {
+        for region in ["us-west-2", "us-east-1", "eu-west-1", "us-gov-west-1"] {
+            let answer = emulator
+                .call_signed_for(region, method, path, body.clone())
+                .await;
+            let case = format!("{case} scoped to {region}");
+            assert_eq!(
+                answer.status, 403,
+                "case {case:?}: expected the 403 of a scope that addresses another endpoint, \
+                 got {} with {}",
+                answer.status, answer.body
+            );
+            assert!(
+                answer.error_type.contains("InvalidSignatureException"),
+                "case {case:?}: expected an InvalidSignatureException, got {:?} with {}",
+                answer.error_type,
+                answer.body
+            );
+            assert_eq!(
+                answer.text("message"),
+                MISREGIONED_CREDENTIAL,
+                "case {case:?}: expected the fixed sentence, got {:?}",
+                answer.text("message")
+            );
+        }
+    }
+
+    // The same requests scoped to the Region this endpoint serves reach their own answer: the
+    // list is served, the token id the store does not hold is the modelled 404, the resolver it
+    // holds is served, and the create mints one.
+    for (case, method, path, body) in &requests {
+        let answer = emulator
+            .call_signed_for(REGION, method, path, body.clone())
+            .await;
+        assert_ne!(
+            answer.status, 403,
+            "case {case:?}: a scope naming this endpoint's Region reaches the operation, got {}",
+            answer.body
+        );
+        assert_ne!(
+            answer.text("message"),
+            MISREGIONED_CREDENTIAL,
+            "case {case:?}: expected no scope refusal, got {}",
+            answer.body
+        );
+    }
 }

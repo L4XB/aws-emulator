@@ -34,6 +34,10 @@ pub use core_network_endpoints::*;
 mod access_sources;
 pub use access_sources::*;
 
+/// The access token resource: the record, the value a create mints and the expiry it resolves.
+mod access_tokens;
+pub use access_tokens::*;
+
 /// The hosted-zone association resource: the record, the reading of the resource a request
 /// ties a zone to, and the refusals both settle.
 mod hosted_zone_associations;
@@ -617,6 +621,8 @@ pub struct ComAmazonawsRoute53globalresolverEc2dnsglobalresolvercustomerapiState
     pub core_network_endpoints: BTreeMap<String, CoreNetworkEndpoint>,
     /// Every access source, keyed by id, for the same reason.
     pub access_sources: BTreeMap<String, AccessSource>,
+    /// Every access token, keyed by id, for the same reason.
+    pub access_tokens: BTreeMap<String, AccessToken>,
     /// Every hosted-zone association, keyed by id, for the same reason.
     pub hosted_zone_associations: BTreeMap<String, HostedZoneAssociation>,
     /// `clientToken` -> resolver id, so an `@idempotent` create replayed with the
@@ -639,6 +645,9 @@ pub struct ComAmazonawsRoute53globalresolverEc2dnsglobalresolvercustomerapiState
     /// `clientToken` -> access source id, for the same reason and kept separate for the
     /// same one.
     pub access_source_idempotency: HashMap<String, String>,
+    /// `clientToken` -> access token id, for the same reason and kept separate for the
+    /// same one.
+    pub access_token_idempotency: HashMap<String, String>,
     /// Source of the per-resource sequence number behind every minted id, client
     /// token and anycast address. Monotonic, so no two resources in one store ever
     /// share an id or a client token. The anycast addresses are drawn from a fixed
@@ -667,6 +676,9 @@ impl ComAmazonawsRoute53globalresolverEc2dnsglobalresolvercustomerapiState {
         }
         for source in self.access_sources.values_mut() {
             source.settle(now);
+        }
+        for token in self.access_tokens.values_mut() {
+            token.settle(now);
         }
         for association in self.hosted_zone_associations.values_mut() {
             association.settle(now);

@@ -51,6 +51,10 @@ use std::sync::Arc;
 /// authorization failure, not a validation one.
 mod resource_arn_authorization;
 
+/// The Region a request's SigV4 credential scope names, and the refusal of a scope naming
+/// another one than this single-Region endpoint serves — see that module.
+mod credential_scope_region;
+
 /// `ListCoreNetworkEndpoints`'s own query-string binding, which the framework's
 /// `@httpQueryParams` binding cannot do — see that module.
 mod core_network_endpoint_listing;
@@ -89,6 +93,10 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The 403 answer for a request whose credential scope names another Region than this
+    /// endpoint serves. Held here for the reason below; it carries no state either, because
+    /// the refusal states nothing of the request.
+    deny_misregioned_credential: credential_scope_region::DenyMisregionedCredential,
     /// The 403 answer for a call that names its resource by a value that is not an ARN. Held
     /// here so [`Service::override_operation`] can hand out a reference to it; it carries no
     /// state, because the denial is built from the request alone.
@@ -109,6 +117,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            deny_misregioned_credential: credential_scope_region::DenyMisregionedCredential,
             deny_unnamed_resource: resource_arn_authorization::DenyUnnamedResource,
             list_core_network_endpoints: core_network_endpoint_listing::serving(Arc::clone(
                 &engine,
@@ -151,6 +160,13 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // A credential scope addresses ONE endpoint, and this service's is served from a single
+        // Region: a request scoped to another one is a signature for a different endpoint, which
+        // is refused ahead of everything else — authentication precedes authorization, which
+        // precedes validation ([`credential_scope_region`]).
+        if credential_scope_region::scoped_to_another_region(req) {
+            return Some(&self.deny_misregioned_credential);
+        }
         // Authorization comes before request validation: an operation whose only addressed
         // resource is the ARN the caller supplies is authorized against that value as
         // supplied, so one that is not an ARN names no resource a policy statement could

@@ -9,10 +9,8 @@
 //! and indexes into the collection's own index — needed only services the OWNING crate's own
 //! test target links, so it moved to
 //! `services/service-com-amazonaws-opensearchserverless-opensearchserverless/tests/all/\
-//! ingestion_from_amazon_s3.rs` (with its sibling
-//! `ingestion_counts_each_source_object_encoding.rs`), whose test target links OpenSearch
-//! Serverless, Amazon S3 and Amazon SQS alone rather than every service crate this crate's one
-//! integration-test target links, whose compiled code has to stay inside the link budget.
+//! ingestion_from_amazon_s3.rs` — so nothing calls these helpers any longer, and a helper
+//! nothing calls is dead code this target refuses to compile.
 //!
 //! The assembled router, the Amazon S3 and Amazon SQS wires and the two JSON readers stayed
 //! behind for the one suite beside it that drove them,

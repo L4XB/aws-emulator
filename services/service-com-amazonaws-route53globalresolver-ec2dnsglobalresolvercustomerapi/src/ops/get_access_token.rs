@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAccessToken
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAccessToken`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAccessToken::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Answers with the access token [`crate::state`] holds under the requested id; an id the
+//! store does not hold is the modelled 404, in this service's own not-found wording.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +164,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAccessToken` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAccessTokenErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAccessToken"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetAccessTokenErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        // A read reports what a caller would see at this instant: the status change the clock
+        // has already made due is materialized, and nothing else is written.
+        let mut state = state.lock();
+        state.settle(::std::time::SystemTime::now());
+
+        let Some(token) = state.access_tokens.get(&input.access_token_id) else {
+            return Err(GetAccessTokenErrorModeled::ResourceNotFoundException(
+                crate::state::access_token_not_found(&input.access_token_id),
+            )
+            .into());
+        };
+
+        Ok(GetAccessTokenOutput {
+            id: token.id.clone(),
+            arn: token.arn.clone(),
+            client_token: Some(token.client_token.clone()),
+            dns_view_id: token.dns_view_id.clone(),
+            global_resolver_id: token.global_resolver_id.clone(),
+            name: token.name.clone(),
+            value: token.value.clone(),
+            status: token.status.as_wire().to_string(),
+            created_at: ::aws_smithy_types::DateTime::from(token.created_at),
+            updated_at: ::aws_smithy_types::DateTime::from(token.updated_at),
+            expires_at: ::aws_smithy_types::DateTime::from(token.expires_at),
+        })
     }
 }

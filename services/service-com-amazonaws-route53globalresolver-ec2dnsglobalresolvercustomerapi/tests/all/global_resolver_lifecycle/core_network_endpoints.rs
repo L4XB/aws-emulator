@@ -422,6 +422,9 @@ async fn an_entry_this_service_cannot_store_is_the_modelled_400() {
 
     // Rows: the ways a request's `ipAddresses` can be one no endpoint could hold —
     // every one past the constraints the model itself declares, so each reaches the handler.
+    // An entry stating BOTH ways of scoping an address is refused in this service's own fixed
+    // sentence rather than at the member, so it is asserted where that sentence is
+    // (`an_entry_that_states_both_region_scopes_is_refused_with_one_sentence`).
     let rows: Vec<(&str, Value)> = vec![
         ("no address at all", json!([])),
         (
@@ -435,10 +438,6 @@ async fn an_entry_this_service_cannot_store_is_the_modelled_400() {
         (
             "a REGIONAL entry naming no Region",
             json!([ip_entry(Some("10.2.0.2"), None, "no-region", "REGIONAL", &[])]),
-        ),
-        (
-            "an ALL entry naming a Region",
-            json!([ip_entry(Some("10.2.0.3"), None, "all-region", "ALL", &[REGION])]),
         ),
         (
             "a Region token AWS could not name",
@@ -1174,4 +1173,322 @@ async fn the_clock_settles_an_endpoint_and_its_resolver_takes_it_with_it() {
         "the cascade",
         listed.member("coreNetworkEndpoints")
     );
+}
+
+/// The one sentence this service states for an address entry that both scopes its address to
+/// every Region and lists the Regions it applies in. Wholly fixed text: it quotes neither the
+/// scope, the Regions, nor the entry's position in the request's list.
+const BOTH_SCOPES: &str = "[GR-ERR11008] Cannot specify both allRegions and an explicit regions \
+                           list in regionScope.";
+
+/// An id of the form this service mints that this store holds no endpoint under.
+const ABSENT_ENDPOINT: &str = "cnep-000000000009";
+
+#[tokio::test]
+async fn an_entry_that_states_both_region_scopes_is_refused_with_one_sentence() {
+    let emulator = Emulator::new();
+    let resolver_id = emulator.resolver_in("both-scopes", &[REGION]).await;
+    let created = emulator
+        .create_endpoint(json!({
+            "coreNetworkArn": CORE_NETWORK_ARN,
+            "globalResolverId": resolver_id,
+            "ipAddresses": [ip_entry(Some("10.8.0.1"), None, "held", "ALL", &[])],
+        }))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "case {:?}: setup must mint an endpoint, got {} with {}",
+        "both-scopes setup", created.status, created.body
+    );
+    let held_id = created.text("id");
+
+    // Rows: the entry that states both scopes, differing in how many Regions it lists, which
+    // address family carries it, which of the two operations that read an entry it arrives on,
+    // and — for the update — which change it asks for.
+    // (case, the create's `ipAddresses`, the update's `updateIpAddresses`)
+    let rows: Vec<(&str, Value, Value)> = vec![
+        (
+            "one Region",
+            json!([ip_entry(Some("10.8.1.1"), None, "one", "ALL", &[REGION])]),
+            json!([{
+                "operation": "ADD",
+                "ipv4Address": "10.8.1.1",
+                "dnsLabel": "one",
+                "regionScope": "ALL",
+                "regions": [REGION],
+            }]),
+        ),
+        (
+            "two Regions",
+            json!([ip_entry(
+                Some("10.8.1.2"),
+                None,
+                "two",
+                "ALL",
+                &[REGION, OTHER_REGION]
+            )]),
+            json!([{
+                "operation": "ADD",
+                "ipv4Address": "10.8.1.2",
+                "dnsLabel": "two",
+                "regionScope": "ALL",
+                "regions": [REGION, OTHER_REGION],
+            }]),
+        ),
+        (
+            "an IPv6 address, and an UPDATE of the address the endpoint holds",
+            json!([ip_entry(None, Some("2001:db8::8"), "six", "ALL", &[OTHER_REGION])]),
+            json!([{
+                "operation": "UPDATE",
+                "ipv4Address": "10.8.0.1",
+                "regionScope": "ALL",
+                "regions": [OTHER_REGION],
+            }]),
+        ),
+        (
+            "the second entry of the request's list",
+            json!([
+                ip_entry(Some("10.8.2.1"), None, "first", "REGIONAL", &[REGION]),
+                ip_entry(Some("10.8.2.2"), None, "second", "ALL", &[REGION]),
+            ]),
+            json!([
+                { "operation": "REMOVE", "ipv4Address": "10.8.0.1" },
+                {
+                    "operation": "ADD",
+                    "ipv4Address": "10.8.2.2",
+                    "dnsLabel": "second",
+                    "regionScope": "ALL",
+                    "regions": [REGION],
+                },
+            ]),
+        ),
+    ];
+
+    for (case, ip_addresses, update_ip_addresses) in rows {
+        // The create reads the same entry shape, so it states the same sentence — whether or
+        // not the resolver it names exists, because the rule is about the entry alone.
+        for (named, resolver) in [
+            ("a resolver this store holds", resolver_id.clone()),
+            ("a resolver it does not", "gr-000000000009".to_string()),
+        ] {
+            let answer = emulator
+                .create_endpoint(json!({
+                    "coreNetworkArn": CORE_NETWORK_ARN,
+                    "globalResolverId": resolver,
+                    "ipAddresses": ip_addresses.clone(),
+                }))
+                .await;
+            let case = format!("CreateCoreNetworkEndpoint, {case}, {named}");
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?}: expected the modelled 400, got {} with {}",
+                answer.status, answer.body
+            );
+            assert!(
+                answer.error_type.contains("ValidationException"),
+                "case {case:?}: expected a ValidationException, got {:?} with {}",
+                answer.error_type,
+                answer.body
+            );
+            assert_eq!(
+                answer.text("message"),
+                BOTH_SCOPES,
+                "case {case:?}: expected the fixed sentence, got {:?}",
+                answer.text("message")
+            );
+        }
+
+        // And the update states it at its own member, for an endpoint this store holds and for
+        // an id it does not: the rule is decided before the endpoint is resolved.
+        for (named, endpoint) in [
+            ("an endpoint this store holds", held_id.clone()),
+            ("an id it does not", ABSENT_ENDPOINT.to_string()),
+        ] {
+            let answer = emulator
+                .update_endpoint(
+                    &endpoint,
+                    json!({ "updateIpAddresses": update_ip_addresses.clone() }),
+                )
+                .await;
+            let case = format!("UpdateCoreNetworkEndpoint, {case}, {named}");
+            assert_eq!(
+                answer.status, 400,
+                "case {case:?}: expected the modelled 400, got {} with {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.text("message"),
+                BOTH_SCOPES,
+                "case {case:?}: expected the fixed sentence, got {:?}",
+                answer.text("message")
+            );
+        }
+    }
+
+    // The endpoint the refused updates addressed is exactly as it was: a refused request
+    // changes nothing.
+    let after = emulator.get_endpoint(&held_id).await;
+    assert_eq!(
+        after.member("ipAddresses"),
+        created.member("ipAddresses"),
+        "case {:?}: a refused update changes nothing, got {}",
+        "the held endpoint",
+        after.member("ipAddresses")
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_entry_is_refused_before_the_endpoint_it_names_is_resolved() {
+    let emulator = Emulator::new();
+    let resolver_id = emulator.resolver_in("update-stages", &[REGION]).await;
+    let created = emulator
+        .create_endpoint(json!({
+            "coreNetworkArn": CORE_NETWORK_ARN,
+            "globalResolverId": resolver_id,
+            "ipAddresses": [ip_entry(Some("10.9.0.1"), None, "staged", "ALL", &[])],
+        }))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "case {:?}: setup must mint an endpoint, got {} with {}",
+        "stage setup", created.status, created.body
+    );
+    let held_id = created.text("id");
+
+    // Rows: entries breaking a rule decidable from the REQUEST alone, spanning what such a rule
+    // is about — an enum shape's membership, the members an entry has to carry, the Region
+    // grammar, the two ways of stating a scope, and the number of changes one request may ask
+    // for. Each must be answered the same whether the endpoint exists or not.
+    let over_ceiling: Vec<Value> = (0..=super::resolver_service::state::MAX_DNS_IPS_PER_CORE_NETWORK_ENDPOINT)
+        .map(|index| {
+            json!({
+                "operation": "ADD",
+                "ipv4Address": format!("10.9.{}.{}", index / 200, index % 200 + 1),
+                "dnsLabel": format!("bulk-{index}"),
+                "regionScope": "ALL",
+            })
+        })
+        .collect();
+    let rows: Vec<(&str, u16, Value)> = vec![
+        (
+            "an operation the model does not declare",
+            400,
+            json!([{ "operation": "REPLACE", "ipv4Address": "10.9.0.1" }]),
+        ),
+        (
+            "an entry naming no address at all",
+            400,
+            json!([{ "operation": "REMOVE", "dnsLabel": "staged" }]),
+        ),
+        (
+            "a regionScope the model does not declare",
+            400,
+            json!([{
+                "operation": "ADD",
+                "ipv4Address": "10.9.5.1",
+                "dnsLabel": "bogus-scope",
+                "regionScope": "EVERYWHERE",
+            }]),
+        ),
+        (
+            "a regions entry that is no Amazon Web Services Region",
+            400,
+            json!([{
+                "operation": "ADD",
+                "ipv4Address": "10.9.5.2",
+                "dnsLabel": "bogus-region",
+                "regionScope": "REGIONAL",
+                "regions": ["narnia"],
+            }]),
+        ),
+        (
+            "more changes than an endpoint can hold addresses",
+            402,
+            json!(over_ceiling),
+        ),
+    ];
+
+    for (case, status, entries) in rows {
+        let held = emulator
+            .update_endpoint(&held_id, json!({ "updateIpAddresses": entries.clone() }))
+            .await;
+        let absent = emulator
+            .update_endpoint(ABSENT_ENDPOINT, json!({ "updateIpAddresses": entries }))
+            .await;
+        assert_eq!(
+            held.status, status,
+            "case {case:?}: expected {status} for an endpoint this store holds, got {} with {}",
+            held.status, held.body
+        );
+        assert_eq!(
+            absent.status, status,
+            "case {case:?}: expected {status} for an id it does not hold, got {} with {}",
+            absent.status, absent.body
+        );
+        assert_eq!(
+            absent.text("message"),
+            held.text("message"),
+            "case {case:?}: expected one sentence whatever the endpoint, got {:?}",
+            absent.text("message")
+        );
+    }
+
+    // Rows: the legal neighbours of those entries, which reach the endpoint lookup instead —
+    // the modelled 404 for an id this store does not hold, and the change itself for one it
+    // does.
+    let neighbours: Vec<(&str, Value)> = vec![
+        (
+            "ALL with no regions member",
+            json!([{
+                "operation": "ADD",
+                "ipv4Address": "10.9.6.1",
+                "dnsLabel": "all-alone",
+                "regionScope": "ALL",
+            }]),
+        ),
+        (
+            "ALL with an empty regions list",
+            json!([{
+                "operation": "ADD",
+                "ipv4Address": "10.9.6.2",
+                "dnsLabel": "all-empty",
+                "regionScope": "ALL",
+                "regions": [],
+            }]),
+        ),
+        (
+            "REGIONAL with two regions",
+            json!([{
+                "operation": "ADD",
+                "ipv4Address": "10.9.6.3",
+                "dnsLabel": "regional-two",
+                "regionScope": "REGIONAL",
+                "regions": [REGION, OTHER_REGION],
+            }]),
+        ),
+    ];
+    for (case, entries) in neighbours {
+        let absent = emulator
+            .update_endpoint(ABSENT_ENDPOINT, json!({ "updateIpAddresses": entries.clone() }))
+            .await;
+        assert_eq!(
+            absent.status, 404,
+            "case {case:?}: expected the lookup's own 404, got {} with {}",
+            absent.status, absent.body
+        );
+        assert_eq!(
+            absent.text("message"),
+            super::not_found_by_id("CoreNetworkEndpoint", ABSENT_ENDPOINT),
+            "case {case:?}: expected the not-found wording, got {:?}",
+            absent.text("message")
+        );
+        let held = emulator
+            .update_endpoint(&held_id, json!({ "updateIpAddresses": entries }))
+            .await;
+        assert_eq!(
+            held.status, 200,
+            "case {case:?}: expected the change to be served, got {} with {}",
+            held.status, held.body
+        );
+    }
 }

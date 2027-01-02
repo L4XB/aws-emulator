@@ -81,6 +81,25 @@ pub fn core_network_not_found(arn: &str) -> String {
 /// The member a refusal about an update's IP address changes attributes itself to.
 const UPDATE_IP_ADDRESSES_MEMBER: &str = "updateIpAddresses";
 
+/// The modelled 400 for an IP address entry that both scopes its address to EVERY Region and
+/// lists the Regions it applies in — the two ways of stating a scope, which an entry may not
+/// state together.
+///
+/// WHOLLY FIXED text: the refusal is about the pair of members rather than about either value,
+/// so it quotes neither, and the entry's position in the request's list is not part of it. The
+/// shape's `reason` states the class this service refuses it as; its `fieldList` is left off for
+/// the reason [`core_network_not_found`] leaves it off — the sentence names what is wrong by
+/// itself.
+pub fn both_region_scopes() -> ValidationException {
+    ValidationException {
+        message: "[GR-ERR11008] Cannot specify both allRegions and an explicit regions list in \
+                  regionScope."
+            .to_string(),
+        reason: "FIELD_VALIDATION_FAILED".to_string(),
+        field_list: None,
+    }
+}
+
 /// `RegionScopeType` — whether a DNS IP address of an endpoint applies in every Region or
 /// only in the ones the entry names (`smithy_query(query="shape",shape="RegionScopeType")`:
 /// ALL | REGIONAL).
@@ -328,21 +347,22 @@ fn named_address<'a>(
     (ipv4.is_some() || ipv6.is_some()).then_some((ipv4, ipv6))
 }
 
-/// The Regions an entry's scope allows it to name, or the modelled 400.
+/// Whether an entry's `regions` list is one this service can read beside the scope the entry
+/// states, decided from the ENTRY ALONE: every Region it lists must be one AWS could name
+/// (`Regions` is a plain list of strings, so the grammar is the service's to enforce,
+/// [`super::is_region_token`]), and an entry that scopes its address to every Region may not
+/// also list the Regions it applies in ([`both_region_scopes`]).
 ///
-/// `regions` "are listed in the `regions` field" when the scope is `REGIONAL`
-/// (`CoreNetworkEndpointDnsIpItem$regionScope`), so a `REGIONAL` entry naming none has no
-/// Region to apply in, and an `ALL` one needs none. Each entry must be a Region AWS could
-/// name: `Regions` is a plain list of strings, so the grammar is the service's to enforce
-/// ([`super::is_region_token`]).
-fn scoped_regions(
+/// `scope` is the scope the entry itself names, or `None` where it names none — an update entry
+/// that leaves the scope as the endpoint already holds it.
+fn region_list_rule(
     member: &str,
     index: usize,
-    scope: RegionScope,
+    scope: Option<RegionScope>,
     regions: Option<&Vec<String>>,
-) -> Result<Vec<String>, ValidationException> {
-    let regions: Vec<String> = regions.cloned().unwrap_or_default();
-    for region in &regions {
+) -> Result<(), ValidationException> {
+    let listed = regions.map(Vec::as_slice).unwrap_or_default();
+    for region in listed {
         if !super::is_region_token(region) {
             return Err(entry_validation(
                 member,
@@ -351,16 +371,31 @@ fn scoped_regions(
             ));
         }
     }
+    if scope == Some(RegionScope::All) && !listed.is_empty() {
+        return Err(both_region_scopes());
+    }
+    Ok(())
+}
+
+/// The Regions an entry's scope allows it to name, or the modelled 400.
+///
+/// `regions` "are listed in the `regions` field" when the scope is `REGIONAL`
+/// (`CoreNetworkEndpointDnsIpItem$regionScope`), so a `REGIONAL` entry naming none has no
+/// Region to apply in, and an `ALL` one needs none — the rules [`region_list_rule`] states,
+/// plus the one only a resolved scope can state.
+fn scoped_regions(
+    member: &str,
+    index: usize,
+    scope: RegionScope,
+    regions: Option<&Vec<String>>,
+) -> Result<Vec<String>, ValidationException> {
+    region_list_rule(member, index, Some(scope), regions)?;
+    let regions: Vec<String> = regions.cloned().unwrap_or_default();
     match scope {
         RegionScope::Regional if regions.is_empty() => Err(entry_validation(
             member,
             index,
             "must name at least one Region when regionScope is REGIONAL",
-        )),
-        RegionScope::All if !regions.is_empty() => Err(entry_validation(
-            member,
-            index,
-            "must name no Region when regionScope is ALL",
         )),
         _ => Ok(regions),
     }
@@ -526,6 +561,65 @@ pub enum IpAddressUpdateRefusal {
     /// The change would leave the endpoint holding more addresses than this emulator keeps
     /// for one endpoint: the modelled 402.
     TooMany,
+}
+
+/// Whether every entry of an `UpdateCoreNetworkEndpoint` request is one this service could
+/// apply to SOME endpoint — the request-shape stage of the update, decided from the request
+/// alone.
+///
+/// The list's own ceiling, the two enum shapes the boundary validator does not check, the
+/// address an entry has to name, the Region grammar and the scope rule are all settled without
+/// reading the store, so a request breaking one of them is refused as the malformed request it
+/// is whether or not the endpoint it names exists. What is left to [`updated_dns_ips`] is every
+/// rule only the endpoint's own addresses can answer.
+pub fn validated_ip_address_changes(
+    entries: &[UpdateIpAddressEntry],
+) -> Result<(), IpAddressUpdateRefusal> {
+    let invalid = IpAddressUpdateRefusal::Invalid;
+    if entries.len() > MAX_DNS_IPS_PER_CORE_NETWORK_ENDPOINT {
+        return Err(IpAddressUpdateRefusal::TooMany);
+    }
+    for (index, entry) in entries.iter().enumerate() {
+        if IpAddressOperation::from_wire(&entry.operation).is_none() {
+            return Err(invalid(entry_validation(
+                UPDATE_IP_ADDRESSES_MEMBER,
+                index,
+                format!(
+                    "must be one of {}",
+                    crate::ops::types::UPDATE_IP_ADDRESS_OPERATION_VALUES.join(", ")
+                ),
+            )));
+        }
+        if named_address(
+            entry.ipv4_address.as_deref(),
+            entry.ipv6_address.as_deref(),
+        )
+        .is_none()
+        {
+            return Err(invalid(entry_validation(
+                UPDATE_IP_ADDRESSES_MEMBER,
+                index,
+                "must carry ipv4Address, ipv6Address or both",
+            )));
+        }
+        // The scope an entry names, where it names one: an update entry that states none
+        // leaves the scope as the endpoint already holds it, which only the held address can
+        // answer.
+        let scope = match entry.region_scope.as_deref().filter(|value| !value.is_empty()) {
+            None => None,
+            Some(value) => Some(
+                scope_of(UPDATE_IP_ADDRESSES_MEMBER, index, Some(value)).map_err(invalid)?,
+            ),
+        };
+        region_list_rule(
+            UPDATE_IP_ADDRESSES_MEMBER,
+            index,
+            scope,
+            entry.regions.as_ref(),
+        )
+        .map_err(invalid)?;
+    }
+    Ok(())
 }
 
 /// The addresses an endpoint holds once `entries` are applied to `held`, or why the

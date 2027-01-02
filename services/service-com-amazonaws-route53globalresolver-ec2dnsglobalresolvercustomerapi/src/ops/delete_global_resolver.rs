@@ -209,10 +209,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CreateDNSView` appends to it — so the sweep needs no scan of the view
         // map. The firewall domain lists under this resolver go the same way: they
         // carry their parentage on the record itself, so that sweep is a filter
-        // over them, and so do the firewall rules of the views that are going. The
-        // sentence also names access sources and tokens: neither can exist yet,
-        // because every operation that creates one is still a 501, and their
-        // cascade belongs here when they are implemented.
+        // over them, and so do the firewall rules of the views that are going. An access
+        // token authorizes queries of one of those views, so it goes the same way: the sweep
+        // below is a filter over the tokens, which carry the resolver they belong to.
         let orphaned: ::std::collections::BTreeSet<String> =
             resolver.dns_view_ids.iter().cloned().collect();
         for view_id in &orphaned {
@@ -248,6 +247,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for endpoint_id in &orphaned_endpoints {
             state.core_network_endpoints.remove(endpoint_id);
         }
+        // An access token authorizes queries of one of the views that are going, so it goes
+        // with them: it carries the resolver it belongs to on the record, so this sweep is a
+        // filter over the tokens too.
+        let orphaned_tokens: ::std::collections::BTreeSet<String> = state
+            .access_tokens
+            .iter()
+            .filter(|(_, token)| token.global_resolver_id == resolver.id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for token_id in &orphaned_tokens {
+            state.access_tokens.remove(token_id);
+        }
         // The idempotency records of the resources that are gone go too, so a
         // replayed create mints a new resource rather than naming a dead one, and
         // the store's size stays bounded by the resources that are still live.
@@ -263,6 +274,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         state
             .core_network_endpoint_idempotency
             .retain(|_, endpoint_id| !orphaned_endpoints.contains(endpoint_id));
+        state
+            .access_token_idempotency
+            .retain(|_, token_id| !orphaned_tokens.contains(token_id));
         state
             .resolver_idempotency
             .retain(|_, id| id != &resolver.id);

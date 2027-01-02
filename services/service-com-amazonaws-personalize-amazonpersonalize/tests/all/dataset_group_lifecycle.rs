@@ -1663,6 +1663,47 @@ mod metric_attributions;
 #[path = "dataset_group_lifecycle/management_event_recording.rs"]
 mod management_event_recording;
 
+/// The INGESTION hand-off: the targets this control plane mints over the wire — a dataset ARN
+/// and an event tracker's tracking id — are the targets the ingestion data plane resolves, and a
+/// delete un-records them. A child module of this suite for the reason [`tag_writes`] is one,
+/// and a child of THIS suite because every target it mints belongs to a dataset group. It
+/// mounts the ingestion plane this crate already depends on beside the control plane, so it
+/// needs no service this crate does not already carry.
+#[path = "dataset_group_lifecycle/ingestion_targets.rs"]
+mod ingestion_targets;
+
+/// What a metadata record's `properties` are judged against: the COLUMNS of the schema this
+/// control plane holds for the dataset the put names. A child module of this suite for the
+/// reason [`tag_writes`] is one, and a child of THIS suite because the dataset and the schema it
+/// carries are created here. It mounts the ingestion plane this crate already depends on beside
+/// the control plane.
+#[path = "dataset_group_lifecycle/metadata_properties.rs"]
+mod metadata_properties;
+
+/// The RECORDS precondition a `CreateFilter` and a `CreateSolution` rest on — the dataset
+/// group must hold records, from a completed import job or from the ingestion plane — and the
+/// order `CreateFilter` answers its three questions in. A child module of this suite for the
+/// reason [`tag_writes`] is one, and a child of THIS suite because the group, its datasets,
+/// their import jobs and its event trackers are what it fills. It mounts Amazon S3 and the
+/// ingestion plane, both of which this crate already carries.
+#[path = "dataset_group_lifecycle/records_precondition.rs"]
+mod records_precondition;
+
+/// That a dataset's schema REPLACEMENT is the one the next metadata put is judged against, so
+/// the control plane's update reaches the plane that ingests into it. A child module of this
+/// suite for the reason [`tag_writes`] is one, and a child of THIS suite because the dataset it
+/// replaces the schema of is created here.
+#[path = "dataset_group_lifecycle/schema_replacement_reaches_ingestion.rs"]
+mod schema_replacement_reaches_ingestion;
+
+/// The ONE activation instant a filter of a dataset group has: the inference plane applies it
+/// exactly when this control plane reports it `ACTIVE`, and refuses a reference to it before
+/// then. A child module of this suite for the reason [`tag_writes`] is one, and a child of THIS
+/// suite because a filter belongs to the dataset group it selects from. It mounts the inference
+/// and ingestion planes this crate already depends on.
+#[path = "dataset_group_lifecycle/filter_activation.rs"]
+mod filter_activation;
+
 /// The longest `tagKey` the model admits: `TagKey` is `len 1..128`
 /// (`smithy_query(query="shape", shape="Tag")`).
 const LONGEST_TAG_KEY: usize = 128;

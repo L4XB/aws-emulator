@@ -1233,7 +1233,7 @@ async fn a_solution_lookup_that_resolves_to_nothing_names_the_solution() {
 ///
 /// Written out here rather than read from `crate::state` for the reason above: a test that
 /// asserted the handler's own constant would pass whatever that constant said.
-const INVALID_NEXT_TOKEN_MESSAGE: &str = "Provide a valid token.";
+pub(crate) const INVALID_NEXT_TOKEN_MESSAGE: &str = "Provide a valid token.";
 
 /// Every `List*` this crate serves, so the wording is asserted where the rule holds rather
 /// than only on the listing a recording happened to exercise. A token is read before

@@ -1156,6 +1156,14 @@ fn metric(event_type: &str, metric_name: &str, expression: &str) -> Value {
 /// One metric as a table row carries it: `[eventType, metricName, expression]`.
 type Row = [&'static str; 3];
 
+/// The metrics of `rows`, in order: what a request spells for them, and what a read of them
+/// reports.
+fn metrics_of(rows: &[Row]) -> Vec<Value> {
+    rows.iter()
+        .map(|row| metric(row[0], row[1], row[2]))
+        .collect()
+}
+
 /// The metrics every attribution of this section is created with: three, spanning both
 /// available functions and both summable dataset types, each named in mixed case so what the
 /// reads report is the service's own spelling rather than the request's.
@@ -1201,7 +1209,7 @@ fn update_body(arn: &str, remove: &[&str], add: &[Row], output: Option<Value>) -
     if !add.is_empty() {
         body.insert(
             "addMetrics".to_string(),
-            Value::Array(add.iter().map(|row| metric(row[0], row[1], row[2])).collect()),
+            Value::Array(metrics_of(add)),
         );
     }
     if let Some(output) = output {
@@ -1269,10 +1277,7 @@ async fn walk_metrics(
 /// Assert the metric listing of `arn` reports exactly `expected`, in that order — twice over,
 /// since a read must not change what the next caller sees.
 async fn assert_lists_metrics(emulator: &Emulator, arn: &str, expected: &[Row], case: &str) {
-    let want: Vec<Value> = expected
-        .iter()
-        .map(|row| metric(row[0], row[1], row[2]))
-        .collect();
+    let want = metrics_of(expected);
     for read in ["the first read", "a second read"] {
         let reported = walk_metrics(emulator, arn, None, case).await;
         assert_eq!(
@@ -1390,12 +1395,7 @@ async fn an_update_applies_every_change_it_names() {
             &format!("update-{ordinal}"),
             &group,
             &role,
-            Value::Array(
-                CREATED
-                    .iter()
-                    .map(|row| metric(row[0], row[1], row[2]))
-                    .collect(),
-            ),
+            Value::Array(metrics_of(CREATED)),
             case,
         )
         .await;
@@ -1609,12 +1609,7 @@ async fn an_update_that_cannot_be_applied_changes_nothing() {
             &format!("refused-{ordinal}"),
             &group,
             &role,
-            Value::Array(
-                CREATED
-                    .iter()
-                    .map(|row| metric(row[0], row[1], row[2]))
-                    .collect(),
-            ),
+            Value::Array(metrics_of(CREATED)),
             case,
         )
         .await;
@@ -1662,8 +1657,7 @@ async fn an_update_that_cannot_be_applied_changes_nothing() {
 
 /// RULE: the metric listing serves one page of at most `maxResults` metrics and a cursor that
 /// resumes after its last entry, so every page size the member's range admits walks the same
-/// metrics in the same order; a size outside that range is refused and serves no page, a cursor
-/// this operation did not issue is refused rather than read as "from the start", and an ARN
+/// metrics in the same order; a size outside that range is refused and serves no page, and an ARN
 /// addressing no attribution is refused as the value it is.
 #[tokio::test]
 async fn every_page_size_the_range_admits_walks_the_same_metrics() {
@@ -1677,19 +1671,11 @@ async fn every_page_size_the_range_admits_walks_the_same_metrics() {
         "metric-page",
         &group,
         &role,
-        Value::Array(
-            CREATED
-                .iter()
-                .map(|row| metric(row[0], row[1], row[2]))
-                .collect(),
-        ),
+        Value::Array(metrics_of(CREATED)),
         case,
     )
     .await;
-    let want: Vec<Value> = CREATED_AS_REPORTED
-        .iter()
-        .map(|row| metric(row[0], row[1], row[2]))
-        .collect();
+    let want = metrics_of(CREATED_AS_REPORTED);
 
     for size in ADMITTED_PAGE_SIZES {
         let walked = walk_metrics(&emulator, &arn, *size, case).await;
@@ -1722,18 +1708,10 @@ async fn every_page_size_the_range_admits_walks_the_same_metrics() {
         );
     }
 
-    let (status, body) = emulator
-        .call(
-            "ListMetricAttributionMetrics",
-            json!({ "metricAttributionArn": arn, "nextToken": "not-a-token" }),
-        )
-        .await;
-    assert_eq!(
-        (status, error_code(&body)),
-        (CLIENT_ERROR_STATUS, "InvalidNextTokenException"),
-        "case \"a cursor this operation did not issue\": expected the refusal, got {status} \
-         {body:?}"
-    );
+    // Which cursors this listing resumes from at all — and the sentence it refuses the others
+    // with — is the sibling rule
+    // `only_a_cursor_this_listing_issued_over_the_held_metrics_resumes_a_walk` drives as a table;
+    // this case is about the page SIZES alone.
 
     let unheld = format!("{arn}-nobody-holds-this");
     let (status, body) = emulator
@@ -1751,4 +1729,169 @@ async fn every_page_size_the_range_admits_walks_the_same_metrics() {
         ),
         "case \"an ARN addressing no attribution\": expected the refusal, got {status} {body:?}"
     );
+}
+
+/// The sentence every paginated listing of this service refuses an unreadable cursor with: ONE
+/// fixed sentence naming neither the token nor the member it arrived in, so nothing in it comes
+/// from the request.
+///
+/// Read from the one place this test target states it — [`crate::refusal_wording`], which writes
+/// it out independently of the handler's own constant — rather than carrying a second copy.
+use crate::refusal_wording::INVALID_NEXT_TOKEN_MESSAGE as INVALID_TOKEN_MESSAGE;
+
+/// The metrics the attribution of the cursor table reports on once the update removes the first
+/// one — the two that stay, in the order the attribution holds them.
+const AFTER_REMOVAL: &[Row] = &[
+    ["RATE", "RATETALLY", "SUM(Interactions.EVENT_VALUE)"],
+    ["PURCHASE", "PRICETALLY", "SUM(Items.PRICE)"],
+];
+
+/// The metrics a second attribution of the cursor table reports on: names no attribution of
+/// [`CREATED`] carries, so a cursor issued over them resumes at nothing here.
+const OTHERS: &[Row] = &[
+    ["click", "clickTally", "SAMPLECOUNT()"],
+    ["share", "shareTally", "SAMPLECOUNT()"],
+];
+
+/// The `nextToken` one page of `operation` answers, which is the cursor it would be resumed with.
+async fn issued_cursor(emulator: &Emulator, operation: &str, request: Value, case: &str) -> String {
+    let (status, body) = emulator.call(operation, request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected {operation} to serve a page, got {status} {body:?}"
+    );
+    body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected {operation} to answer a cursor, got {body:?}")
+        })
+        .to_string()
+}
+
+/// Assert the metric listing of `arn` refuses `cursor` with the modelled
+/// `InvalidNextTokenException` and serves no page with it.
+async fn assert_cursor_refused(emulator: &Emulator, arn: &str, cursor: &str, case: &str) {
+    let (status, body) = emulator
+        .call(
+            "ListMetricAttributionMetrics",
+            json!({ "metricAttributionArn": arn, "nextToken": cursor }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body), error_message(&body)),
+        (
+            CLIENT_ERROR_STATUS,
+            "InvalidNextTokenException",
+            INVALID_TOKEN_MESSAGE
+        ),
+        "case {case:?}: expected the cursor to be refused, got {status} {body:?}"
+    );
+    assert!(
+        body["metrics"].is_null(),
+        "case {case:?}: expected a refused cursor to serve no page, got {body:?}"
+    );
+}
+
+/// RULE: the metric listing resumes ONLY from a cursor it issued over the metrics the named
+/// attribution still reports on; a cursor that resolves to no metric the attribution holds —
+/// one another paginated operation issued, one issued over another attribution's metrics and
+/// naming a metric this one does not report on, one no operation issued at all, or one whose
+/// metric a later update removed — is refused with the modelled `InvalidNextTokenException` and
+/// serves no page, while the listing itself goes on reporting every metric the attribution
+/// holds.
+///
+/// The rows vary where the cursor came from: another operation of the same service, the same
+/// operation over another attribution, nothing at all, and this attribution before an update
+/// moved the metrics under it.
+#[tokio::test]
+async fn only_a_cursor_this_listing_issued_over_the_held_metrics_resumes_a_walk() {
+    let case = "a store holding two attributions of several metrics each";
+    let emulator = Emulator::new();
+    emulator.given_bucket().await;
+    let role = emulator.given_role("CursorRole").await;
+    let group = emulator.given_dataset_group("cursor-group").await;
+    let other_group = emulator.given_dataset_group("cursor-other-group").await;
+    let arn = given_attribution_of(
+        &emulator,
+        "cursor",
+        &group,
+        &role,
+        Value::Array(metrics_of(CREATED)),
+        case,
+    )
+    .await;
+    let other = given_attribution_of(
+        &emulator,
+        "cursor-other",
+        &other_group,
+        &role,
+        Value::Array(metrics_of(OTHERS)),
+        case,
+    )
+    .await;
+
+    // A cursor the attribution LISTING issued: it resumes that listing, not a walk over one
+    // attribution's metrics.
+    let of_another_operation = issued_cursor(
+        &emulator,
+        "ListMetricAttributions",
+        json!({ "maxResults": 1 }),
+        case,
+    )
+    .await;
+    // A cursor this operation issued over the OTHER attribution's metrics: it names a metric
+    // this attribution does not report on.
+    let of_another_attribution = issued_cursor(
+        &emulator,
+        "ListMetricAttributionMetrics",
+        json!({ "metricAttributionArn": other, "maxResults": 1 }),
+        case,
+    )
+    .await;
+
+    // A cursor no paginated operation issued at all: ASCII the member's pattern admits, which
+    // decodes to no cursor of any kind.
+    let of_nothing = "page-2".to_string();
+
+    for (row, cursor) in [
+        (
+            "a cursor another paginated operation issued",
+            &of_another_operation,
+        ),
+        (
+            "a cursor issued over another attribution's metrics",
+            &of_another_attribution,
+        ),
+        ("a cursor no operation issued at all", &of_nothing),
+    ] {
+        assert_cursor_refused(&emulator, &arn, cursor, row).await;
+    }
+
+    // None of those refusals moved anything: the listing goes on reporting every metric the
+    // attribution holds, in the order it holds them.
+    assert_lists_metrics(&emulator, &arn, CREATED_AS_REPORTED, case).await;
+
+    // A cursor this operation DID issue over this attribution, gone stale because a later update
+    // removed the metric it names: there is nothing to resume after, so it is refused rather than
+    // answered with a page taken from the wrong place.
+    let stale = issued_cursor(
+        &emulator,
+        "ListMetricAttributionMetrics",
+        json!({ "metricAttributionArn": arn, "maxResults": 1 }),
+        case,
+    )
+    .await;
+    let (status, body) = emulator
+        .call(
+            "UpdateMetricAttribution",
+            update_body(&arn, &[CREATED[0][1]], &[], None),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the update to be served, got {status} {body:?}"
+    );
+    let row = "a cursor whose metric a later update removed";
+    assert_cursor_refused(&emulator, &arn, &stale, row).await;
+    assert_lists_metrics(&emulator, &arn, AFTER_REMOVAL, row).await;
 }

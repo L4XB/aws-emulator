@@ -115,6 +115,14 @@ pub mod required_query;
 /// publishes, through the same [`ModelledValidation`] wrapper every other request passes.
 pub mod query_member_refusals;
 
+/// What the KEYS of this service's request tag maps have to satisfy — the one constrained
+/// value the framework's constraint walk does not measure.
+pub mod tag_keys;
+
+/// The modelled FORM this service does not hold one selector to, and the seam that serves a
+/// request carrying a value outside it.
+pub mod unapplied_selector_form;
+
 use error_type_locator::{with_error_type_locator, ErrorTypeLocatorDefinition};
 
 /// The `com-amazonaws-wellarchitected-wellarchitectedapiservicelambda` emulated service: the generated [`ServiceDefinition`] plus
@@ -160,11 +168,16 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
+        // The operations served in FRONT of the framework's constraint walk replace their own
+        // entries in the refusal table, so every request still reaches this service through
+        // one seam ([`unapplied_selector_form`]).
+        let mut operations = modelled_validation_table::<::engine::InMemoryEngine>();
+        unapplied_selector_form::serve_past_the_walk(&mut operations, Arc::clone(&engine));
         Self {
             entry: ErrorTypeLocatorDefinition::new(crate::ServiceDefinition::new(Arc::clone(
                 &engine,
             ))),
-            operations: modelled_validation_table::<::engine::InMemoryEngine>(),
+            operations,
             organizational_report_data:
                 organizational_report_data::OrganizationalReportDataRoute::new(engine),
         }
@@ -556,10 +569,42 @@ impl<Op: Operation> ErasedOperation for ModelledValidation<Op> {
 /// Reading a request into ONE operation's input shape and stating what this service
 /// refuses it for — the one thing [`answered`] cannot do without the operation's type, and
 /// so the only thing instantiated per operation.
-type ModelledRefusal = fn(
-    &dyn ServerHttpProtocol,
-    &aws_smithy_runtime_api::http::Request,
-) -> Option<crate::ops::types::ValidationException>;
+type ModelledRefusal =
+    fn(&dyn ServerHttpProtocol, &aws_smithy_runtime_api::http::Request) -> Option<WordedRefusal>;
+
+/// A refusal this service states, with the error SHAPE the wire names it by.
+///
+/// Nearly every refusal here is the SERVICE's own: it names the `ValidationException` this
+/// model declares ([`VALIDATION_EXCEPTION_CODE`]). One is not — the rule that holds a TAG KEY
+/// to the characters the model admits ([`tag_keys`]) belongs to the layer in front of this
+/// service's handlers that measures tags, and the recorded refusal names THAT layer's shape,
+/// which this model declares for no operation — so which shape names a refusal travels WITH
+/// the refusal rather than being read back out of its words.
+struct WordedRefusal {
+    /// The modelled exception the refusal is answered as: `Message`, and the `Reason` and
+    /// `Fields` a client reads.
+    exception: crate::ops::types::ValidationException,
+    /// The error shape the wire names — `__type` and `x-amzn-errortype` — which is this
+    /// model's own `ValidationException` for every refusal this service words itself.
+    shape: &'static str,
+}
+
+impl WordedRefusal {
+    /// A refusal this service words itself, naming the shape its own model declares.
+    fn own(exception: crate::ops::types::ValidationException) -> Self {
+        Self {
+            exception,
+            shape: VALIDATION_EXCEPTION_CODE,
+        }
+    }
+
+    /// A refusal a layer in FRONT of this service's handlers words, which the wire names by
+    /// that layer's own shape `shape`. The status is still 400: it is the status both the
+    /// modelled shape and that layer's refusal carry.
+    fn named(shape: &'static str, exception: crate::ops::types::ValidationException) -> Self {
+        Self { exception, shape }
+    }
+}
 
 /// How this service answers a request for the operation named `operation`: its own modelled
 /// `ValidationException` when `refusal` states one, else whatever the generated operation
@@ -577,15 +622,15 @@ fn answered<'r>(
         // Read off the definition BEFORE any await: `&dyn ErasedServiceDefinition` is
         // not `Sync`, so holding one across an await would make this future non-`Send`.
         let locator = error_type_locator::locator(svc.definition().identity().shape_id());
-        if let Some(exception) = refusal(protocol, req) {
+        if let Some(refused) = refusal(protocol, req) {
             // Serialized through the service's own protocol, exactly as a
             // handler-returned `ValidationException` is: same body member names
             // (`Message`, `Reason`, `Fields`), same `x-amzn-errortype`, and the
             // status the model declares (`@httpError(400)`).
             if let Ok(response) = protocol.serialize_error(
-                &exception,
+                &refused.exception,
                 &crate::ops::types::SCHEMA_VALIDATION_EXCEPTION,
-                VALIDATION_EXCEPTION_CODE,
+                refused.shape,
                 VALIDATION_EXCEPTION_STATUS,
             ) {
                 record_refusal(ctx, operation, started.elapsed());
@@ -658,7 +703,7 @@ fn record_refusal(
 fn modelled_refusal<Op: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &aws_smithy_runtime_api::http::Request,
-) -> Option<crate::ops::types::ValidationException> {
+) -> Option<WordedRefusal> {
     let mut deserializer = protocol.deserialize_input(req, Op::INPUT_SCHEMA).ok()?;
     match <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer) {
         Ok(input) => refusal_for(&input, Op::INPUT_SCHEMA, Op::NAME),
@@ -675,15 +720,15 @@ fn modelled_refusal<Op: Operation>(
 fn unread_refusal(
     error: &aws_smithy_schema::serde::SerdeError,
     input_schema: &'static Schema,
-) -> Option<crate::ops::types::ValidationException> {
+) -> Option<WordedRefusal> {
     match error {
         // A member the shape requires is absent. It is found while READING the
         // request — the layer that reads it reports the PROPERTY the object does not
         // carry, not a per-member field finding — so the answer is the schema report
         // for a request that could not be read as its shape requires.
-        aws_smithy_schema::serde::SerdeError::MissingMember { member_name } => {
-            Some(absent_member_refusal(member_name, input_schema))
-        }
+        aws_smithy_schema::serde::SerdeError::MissingMember { member_name } => Some(
+            WordedRefusal::own(absent_member_refusal(member_name, input_schema)),
+        ),
         // Any other codec failure is not a refusal this service rewords.
         _ => None,
     }
@@ -723,18 +768,25 @@ fn refusal_for(
     input: &dyn aws_smithy_schema::serde::SerializableStruct,
     input_schema: &'static Schema,
     operation: &'static str,
-) -> Option<crate::ops::types::ValidationException> {
+) -> Option<WordedRefusal> {
     let violations = constraints::validate(input, input_schema);
     if violations.is_empty() {
-        // A page size the model admits but this operation does not serve, and a FILTER value
-        // its enumerated type admits but the filter does not accept, break no constraint
-        // trait: both are measured here, against the same published bounds and the same
-        // published value set the refusal of a value outside them states.
+        // A page size the model admits but this operation does not serve, a FILTER value
+        // its enumerated type admits but the filter does not accept, and a TAG KEY outside
+        // the class the model declares for one break no constraint trait the walk reports:
+        // all three are measured here, against the same published bounds, the same published
+        // value set and the same declared class the refusal of a value outside them states.
         return narrowed_page_size_refusal(input, input_schema, operation)
-            .or_else(|| unaccepted_filter_refusal(input, input_schema, operation));
+            .or_else(|| unaccepted_filter_refusal(input, input_schema, operation))
+            .map(WordedRefusal::own)
+            .or_else(|| tag_keys::unadmitted_tag_key_refusal(input, input_schema));
     }
     let violations = with_submitted_values_but_the_withheld(violations, input, input_schema);
-    Some(constraint_refusal(&violations, input_schema, operation))
+    Some(WordedRefusal::own(constraint_refusal(
+        &violations,
+        input_schema,
+        operation,
+    )))
 }
 
 /// The member every paginated operation of this service asks for a page size in.

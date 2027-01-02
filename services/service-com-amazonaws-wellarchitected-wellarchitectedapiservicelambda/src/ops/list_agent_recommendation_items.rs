@@ -34,6 +34,12 @@
 //! nothing runs between requests, so they are recorded on the way past
 //! ([`crate::state::ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::materialise_due_agent_recommendations`]).
 //!
+//! The `recommendationArn` is the KEY the items are held under rather than a resource this
+//! read resolves first: an ARN of the account this endpoint serves that names no
+//! recommendation has no items, so the read reports an EMPTY page, and the modelled
+//! `ResourceNotFoundException` is reserved for an ARN attributing the recommendation to
+//! another account.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -245,16 +251,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whether or not anybody polled that generation in between.
         store.materialise_due_agent_recommendations(now);
 
-        // "The Amazon Resource Name (ARN) of the recommendation to list items for": an ARN
-        // that names no recommendation this account holds has no items to report, which is
-        // the 404 this operation models.
+        // "The Amazon Resource Name (ARN) of the recommendation to list items for": the ARN
+        // is the KEY this enumeration reports the items held under rather than a resource it
+        // resolves first, so an ARN of the account this endpoint serves that names no
+        // recommendation has no items to report — an EMPTY page, not a miss. The required
+        // `items` member therefore arrives for every recommendation ARN of this account,
+        // which is what lets a caller page over one whose analysis has produced nothing yet.
+        //
+        // The modelled 404 is reserved for an ARN this endpoint could hold no recommendation
+        // for at all: one attributing the recommendation to ANOTHER account
+        // ([`crate::state::arn_account`]), which names a recommendation this caller cannot
+        // read here however this store grows.
         let Some(record) = store.agent_recommendation(&input.recommendation_arn) else {
-            return Err(
-                ListAgentRecommendationItemsErrorModeled::ResourceNotFoundException(
-                    crate::state::agent_recommendation_not_found(&input.recommendation_arn),
-                )
-                .into(),
-            );
+            if crate::state::arn_account(&input.recommendation_arn)
+                != ::engine::emulator_account_id()
+            {
+                return Err(
+                    ListAgentRecommendationItemsErrorModeled::ResourceNotFoundException(
+                        crate::state::agent_recommendation_not_found(&input.recommendation_arn),
+                    )
+                    .into(),
+                );
+            }
+            return Ok(ListAgentRecommendationItemsOutput {
+                items: Vec::new(),
+                next_token: None,
+            });
         };
 
         // An item id names one item of this recommendation for its whole life, so the id

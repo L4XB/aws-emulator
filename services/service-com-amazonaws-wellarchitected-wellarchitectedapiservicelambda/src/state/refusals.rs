@@ -963,6 +963,30 @@ pub fn unclassified_exception(message: String) -> crate::ops::types::ValidationE
     }
 }
 
+/// The sentence a request carrying a TAG KEY outside the characters the model admits is
+/// refused with: the characters a tag may carry, and nothing from the request.
+///
+/// Entirely FIXED text — it names neither the member nor the offending key — because the
+/// rule is the same for every tag of every resource, and it carries no `[Validation]` class
+/// tag ([`tagged_message`]) for the reason [`FIELDS_FAILED_VALIDATION_SENTENCE`] gives: the
+/// surface that answers it states the bare sentence. The characters it lists are the class
+/// the model declares for a tag key (`smithy_query(query="shape", shape="TagKey")`:
+/// `@pattern "^[\p{L}\p{N}\p{Z}_.:/=+@-]+$"`, letters, numbers and separators plus those
+/// seven punctuation marks), stated in the order the service lists them.
+pub const TAG_CHARACTERS_MESSAGE: &str = "Tags can only contain letters, numbers, spaces, \
+                                          and the following special characters: _ . : / = + - @";
+
+/// The modelled `ValidationException` (HTTP 400) for such a request: [`TAG_CHARACTERS_MESSAGE`]
+/// as the `@required` `Message` and nothing else — no per-field finding, because the rule is
+/// about the tag rather than about the member that carried it, and no classification.
+pub fn tag_characters_exception() -> crate::ops::types::ValidationException {
+    crate::ops::types::ValidationException {
+        message: TAG_CHARACTERS_MESSAGE.to_string(),
+        reason: None,
+        fields: None,
+    }
+}
+
 /// The modelled `ValidationException` for a refusal this service CARRIES `Reason` on
 /// without classifying it: the member is emitted holding no value, which tells a client
 /// reading it that the failure is none of the modelled classifications — as opposed to

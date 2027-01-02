@@ -328,7 +328,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 const WORKLOAD_ID_MEMBER: &str = "WorkloadId";
 
 /// The member a selector finding names (`ListNotificationsInput$ResourceArn`).
-const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
+///
+/// `pub(crate)` because the seam that serves a value outside the FORM this member declares
+/// ([`crate::service::unapplied_selector_form`]) names the same member, and the two must not
+/// drift apart.
+pub(crate) const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
 
 /// One resource whose lens reviews this report covers.
 ///

@@ -470,18 +470,6 @@ fn furthest_instant() -> SystemTime {
         .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
-/// The account an ARN names, or this emulator's own account when the text carries no
-/// account field.
-///
-/// An ARN is `arn:<partition>:<service>:<region>:<account>:<resource>`, so the account is
-/// its fifth field — read the way [`arn_region`] reads the fourth.
-fn arn_account(arn: &str) -> &str {
-    match arn.split(':').nth(4) {
-        Some(account) if !account.is_empty() => account,
-        _ => ::engine::emulator_account_id(),
-    }
-}
-
 /// What a `CreateAgentOrganizationalReport` idempotency token resolves to: the report the
 /// original request created, plus that request's parameter fingerprint, so a retry carrying
 /// the token can be told from a later request that happens to reuse it for other values.

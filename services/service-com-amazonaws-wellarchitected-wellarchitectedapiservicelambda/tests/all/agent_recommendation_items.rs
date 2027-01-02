@@ -22,11 +22,13 @@
 //!    reports every item.
 //! 4. A listing pages over every item exactly once in a stable order, for every page size,
 //!    filtered or not; `maxResults` is held to the range its member publishes.
-//! 5. A request the service cannot serve changes nothing: a `recommendationArn` that names
-//!    no recommendation is `404 ResourceNotFoundException` carrying the ARN as sent and the
-//!    missing resource's type, a `nextToken` this service did not issue is `400
-//!    ValidationException` with reason `CANNOT_PARSE` naming the member, and a `type` or
-//!    ARN the model refuses never reaches the handler.
+//! 5. A request the service cannot serve changes nothing: a `recommendationArn` of this
+//!    account that names no recommendation reports an EMPTY page — the ARN is the key the
+//!    items are held under, not a resource the read resolves first — while one attributing
+//!    the recommendation to another account is `404 ResourceNotFoundException` carrying the
+//!    ARN as sent and the missing resource's type, a `nextToken` this service did not issue
+//!    is `400 ValidationException` with reason `CANNOT_PARSE` naming the member, and a `type`
+//!    or ARN the model refuses never reaches the handler.
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
@@ -704,7 +706,9 @@ async fn a_request_the_service_cannot_serve_changes_nothing() {
         .expect("a recommendation under test");
     let before = items_of(&client, arn, "before-the-refusals").await;
 
-    // A well-formed `AgentRecommendationArn` no recommendation carries.
+    // A well-formed `AgentRecommendationArn` no recommendation carries. The ARN is the KEY
+    // the items are held under rather than a resource this read resolves first, so one of
+    // THIS account reports no items instead of a miss.
     let absent_arn = format!(
         "arn:aws:wellarchitected:us-west-2:{}:agent-recommendation/\
          abcdefab-0000-4a00-8b00-00000000001d",
@@ -712,21 +716,37 @@ async fn a_request_the_service_cannot_serve_changes_nothing() {
     );
     let answer = list_items(&client, &absent_arn, "").await;
     assert_eq!(
+        (answer.status, items(&answer, "an absent recommendation").len()),
+        (200, 0),
+        "case \"an absent recommendation\": a recommendation ARN of this account that names \
+         nothing reports an empty page, got {answer:?}"
+    );
+
+    // An ARN attributing the recommendation to ANOTHER account names one this endpoint can
+    // hold no recommendation for at all, which is the miss this operation models.
+    let foreign_arn = format!(
+        "arn:aws:wellarchitected:us-west-2:{}:agent-recommendation/\
+         abcdefab-0000-4a00-8b00-00000000001e",
+        "210987654321"
+    );
+    let answer = list_items(&client, &foreign_arn, "").await;
+    assert_eq!(
         (answer.status, answer.error_code.as_str()),
         (404, "ResourceNotFoundException"),
-        "case \"an absent recommendation\": expected a 404 ResourceNotFoundException, got \
-         {answer:?}"
+        "case \"another account's recommendation\": expected a 404 ResourceNotFoundException, \
+         got {answer:?}"
     );
     assert_eq!(
         answer.body.get("ResourceId").and_then(Value::as_str),
-        Some(absent_arn.as_str()),
-        "case \"an absent recommendation\": the 404 names the ARN as sent, got {answer:?}"
+        Some(foreign_arn.as_str()),
+        "case \"another account's recommendation\": the 404 names the ARN as sent, got \
+         {answer:?}"
     );
     assert_eq!(
         answer.body.get("ResourceType").and_then(Value::as_str),
         Some(state::AGENT_RECOMMENDATION_RESOURCE_TYPE),
-        "case \"an absent recommendation\": the 404 names the missing resource's type, got \
-         {answer:?}"
+        "case \"another account's recommendation\": the 404 names the missing resource's \
+         type, got {answer:?}"
     );
 
     // An agent profile's ARN is not a recommendation's: the modelled pattern refuses it

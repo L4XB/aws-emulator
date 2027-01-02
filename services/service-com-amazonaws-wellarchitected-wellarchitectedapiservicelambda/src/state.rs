@@ -1128,6 +1128,21 @@ fn arn_region(arn: &str) -> &str {
     }
 }
 
+/// The account an ARN names, or this emulator's own account when the text carries no
+/// account field.
+///
+/// An ARN is `arn:<partition>:<service>:<region>:<account>:<resource>`, so the account is
+/// its fifth field — read the way [`arn_region`] reads the fourth. Used where a read has to
+/// tell a resource of the account it serves ([`::engine::emulator_account_id`]) from one an
+/// ARN attributes to another account, so every such read agrees about whose resource an ARN
+/// names.
+pub fn arn_account(arn: &str) -> &str {
+    match arn.split(':').nth(4) {
+        Some(account) if !account.is_empty() => account,
+        _ => ::engine::emulator_account_id(),
+    }
+}
+
 /// The most workloads this emulator holds for its one account and Region.
 ///
 /// The Well-Architected Tool meters workloads per account per Region and models

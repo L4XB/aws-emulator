@@ -9,16 +9,13 @@
 //! sent — whether the name IS such a suffix (so nothing is registered as it), where the
 //! registrable boundary of the name sits, and which registered domain covers it. That
 //! vocabulary is nobody's to invent: it is the Public Suffix List, carried by the maintained
-//! [`public_suffix`] crate, which holds the list as a static TABLE it searches — so the list
-//! costs this tree a few hundred kilobytes of data rather than the megabytes of generated
-//! matching CODE a list compiled into functions costs every binary that links it.
+//! [`psl`] crate.
 //!
-//! The list answers which TAIL of a name registrations are made under. Whether it CARRIES that
-//! tail — rather than answering it through its rule that an unknown single label is a suffix
-//! of its own — is the other half of the question, and for a single label that is exactly
-//! whether the label is a top-level domain IANA delegates, which the maintained [`tld`] crate
-//! carries as IANA publishes it. A tail of two labels or more is never that rule's, so the
-//! list carries it by construction.
+//! The list answers which TAIL of a name registrations are made under, and whether it CARRIES
+//! that tail — the other half of the question — rather than answering it through its own rule
+//! that a single label nothing is registered under is a suffix of its own. One crate carrying
+//! the list answers both halves of it, which is why the answers come from one: a second list
+//! asked the second half could disagree with the first about a name.
 //!
 //! # Why the list is read HERE
 //!
@@ -26,8 +23,8 @@
 //! service reaches the list through an ordinary call into one home rather than by carrying a
 //! copy of the search into its own library.
 //!
-//! Nothing about the list itself lives here. The answers are the crates' own, handed back as
-//! plain values rather than as their types, so a caller needs neither the dependency nor a
+//! Nothing about the list itself lives here. The answers are the crate's own, handed back as
+//! plain values rather than as its types, so a caller needs neither the dependency nor a
 //! reading of its API.
 
 /// What the list answers about ONE name: the public suffix OF that name.
@@ -80,16 +77,17 @@ pub fn suffix_of(name: &str) -> Option<PublicSuffix> {
     // ASCII lower-casing keeps every byte's position, so a length measured on the folded name
     // is the same length on the name the caller wrote.
     let folded = name.to_ascii_lowercase();
-    let suffix = ::public_suffix::DEFAULT_PROVIDER.public_suffix(&folded);
-    if suffix.is_empty() {
+    let suffix = ::psl::suffix(folded.as_bytes())?;
+    let len = suffix.as_bytes().len();
+    if len == 0 {
         return None;
     }
     Some(PublicSuffix {
-        len: suffix.len(),
-        // A tail of several labels is one the list spells out; a single label is one the
-        // list carries exactly when it is a delegated top-level domain, as against the
-        // list's rule that any other single label is a suffix nothing is registered under.
-        known: suffix.contains('.') || ::tld::exist(suffix),
+        // A suffix the list spells out is one of its entries, ICANN's section or the private
+        // one; a suffix it answers through its rule for a label nothing is registered under
+        // belongs to no section at all, and that is the difference.
+        known: suffix.is_known(),
+        len,
     })
 }
 
@@ -104,12 +102,8 @@ pub fn suffix_of(name: &str) -> Option<PublicSuffix> {
 #[inline(never)]
 pub fn registered_domain_of(name: &str) -> Option<String> {
     let folded = name.to_ascii_lowercase();
-    let domain = ::public_suffix::EffectiveTLDProvider::effective_tld_plus_one(
-        &::public_suffix::DEFAULT_PROVIDER,
-        &folded,
-    )
-    .ok()?;
-    let start = folded.len().checked_sub(domain.len())?;
+    let domain = ::psl::domain(folded.as_bytes())?;
+    let start = folded.len().checked_sub(domain.as_bytes().len())?;
     name.get(start..).map(str::to_string)
 }
 
@@ -208,6 +202,70 @@ mod tests {
                 answered.as_deref(),
                 *expected,
                 "case {case:?}: expected {expected:?} for {name:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: the list carries the suffix it answers exactly when it SPELLS THAT SUFFIX OUT,
+    /// in the section registries delegate under or in the one providers hand names out
+    /// under, as against answering it through its rule that a label nothing is registered
+    /// under is a suffix of its own — whatever the suffix is made of, one label or several.
+    ///
+    /// The rows span the kinds of entry the list spells out — a generic top-level domain of
+    /// the original set and one of the recent ones, a country-code domain, an
+    /// internationalized domain in the A-label form the list carries it in, a multi-label
+    /// suffix, a suffix of the private section — and the labels no registry delegates. The
+    /// delegated labels are the root zone IANA publishes (`https://www.iana.org/domains/root/db`);
+    /// the labels reserved from delegation are RFC 2606's.
+    ///
+    /// Each suffix is asked about twice, alone and under a registered name, because a
+    /// service asks the list both ways, and the registered domain of a name under it is
+    /// asked for as well: that answer is the suffix with exactly one label in front of it,
+    /// whether or not the list carries the suffix.
+    #[test]
+    fn the_list_carries_the_suffix_it_spells_out() {
+        /// One row: what it stands for, the suffix, and whether the list carries it.
+        type Row = (&'static str, &'static str, bool);
+
+        let rows: &[Row] = &[
+            ("a generic top-level domain of the original set", "net", true),
+            ("a recent generic top-level domain", "app", true),
+            ("a country-code top-level domain", "jp", true),
+            (
+                "an internationalized top-level domain, in its A-label form",
+                "xn--fiqs8s",
+                true,
+            ),
+            ("a multi-label suffix under a country-code domain", "co.jp", true),
+            ("another multi-label suffix", "ac.uk", true),
+            ("a suffix of the private section", "cloudfront.net", true),
+            ("a label reserved for documentation", "example", false),
+            ("a label reserved as never resolvable", "invalid", false),
+            ("a label reserved for testing", "test", false),
+            ("a label no registry delegates at all", "not-a-delegated-label", false),
+        ];
+        for (case, suffix, carried) in rows {
+            let expected = Some((suffix.len(), *carried));
+
+            let alone = suffix_of(suffix).map(|answer| (answer.len(), answer.is_known()));
+            assert_eq!(
+                alone, expected,
+                "case {case:?}: expected {expected:?} for {suffix:?} asked alone, got {alone:?}"
+            );
+
+            let registered = format!("registered.{suffix}");
+            let under = suffix_of(&registered).map(|answer| (answer.len(), answer.is_known()));
+            assert_eq!(
+                under, expected,
+                "case {case:?}: expected {expected:?} for {registered:?}, got {under:?}"
+            );
+
+            let deeper = format!("host.{registered}");
+            let domain = registered_domain_of(&deeper);
+            assert_eq!(
+                domain.as_deref(),
+                Some(registered.as_str()),
+                "case {case:?}: expected {registered:?} for {deeper:?}, got {domain:?}"
             );
         }
     }

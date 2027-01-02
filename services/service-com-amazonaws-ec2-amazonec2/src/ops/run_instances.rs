@@ -1082,6 +1082,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ::std::time::Instant::now(),
                 ::std::time::SystemTime::now(),
             )?;
+            // And every one of them has to say where its contents come from at all: "the size
+            // of the volume, in GiBs […] If you specify a snapshot, the default is the snapshot
+            // size" (`EbsBlockDevice$VolumeSize`), so a device naming neither a size nor a
+            // snapshot describes a volume of no size, which nothing could create
+            // ([`crate::state::refuse_device_without_size_or_snapshot`], the one reading of that
+            // rule). Asked of the RESOLVED devices, so the root device takes its size and its
+            // snapshot from the AMI's own mapping and a device the request ADDS is held to the
+            // rule, and asked HERE, before the DryRun arm: a probe of such a launch is answered
+            // that rather than told it would have succeeded.
+            crate::state::refuse_device_without_size_or_snapshot(
+                root_block_device
+                    .iter()
+                    .chain(data_block_devices.iter().map(|(_, ebs)| ebs)),
+            )?;
             // And the size, IOPS and throughput each of those devices would be provisioned
             // with have to hold TOGETHER, which no range expresses: a volume a launch creates
             // is a volume of the account, so the relation `CreateVolume` holds its own request

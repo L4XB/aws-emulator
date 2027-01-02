@@ -13,9 +13,11 @@
 //! 2. every entry is judged on its OWN and reported either in the successful set or in the
 //!    unsuccessful one with the cause, so one entry this call cannot serve does not refuse the
 //!    entries beside it. What an item reports is what stops that entry: a state that admits no
-//!    modification (`IncorrectInstanceState`), an instance with no such option to move
-//!    (`InstanceCreditSpecification.NotSupported`), and an entry whose `CpuCredits` names no
-//!    option of the documented pair (`InvalidCpuCredits.Malformed`);
+//!    modification (`IncorrectInstanceState`), an instance on a Dedicated Host asked for
+//!    `unlimited` (`InstanceCreditSpecification.NotSupported`), and an entry whose `CpuCredits`
+//!    names no option of the documented pair (`InvalidCpuCredits.Malformed`). The instance's
+//!    FAMILY is not among them: the option is assigned to any instance the entry names, a
+//!    fixed-performance one included, and read back;
 //! 3. a fault of the REQUEST — an instance id the service cannot resolve in the Region the
 //!    request was signed for, a call naming no instance at all, a batch that names one instance
 //!    TWICE (one entry names one instance, so a repeat asks for one assignment twice), and a
@@ -56,9 +58,10 @@ const MALFORMED_CPU_CREDITS_MESSAGE: &str = "The CpuCredits parameter requires a
                                              either Standard or Unlimited. Change the value \
                                              and try again.";
 
-/// Instance types of families that are NOT burstable performance families, so they have no
-/// credit option to modify at all. Each is a member of the model's own `InstanceType` catalog,
-/// from a different generation and architecture.
+/// Instance types of families that are NOT burstable performance families, so the credit option
+/// they are given decides nothing about their vCPUs — the call stores it all the same. Each is a
+/// member of the model's own `InstanceType` catalog, from a different generation and
+/// architecture.
 const NON_BURSTABLE_TYPES: [&str; 4] = ["m1.small", "m5.large", "c6g.medium", "r5a.large"];
 
 /// A `(key, value)` request parameter.
@@ -435,45 +438,28 @@ async fn one_batch_names_each_instance_once_or_is_refused() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_instance_with_no_credit_option_is_reported_unsupported() {
+async fn an_instance_of_a_fixed_performance_family_takes_the_option_it_is_asked_for() {
     let (router, image_id) = emulator();
     for instance_type in NON_BURSTABLE_TYPES {
         for asked in CPU_CREDITS {
-            let case = format!("a {instance_type}, which is not burstable, asked for {asked:?}");
+            let case =
+                format!("a {instance_type}, which is not burstable, asked for {asked:?}");
             let instance_id =
                 launch(&router, REGION, &case, &image_id, instance_type, None).await;
             let (successful, unsuccessful) =
                 modify(&router, REGION, &case, &[(&instance_id, Some(asked))]).await;
-            assert!(
-                successful.is_empty(),
-                "case {case:?}: expected nothing reported successful, got {successful:?}"
-            );
             assert_eq!(
-                unsuccessful.len(),
-                1,
-                "case {case:?}: expected exactly one unsuccessful item, got {unsuccessful:?}"
+                (successful.as_slice(), unsuccessful.as_slice()),
+                (&[instance_id.clone()][..], &[][..]),
+                "case {case:?}: expected the instance reported successful and nothing \
+                 unsuccessful, got {successful:?} / {unsuccessful:?}"
             );
-            let (reported_id, code, message) = &unsuccessful[0];
-            assert_eq!(
-                (reported_id.as_str(), code.as_str()),
-                (
-                    instance_id.as_str(),
-                    "InstanceCreditSpecification.NotSupported"
-                ),
-                "case {case:?}: expected the instance reported unsupported, got \
-                 {unsuccessful:?}"
-            );
-            assert!(
-                message.contains(ec2::state::instance_family_of(instance_type)),
-                "case {case:?}: expected the cause to name the instance's family, got \
-                 {message:?}"
-            );
-            // An instance that has no credit option is reported `standard`, and a refused
-            // entry leaves it exactly there.
+            // The credit option is a setting of the INSTANCE whatever family it belongs to, so
+            // the read-back reports exactly the option that was set.
             let reported = described_option(&router, REGION, &case, &instance_id).await;
             assert_eq!(
-                reported, "standard",
-                "case {case:?}: expected the instance still reported standard, got {reported:?}"
+                reported, asked,
+                "case {case:?}: expected the instance to read back {asked:?}, got {reported:?}"
             );
         }
     }

@@ -850,6 +850,71 @@ async fn a_refused_subnet_is_named_in_the_refusal() {
     }
 }
 
+/// Rule: "you can associate only one subnet in each Availability Zone"
+/// (`AssociateClientVpnTargetNetwork`), so a second subnet in a zone the endpoint already has an
+/// associated subnet in is refused `InvalidClientVpnSubnetId.DuplicateAz` with the fixed
+/// sentence that names the ZONE and nothing else — neither the subnet the request named, nor
+/// the one already associated, nor the endpoint.
+///
+/// The rows differ along the one variable part the sentence carries: the Availability Zone,
+/// taken from the zones of the Region every call here is signed for. Each zone gets an endpoint
+/// and a pair of subnets of its own, so what a row proves is this zone's own refusal rather
+/// than a leftover of the row before it.
+#[tokio::test]
+async fn a_second_subnet_in_an_associated_zone_names_the_zone_alone() {
+    let (router, engine) = super::ec2_query::emulator();
+    let vpc = create_vpc("the VPC under test", &router, VPC_CIDR).await;
+
+    for (index, zone) in ["us-east-1a", "us-east-1b", "us-east-1c"]
+        .into_iter()
+        .enumerate()
+    {
+        let case = format!("a second subnet in {zone}");
+        let first = create_subnet(
+            &case,
+            &router,
+            &vpc,
+            &format!("10.20.{}.0/24", index * 2 + 10),
+            zone,
+        )
+        .await;
+        let second = create_subnet(
+            &case,
+            &router,
+            &vpc,
+            &format!("10.20.{}.0/24", index * 2 + 11),
+            zone,
+        )
+        .await;
+        let endpoint = seed_endpoint(&engine, &case, Some(&vpc), &[]);
+
+        ok(
+            &case,
+            &router,
+            ASSOCIATE,
+            &associate_params(&endpoint, &[param("SubnetId", &first)]),
+        )
+        .await;
+        let (status, body) = call(
+            &router,
+            ASSOCIATE,
+            &associate_params(&endpoint, &[param("SubnetId", &second)]),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (400, "InvalidClientVpnSubnetId.DuplicateAz".to_string()),
+            "case {case:?}: expected the duplicate-zone refusal, got {status} with body {body}"
+        );
+        let expected = format!("Duplicate subnet detected in az {zone}");
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case:?}: expected the sentence {expected:?}, got {body}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Idempotency
 // ---------------------------------------------------------------------------

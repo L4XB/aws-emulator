@@ -9,7 +9,7 @@
 //!
 //! 1. a partition placement group has exactly the partitions it was created with, so a
 //!    `Placement.PartitionNumber` outside `1..=PartitionCount` names a partition that does not
-//!    exist and the launch is refused `InvalidParameterValue` — in AWS's own sentence, which
+//!    exist and the launch is refused `InvalidRequest` — in AWS's own sentence, which
 //!    names the number the request asked for and the count the group has — while every number
 //!    the group DOES have is served;
 //! 2. a spread placement group places at most seven instances per Availability Zone, so a
@@ -53,6 +53,11 @@ const INSTANCE_TYPE: &str = "t3.micro";
 /// The code EC2 refuses a parameter value the request got wrong with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
+/// The code EC2 refuses a partition number outside the partitions the group has with: the
+/// service's GENERIC request class, the number naming a partition of the group that does not
+/// exist rather than a value the member cannot take.
+const INVALID_REQUEST: &str = "InvalidRequest";
+
 /// The code EC2 refuses a launch it will not place for want of capacity with — a fact of the
 /// placement rather than of any parameter.
 const INSUFFICIENT_INSTANCE_CAPACITY: &str = "InsufficientInstanceCapacity";
@@ -75,7 +80,7 @@ fn p(key: &str, value: impl Into<String>) -> (String, String) {
 /// test, because the wording is part of what this suite pins.
 fn partition_refusal(asked: i32, partitions: i32) -> String {
     format!(
-        "Value '{asked}' is not a valid value for PartitionNumber. Use a value between \
+        "Invalid value '{asked}' for partition-number, the value must be between \
          {MIN_PLACEMENT_GROUP_PARTITION_COUNT} and {partitions}."
     )
 }
@@ -227,8 +232,8 @@ async fn the_partition_a_launch_may_name_is_one_the_group_has() {
             .await;
             assert_eq!(
                 (status, error_code(&body)),
-                (400, INVALID_PARAMETER_VALUE.to_string()),
-                "case {case:?}: expected the launch refused {INVALID_PARAMETER_VALUE}, got \
+                (400, INVALID_REQUEST.to_string()),
+                "case {case:?}: expected the launch refused {INVALID_REQUEST}, got \
                  {status} with body {body}"
             );
             let expected = partition_refusal(asked, partitions);

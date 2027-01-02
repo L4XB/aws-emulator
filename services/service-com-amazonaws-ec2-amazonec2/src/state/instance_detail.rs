@@ -1569,6 +1569,7 @@ impl ComAmazonawsEc2Amazonec2State {
                             crate::state::interface_public_ip_dns_name_options(
                                 interface,
                                 &self.announced_public_host(),
+                                &self.announced_public_zone(),
                             )
                         })
                 })

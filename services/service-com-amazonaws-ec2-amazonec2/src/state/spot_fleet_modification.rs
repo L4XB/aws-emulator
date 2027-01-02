@@ -77,6 +77,29 @@ pub fn spot_fleet_terminates_excess_capacity(policy: Option<&str>) -> bool {
     policy != Some(EXCESS_CAPACITY_NO_TERMINATION)
 }
 
+/// The excess-capacity termination policy a DESCRIBE of a Spot Fleet request reports for the
+/// stored catalog word `stored`: the same word with its first character in upper case, and `None`
+/// for a fleet that carries no policy at all.
+///
+/// The request takes the lower-camel catalog word
+/// ([`crate::ops::types::EXCESS_CAPACITY_TERMINATION_POLICY_VALUES`]) and the stored
+/// configuration is recorded reading BACK capitalised, so the spelling is a fact of the report
+/// rather than of the stored setting: the store keeps the catalog word every path that reads the
+/// policy asks about ([`spot_fleet_terminates_excess_capacity`]), and this is the ONE projection
+/// of it onto the report, so a fleet created with the policy and one modified onto it are
+/// reported identically.
+pub fn reported_excess_capacity_termination_policy(stored: Option<&str>) -> Option<String> {
+    let stored = stored.filter(|policy| !policy.is_empty())?;
+    let mut characters = stored.chars();
+    let first = characters.next()?;
+    Some(
+        first
+            .to_uppercase()
+            .chain(characters)
+            .collect::<String>(),
+    )
+}
+
 /// The most capacity units ONE Spot Fleet request may be asked for in this emulator.
 ///
 /// "The size of the fleet" (`ModifySpotFleetRequestRequest$TargetCapacity`) is a plain modelled
@@ -111,11 +134,12 @@ pub fn spot_fleet_request_type_not_modifiable<E>() -> Scaffolded<E> {
 }
 
 /// Refuse a modification of a Spot Fleet request that is not in a state a modification runs
-/// from ([`SPOT_FLEET_MODIFIABLE_STATES`]): the state refusal every operation whose only
-/// obstacle is the state of the resource it names shares ([`incorrect_state_of`]), naming the
-/// fleet from the request and the `BatchState` from the store.
-pub fn spot_fleet_request_not_modifiable<E>(request_id: &str, state: &str) -> Scaffolded<E> {
-    incorrect_state_of("Spot fleet request", request_id, state)
+/// from ([`SPOT_FLEET_MODIFIABLE_STATES`]): HTTP 400
+/// [`FLEET_NOT_IN_MODIFIABLE_STATE`] with [`fleet_not_modifiable_message`] — the fleet
+/// surface's own state refusal, shared with the EC2 Fleet's own modification, so the two
+/// cannot word one violation differently.
+pub fn spot_fleet_request_not_modifiable<E>(request_id: &str) -> Scaffolded<E> {
+    fleet_not_modifiable(request_id)
 }
 
 /// Whether one placement of a Spot Fleet request still provides the fleet capacity: its Spot

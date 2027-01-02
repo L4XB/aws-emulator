@@ -198,12 +198,36 @@ pub(crate) async fn describe(router: &MultiServiceRouter, case: &str, instance_i
     body
 }
 
+/// The size every mapping below gives a device that names neither a size nor a snapshot.
+///
+/// "The size of the volume, in GiBs. […] If you specify a snapshot, the default is the snapshot
+/// size" (`EbsBlockDevice$VolumeSize`): a device that says where its contents come from is what
+/// Amazon EBS can create, so the mappings these suites build name a size unless the case itself
+/// names one — what they vary is the encryption key, not the volume's size.
+const MAPPED_VOLUME_SIZE: &str = "8";
+
+/// The Amazon EBS members `members` carries, with a size added when the case names neither a
+/// size nor a snapshot for the device.
+fn sized(members: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut named: Vec<(String, String)> = members
+        .iter()
+        .map(|(member, value)| ((*member).to_string(), (*value).to_string()))
+        .collect();
+    let says_where_from = named
+        .iter()
+        .any(|(member, _)| member == "VolumeSize" || member == "SnapshotId");
+    if !says_where_from {
+        named.push(("VolumeSize".to_string(), MAPPED_VOLUME_SIZE.to_string()));
+    }
+    named
+}
+
 /// The `BlockDeviceMapping.1` fields of a REQUEST that name `device` with the Amazon EBS
 /// members `members` carries.
 pub(crate) fn request_mapping(device: &str, members: &[(&str, &str)]) -> Params {
     let mut params = vec![p("BlockDeviceMapping.1.DeviceName", device)];
-    for (member, value) in members {
-        params.push(p(&format!("BlockDeviceMapping.1.Ebs.{member}"), *value));
+    for (member, value) in sized(members) {
+        params.push(p(&format!("BlockDeviceMapping.1.Ebs.{member}"), value));
     }
     params
 }
@@ -211,10 +235,10 @@ pub(crate) fn request_mapping(device: &str, members: &[(&str, &str)]) -> Params 
 /// The same mapping as the launch parameters of a launch template VERSION.
 pub(crate) fn template_mapping(device: &str, members: &[(&str, &str)]) -> Params {
     let mut params = vec![p("LaunchTemplateData.BlockDeviceMapping.1.DeviceName", device)];
-    for (member, value) in members {
+    for (member, value) in sized(members) {
         params.push(p(
             &format!("LaunchTemplateData.BlockDeviceMapping.1.Ebs.{member}"),
-            *value,
+            value,
         ));
     }
     params

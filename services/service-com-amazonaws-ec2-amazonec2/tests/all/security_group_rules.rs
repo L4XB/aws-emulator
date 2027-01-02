@@ -30,7 +30,7 @@ use ec2::state::{
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{element, error_code, filters, indexed, unescaped};
+use super::ec2_query::{element, error_code, error_message, filters, indexed, unescaped};
 use super::wire::{child, child_text, document, is_long_id, param};
 
 /// The Region every call here is signed for. The security-group store holds the account's
@@ -1670,22 +1670,38 @@ async fn a_request_naming_no_page_size_gets_at_most_the_documented_maximum() {
     );
 }
 
-/// A `NextToken` this service did not issue is refused rather than read as a cursor.
+/// A `NextToken` this service did not issue is refused rather than read as a cursor, in the
+/// sentence this read's pagination layer words it with: `InvalidPaginationToken`, HTTP 400, and
+/// the token the REQUEST sent quoted back.
+///
+/// The rows differ along how the value fails to name a page: a short value written in the text a
+/// token is written in, a resource id of this very read a caller might guess the token is, free
+/// text that is no token at all, and a value far longer than any token this service mints —
+/// the row that also shows the echo is bounded rather than repeating a request back in full.
 #[tokio::test]
 async fn a_token_this_service_did_not_issue_is_refused() {
     let (router, engine) = super::ec2_query::emulator();
     let seeded = seed(&engine);
 
-    for token in ["00", &seeded.ids[0], "not-a-token"] {
+    let long_token = "z".repeat(ec2::state::MAX_ECHOED_PAGE_TOKEN_CHARS * 2);
+    for token in ["00", &seeded.ids[0], "not-a-token", &long_token] {
         let (status, body) = describe(&router, &[param("NextToken", token)]).await;
         assert_eq!(
             status, 400,
             "case {token:?}: expected HTTP 400, got {status} with body {body}"
         );
+        // The value the sentence quotes is the one the request sent, bounded by the ceiling this
+        // crate publishes for repeating a caller-chosen token back — which is what the long row
+        // shows.
+        let echoed: String = token
+            .chars()
+            .take(ec2::state::MAX_ECHOED_PAGE_TOKEN_CHARS)
+            .collect();
+        let expected = format!("Next token '{echoed}' is invalid");
         assert_eq!(
-            error_code(&body),
-            "InvalidPaginationToken",
-            "case {token:?}: expected InvalidPaginationToken, got {body}"
+            (error_code(&body), error_message(&body)),
+            ("InvalidPaginationToken".to_string(), expected.clone()),
+            "case {token:?}: expected InvalidPaginationToken with {expected:?}, got {body}"
         );
     }
 }

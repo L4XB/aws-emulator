@@ -39,7 +39,7 @@ use ec2::state::{
     FLEET_ACTIVITY_STATUS_FULFILLED, FLEET_ACTIVITY_STATUS_PENDING_FULFILLMENT,
     FLEET_EVENT_TYPE_FLEET_CHANGE, FLEET_EVENT_TYPE_INSTANCE_CHANGE,
     FLEET_EXCESS_CAPACITY_TERMINATION_POLICY_NO_TERMINATION, FLEET_STATE_ACTIVE,
-    FLEET_STATE_MODIFYING, FLEET_TYPE_INSTANT, FLEET_TYPE_REQUEST, INCORRECT_STATE,
+    FLEET_STATE_MODIFYING, FLEET_TYPE_INSTANT, FLEET_TYPE_REQUEST,
     MAX_FLEET_TARGET_CAPACITY, SPOT_ALLOCATION_STRATEGY_DIVERSIFIED, UNSUPPORTED_OPERATION,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -878,13 +878,14 @@ async fn a_deleted_fleet_is_not_modifiable() {
     );
     assert_eq!(
         error_code(&body),
-        INCORRECT_STATE,
-        "case {case:?}: expected {INCORRECT_STATE}, got {body}"
+        "FleetNotInModifiableState",
+        "case {case:?}: expected FleetNotInModifiableState, got {body}"
     );
     let message = error_message(&body);
-    assert!(
-        message.contains(&fleet_id) && message.contains("state"),
-        "case {case:?}: expected a sentence naming the fleet and its state, got {message:?}"
+    assert_eq!(
+        message,
+        format!("Fleet Request: {fleet_id} is not in a modifiable state."),
+        "case {case:?}: expected the sentence naming the fleet, got {message:?}"
     );
 }
 

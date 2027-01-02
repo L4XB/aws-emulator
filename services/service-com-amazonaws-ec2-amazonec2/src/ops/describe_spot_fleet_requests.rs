@@ -231,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|record| {
                 named_ids.is_empty() || named_ids.contains(record.spot_fleet_request_id())
             })
-            .map(|record| record.view.clone())
+            .map(|record| reported_config(record.view.clone()))
             .collect();
 
         // The store is an ordered map, so its iteration order is already
@@ -263,5 +263,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             spot_fleet_request_configs: Some(page.iter().take(limit).cloned().collect()),
             next_token,
         })
+    }
+}
+
+/// One stored Spot Fleet request as this read REPORTS it.
+///
+/// The stored view with the one member whose reported spelling differs from its stored one
+/// projected onto the report: the excess-capacity termination policy, which the request names
+/// with the lower-camel catalog word and which the stored configuration is recorded reading back
+/// capitalised ([`crate::state::reported_excess_capacity_termination_policy`]). Everything else
+/// is answered exactly as the store holds it.
+fn reported_config(view: SpotFleetRequestConfig) -> SpotFleetRequestConfig {
+    let Some(config) = view.spot_fleet_request_config else {
+        return view;
+    };
+    SpotFleetRequestConfig {
+        spot_fleet_request_config: Some(SpotFleetRequestConfigData {
+            excess_capacity_termination_policy:
+                crate::state::reported_excess_capacity_termination_policy(
+                    config.excess_capacity_termination_policy.as_deref(),
+                ),
+            ..config
+        }),
+        ..view
     }
 }

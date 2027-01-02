@@ -3021,6 +3021,9 @@ impl ComAmazonawsEc2Amazonec2State {
         // And the host this emulator is reached at, which every public hostname of the report
         // names ([`Self::announced_public_host`]) — read once for the whole report too.
         let announced_host = self.announced_public_host();
+        // And the DNS zone this emulator answers in, which the hostnames it composes for itself
+        // are written under ([`Self::announced_public_zone`]).
+        let announced_zone = self.announced_public_zone();
         let mut attached: Vec<(i32, InstanceNetworkInterface)> = self
             .attached_network_interface_records(instance_id)
             .into_iter()
@@ -3036,6 +3039,7 @@ impl ComAmazonawsEc2Amazonec2State {
                         // hostnames at all, asked of the one reading of those attributes.
                         self.vpc_resolves_private_hostnames(interface.vpc_id.as_deref()),
                         &announced_host,
+                        &announced_zone,
                     ),
                 ))
             })

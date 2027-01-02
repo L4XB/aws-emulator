@@ -283,7 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A fleet that is being cancelled, is cancelled or failed is not one a modification
         // runs from.
         if !record.is_modifiable() {
-            return Err(spot_fleet_request_not_modifiable(&fleet_id, record.state()));
+            return Err(spot_fleet_request_not_modifiable(&fleet_id));
         }
         let stored_target_capacity = record.config().map_or(0, |config| config.target_capacity);
         let stored_on_demand_target_capacity = record

@@ -406,6 +406,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names ([`crate::state::ComAmazonawsEc2Amazonec2State::announced_public_host`]) — read
         // once for the whole page.
         let announced_host = store.announced_public_host();
+        let announced_zone = store.announced_public_zone();
         Ok(DescribeNetworkInterfacesOutput {
             network_interfaces: Some(
                 page.iter()
@@ -418,6 +419,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             interface,
                             store.vpc_resolves_private_hostnames(interface.vpc_id.as_deref()),
                             &announced_host,
+                            &announced_zone,
                         )
                     })
                     .collect(),

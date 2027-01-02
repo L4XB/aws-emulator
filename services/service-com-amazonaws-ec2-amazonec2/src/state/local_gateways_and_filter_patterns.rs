@@ -312,6 +312,23 @@ impl ComAmazonawsEc2Amazonec2State {
             false => PUBLIC_DNS_ZONE.to_string(),
         }
     }
+
+    /// The DNS ZONE this emulator may announce a name of its own in, as this store last
+    /// recorded the address it is served at — the store's own reading of the question
+    /// [`announced_endpoint_zone`] answers for a handler holding a request, for the reason
+    /// [`Self::announced_public_host`] gives.
+    ///
+    /// A name this service COMPOSES for a resource is written under this zone rather than under
+    /// one Amazon Web Services serves: a name in AWS's own zone leads a resolver nowhere near
+    /// this process or, worse, to genuine infrastructure. An emulator reached at an ADDRESS
+    /// names no zone, and the tree's one reading of that answers the zone a resolver answers
+    /// with the loopback interface the core binds its listeners on
+    /// (`service_common::data_plane_addressing::announced_zone_of_authority`).
+    pub fn announced_public_zone(&self) -> String {
+        ::service_common::data_plane_addressing::announced_zone_of_authority(
+            self.emulator_api_endpoint().unwrap_or_default(),
+        )
+    }
 }
 
 /// Every Region of the partition `region` belongs to, in Region-code order.

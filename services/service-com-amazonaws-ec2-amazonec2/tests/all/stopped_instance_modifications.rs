@@ -1201,3 +1201,112 @@ async fn an_affinity_change_requires_the_instance_to_run_on_a_dedicated_host() {
         "case {case:?}: the instance must report the affinity it was given, got {reported:?}"
     );
 }
+
+/// Rule: a partition placement group has exactly the partitions it was created with, so moving
+/// an instance to a `PartitionNumber` outside `1..=PartitionCount` names a partition that does
+/// not exist — EC2's generic request class, in the sentence that names the number the request
+/// asked for and the range the GROUP publishes — while every number the group DOES have is
+/// written and read back.
+///
+/// The rows differ along what the rule generalises over: the partition count the group was
+/// created with — the fewest, one in between, and the most the resource publishes — and the
+/// number the modification asks for: every number inside the group's range, zero (below every
+/// partition), one past the count, and far past it.
+#[tokio::test]
+async fn the_partition_a_modification_may_name_is_one_the_group_has() {
+    let (router, _engine) = super::ec2_query::emulator();
+
+    for partitions in [
+        ec2::state::MIN_PLACEMENT_GROUP_PARTITION_COUNT,
+        ec2::state::DEFAULT_PLACEMENT_GROUP_PARTITION_COUNT,
+        ec2::state::MAX_PLACEMENT_GROUP_PARTITION_COUNT,
+    ] {
+        let case = format!("a group of {partitions} partitions");
+        let group_name = format!("modify.partitions.{partitions}");
+        let (status, body) = call(
+            &router,
+            REGION,
+            "CreatePlacementGroup",
+            &[
+                p("GroupName", &group_name),
+                p("Strategy", "partition"),
+                p("PartitionCount", &partitions.to_string()),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreatePlacementGroup must succeed, got {status} with body {body}"
+        );
+
+        let instance_id = launch(&case, &router).await;
+        stop(&case, &router, &instance_id).await;
+
+        // Every number the group does NOT have: refused, with the group's own range in the
+        // sentence, and the instance left in the partition it was already in.
+        for asked in [0, partitions + 1, partitions + 11] {
+            let label = format!("{case}, moved to partition {asked}");
+            let (status, body) = call(
+                &router,
+                REGION,
+                "ModifyInstancePlacement",
+                &[
+                    p("InstanceId", &instance_id),
+                    p("GroupName", &group_name),
+                    p("PartitionNumber", &asked.to_string()),
+                ],
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&body)),
+                (400, "InvalidRequest".to_string()),
+                "case {label:?}: expected the modification refused InvalidRequest, got {status} \
+                 with body {body}"
+            );
+            let expected = format!(
+                "Invalid value '{asked}' for partition-number, the value must be between \
+                 {first} and {partitions}.",
+                first = ec2::state::MIN_PLACEMENT_GROUP_PARTITION_COUNT,
+            );
+            assert_eq!(
+                error_message(&body),
+                expected,
+                "case {label:?}: expected the sentence {expected:?}, got {body}"
+            );
+        }
+
+        // And every number it HAS: written, and reported by the one reader of a stored
+        // instance.
+        for asked in ec2::state::MIN_PLACEMENT_GROUP_PARTITION_COUNT..=partitions {
+            let label = format!("{case}, moved to partition {asked}");
+            let (status, body) = call(
+                &router,
+                REGION,
+                "ModifyInstancePlacement",
+                &[
+                    p("InstanceId", &instance_id),
+                    p("GroupName", &group_name),
+                    p("PartitionNumber", &asked.to_string()),
+                ],
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: expected the modification served, got {status} with body {body}"
+            );
+            let reported = reported_member(
+                &label,
+                &router,
+                &instance_id,
+                &["placement", "partitionNumber"],
+            )
+            .await;
+            assert_eq!(
+                reported.as_deref(),
+                Some(asked.to_string().as_str()),
+                "case {label:?}: the instance must report the partition it was moved to, got \
+                 {reported:?}"
+            );
+        }
+    }
+}

@@ -520,6 +520,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &stored,
                     resolves_private_hostnames,
                     &store.announced_public_host(),
+                    &store.announced_public_zone(),
                 )),
                 client_token: input.client_token.clone(),
             });
@@ -727,6 +728,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &interface,
                 resolves_private_hostnames,
                 &store.announced_public_host(),
+                &store.announced_public_zone(),
             )),
             client_token: input.client_token.clone(),
         })

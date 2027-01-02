@@ -659,8 +659,40 @@ async fn refuses_what_it_cannot_modify() {
             image_id: own.clone(),
             params: vec![p("LaunchPermission.Add.1.UserId", "not-an-account")],
             status: 400,
-            code: "InvalidUserID.Malformed",
-            message: "Invalid user id: 'not-an-account'".to_string(),
+            code: "InvalidAMIAttributeItemValue",
+            message: "Invalid attribute item value \"not-an-account \" for userId item type."
+                .to_string(),
+        },
+        Refusal {
+            case: "a grantee of fewer digits than an account id carries",
+            image_id: own.clone(),
+            params: vec![p("LaunchPermission.Add.1.UserId", "12345678901")],
+            status: 400,
+            code: "InvalidAMIAttributeItemValue",
+            message: "Invalid attribute item value \"12345678901 \" for userId item type."
+                .to_string(),
+        },
+        Refusal {
+            case: "a grantee of more digits than an account id carries",
+            image_id: own.clone(),
+            params: vec![p("LaunchPermission.Add.1.UserId", "1234567890123")],
+            status: 400,
+            code: "InvalidAMIAttributeItemValue",
+            message: "Invalid attribute item value \"1234567890123 \" for userId item type."
+                .to_string(),
+        },
+        Refusal {
+            case: "a grantee written as an account ARN rather than an account id",
+            image_id: own.clone(),
+            params: vec![p(
+                "LaunchPermission.Remove.1.UserId",
+                "arn:aws:iam::123456789012:root",
+            )],
+            status: 400,
+            code: "InvalidAMIAttributeItemValue",
+            message: "Invalid attribute item value \"arn:aws:iam::123456789012:root \" for userId \
+                      item type."
+                .to_string(),
         },
         Refusal {
             case: "a group outside the modelled PermissionGroup catalog, in the flat form",

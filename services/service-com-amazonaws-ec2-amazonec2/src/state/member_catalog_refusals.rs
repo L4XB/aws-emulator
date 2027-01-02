@@ -542,6 +542,39 @@ pub const USER_GROUP_PARAMETER: &str = "UserGroup";
 /// EC2's own error code for an item of an attribute whose value the service cannot use.
 pub const INVALID_AMI_ATTRIBUTE_ITEM_VALUE: &str = "InvalidAMIAttributeItemValue";
 
+/// The item type an AMI launch permission's ACCOUNT grantee is named by in the sentence below —
+/// the member the model declares for it, as EC2 spells it in a message
+/// (`LaunchPermission$UserId`).
+pub const USER_ID_ITEM_TYPE: &str = "userId";
+
+/// How EC2 states an item of an AMI attribute whose value it cannot use: `Invalid attribute item
+/// value "<value> " for <item type> item type.`
+///
+/// Fixed text apart from the value the REQUEST submitted and the item type of the list that
+/// carried it; EC2 echoes the value with a trailing space inside the quotes, which is part of the
+/// sentence rather than of the value, so the echo itself is the request's bytes bounded by the one
+/// echo every refusal of this crate quotes a caller-chosen value through
+/// ([`echoed_resource_id`]).
+///
+/// The ONE wording of that class for the AMI attribute surface, keyed by item type, so no two
+/// grantee lists of one attribute can word the same violation differently.
+pub fn ami_attribute_item_value_refusal_message(item_type: &str, value: &str) -> String {
+    format!(
+        "Invalid attribute item value \"{value} \" for {item_type} item type.",
+        value = echoed_resource_id(value),
+    )
+}
+
+/// Refuse an item of an AMI attribute whose value EC2 cannot use: HTTP 400
+/// [`INVALID_AMI_ATTRIBUTE_ITEM_VALUE`] with [`ami_attribute_item_value_refusal_message`].
+pub fn invalid_ami_attribute_item_value<E>(item_type: &str, value: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_AMI_ATTRIBUTE_ITEM_VALUE,
+        400,
+        ami_attribute_item_value_refusal_message(item_type, value),
+    )
+}
+
 /// How EC2 states a permission group outside the catalog the member publishes: `UserGroup
 /// <value>`.
 ///

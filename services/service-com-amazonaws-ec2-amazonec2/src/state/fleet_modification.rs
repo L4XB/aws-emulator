@@ -56,12 +56,39 @@ pub fn fleet_type_not_modifiable<E>() -> Scaffolded<E> {
     unsupported_operation("You can only modify an EC2 Fleet request of type maintain.")
 }
 
+/// EC2's own error code for a modification of a fleet request that is not in a state from which
+/// it can be modified: `FleetNotInModifiableState`, the code the EC2 error catalogue documents
+/// for "the EC2 Fleet or Spot Fleet request is not in a state from which it can be modified".
+///
+/// The state refusal of a fleet is the fleet surface's OWN class rather than the
+/// [`crate::state::INCORRECT_STATE`] every other resource of this service answers for the state
+/// it is in: a client branching on it sorts a fleet it may still scale from one it may not.
+/// Shared by both fleet surfaces, so the EC2 Fleet and the Spot Fleet request cannot answer one
+/// violation two ways.
+pub const FLEET_NOT_IN_MODIFIABLE_STATE: &str = "FleetNotInModifiableState";
+
+/// How EC2 states that a fleet request is not in a state a modification runs from: `Fleet
+/// Request: <id> is not in a modifiable state.`
+///
+/// Fixed text apart from the ONE variable part — the id the request named — so the sentence
+/// states the rule rather than the state the fleet happens to be in. Shared by both fleet
+/// surfaces, so the EC2 Fleet and the Spot Fleet request cannot word one violation two ways.
+pub fn fleet_not_modifiable_message(fleet_id: &str) -> String {
+    format!(
+        "Fleet Request: {fleet_id} is not in a modifiable state.",
+        fleet_id = echoed_resource_id(fleet_id),
+    )
+}
+
 /// Refuse a modification of an EC2 Fleet that is not in a state a modification runs from
-/// ([`FLEET_MODIFIABLE_STATES`]): the state refusal every operation whose only obstacle is the
-/// state of the resource it names shares ([`incorrect_state_of`]), naming the fleet from the
-/// request and the `FleetStateCode` from the store.
-pub fn fleet_not_modifiable<E>(fleet_id: &str, state: &str) -> Scaffolded<E> {
-    incorrect_state_of("EC2 Fleet", fleet_id, state)
+/// ([`FLEET_MODIFIABLE_STATES`]): HTTP 400 [`FLEET_NOT_IN_MODIFIABLE_STATE`] with
+/// [`fleet_not_modifiable_message`].
+pub fn fleet_not_modifiable<E>(fleet_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        FLEET_NOT_IN_MODIFIABLE_STATE,
+        400,
+        fleet_not_modifiable_message(fleet_id),
+    )
 }
 
 /// Whether a fleet whose excess-capacity policy is `policy` TERMINATES the running instances a

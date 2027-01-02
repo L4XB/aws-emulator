@@ -12,13 +12,18 @@
 //! with the cause — "information about the instances whose credit option for CPU usage was
 //! not modified" — so one instance this call cannot move does not refuse the instances beside
 //! it. What the unsuccessful set reports is what stops THAT entry: an instance whose state
-//! admits no modification (`IncorrectInstanceState`), one that has no such option to move
-//! (`InstanceCreditSpecification.NotSupported`) — an instance that is not of a burstable
-//! performance type, or one on a Dedicated Host being asked for `unlimited`, since "T3
-//! instances with `host` tenancy do not support the `unlimited` CPU credit option"
-//! (`InstanceCreditSpecificationRequest$CpuCredits`) — and an entry whose `CpuCredits` names
+//! admits no modification (`IncorrectInstanceState`), one on a Dedicated Host being asked for
+//! `unlimited`, since "T3 instances with `host` tenancy do not support the `unlimited` CPU
+//! credit option" (`InstanceCreditSpecificationRequest$CpuCredits`)
+//! (`InstanceCreditSpecification.NotSupported`) — and an entry whose `CpuCredits` names
 //! no option of the documented pair, which is reported `InvalidCpuCredits.Malformed`
 //! ([`MALFORMED_CPU_CREDITS`]).
+//!
+//! The option is assigned to the instance the entry names whatever FAMILY that instance
+//! belongs to: the credit option is a setting of the instance, so a fixed-performance
+//! (non-burstable) instance asked for `unlimited` is reported successful and reads the option
+//! back, the family deciding what the setting means for the vCPUs rather than whether the call
+//! may store it.
 //!
 //! A fault of the REQUEST refuses the whole call instead, and writes nothing: an instance id
 //! this service cannot read — a value outside both published id forms, or a long-form value
@@ -165,8 +170,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            burstable_instance_family, cpu_credits_value, instance_family_of,
-            instance_family_refusal_message, instance_id_reads_or_decodes_as_one,
+            burstable_instance_family, cpu_credits_value,
+            instance_id_reads_or_decodes_as_one,
             instance_region, request_region, require_service_state, InstanceStateName,
             CPU_CREDITS_UNLIMITED, MAX_RESOURCE_IDS,
         };
@@ -327,13 +332,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(Scaffolded::incorrect_instance_state(instance_id, "modified"))
             } else {
                 match burstable_instance_family(&instance.instance_type) {
-                    // Only a burstable performance instance has a credit option at all, so an
-                    // instance of any other type has none to modify. Worded through the
-                    // sentence this service answers a family that supports no credit option
-                    // with, with the family read off the stored instance.
-                    None => Some(not_supported(instance_family_refusal_message(
-                        instance_family_of(&instance.instance_type),
-                    ))),
                     // "T3 instances with `host` tenancy do not support the `unlimited` CPU
                     // credit option" (`InstanceCreditSpecificationRequest$CpuCredits`): an
                     // instance on a Dedicated Host cannot take that option, whichever
@@ -344,7 +342,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     {
                         Some(not_supported(HOST_TENANCY_UNLIMITED_MESSAGE))
                     }
-                    Some(_) => None,
+                    // Every other instance takes the option the entry asks for, whether or not
+                    // its type is a burstable performance one: the credit option is a setting
+                    // of the INSTANCE, and the recorded contract of this operation assigns it
+                    // to an instance of any family — what the family decides is what the
+                    // setting then means for the vCPUs, not whether the call may store it.
+                    _ => None,
                 }
             };
             match cause {

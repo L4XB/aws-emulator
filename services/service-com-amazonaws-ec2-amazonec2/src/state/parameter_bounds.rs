@@ -2591,6 +2591,25 @@ pub fn fields_for_multiple_attribute_types<E>(
     ))
 }
 
+/// EC2's OTHER sentence for a request that names more than one attribute type at once: `The
+/// request must contain a single attribute`, fixed text end to end.
+///
+/// One violation class, two recorded sentences — which one a modify answers is a fact of that
+/// OPERATION rather than of the attributes, the same per-operation fact the pagination and
+/// page-size refusals of this crate are recorded as. The instance attribute surface is recorded
+/// answering this one, which names NO attribute back: it states the rule ("you can specify only
+/// one attribute at a time") rather than what the request got wrong, so there is nothing of the
+/// request to echo. The AMI, interface and VPC attribute surfaces keep the enumerating sentence
+/// ([`fields_for_multiple_attribute_types`]).
+pub const SINGLE_ATTRIBUTE_REQUIRED_MESSAGE: &str = "The request must contain a single attribute";
+
+/// Refuse a request naming more than one attribute type on a surface recorded answering the fixed
+/// sentence: HTTP 400 [`INVALID_PARAMETER_COMBINATION`] with
+/// [`SINGLE_ATTRIBUTE_REQUIRED_MESSAGE`].
+pub fn single_attribute_required<E>() -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_combination(SINGLE_ATTRIBUTE_REQUIRED_MESSAGE)
+}
+
 /// EC2's sentence for a request that names no attribute to modify at all.
 ///
 /// Fixed text end to end: the request states no modification, so there is no value and no

@@ -62,8 +62,14 @@ const INSTANCE_TYPE: &str = "m5.large";
 const OTHER_INSTANCE_TYPE: &str = "c5.xlarge";
 
 /// An instance type the published catalog does not hold, which is what makes a modify of
-/// `instanceType` answer `InvalidInstanceAttributeValue`.
+/// `instanceType` report the supplied types that do not exist.
 const UNPUBLISHED_INSTANCE_TYPE: &str = "zz99.nonesuch";
+
+/// The whole sentence a request naming more than ONE attribute is refused with: fixed text end
+/// to end, stating the rule rather than the attributes the request carried — written out here
+/// rather than imported from the service crate, so a wrong constant in the implementation
+/// cannot make this suite pass.
+const SINGLE_ATTRIBUTE_SENTENCE: &str = "The request must contain a single attribute";
 
 /// A kernel id a request may name; AWS kernel images are `aki-` ids.
 const KERNEL: &str = "aki-0123456789abcdef0";
@@ -1020,7 +1026,7 @@ async fn the_requests_it_refuses() {
             stopped.clone(),
             vec![p("InstanceType.Value", UNPUBLISHED_INSTANCE_TYPE)],
             400,
-            "InvalidInstanceAttributeValue",
+            "InvalidParameterValue",
         ),
         (
             "a shutdown behaviour outside its own catalog",
@@ -1088,4 +1094,107 @@ async fn the_requests_it_refuses() {
         protection, "false",
         "a dry run must write nothing, got stop protection {protection:?}"
     );
+}
+
+/// Rule: "you can specify only one attribute at a time", so a request that carries fields for
+/// more than ONE attribute is refused `InvalidParameterCombination` with the fixed sentence that
+/// states the rule — naming none of the attributes the request happened to carry.
+///
+/// The rows differ along what the rule generalises over: WHICH attributes are paired (every
+/// pair of three unrelated ones, and all three at once), how many are named, and the order the
+/// request writes them in — which cannot change the answer, ec2Query fields being named rather
+/// than ordered.
+#[tokio::test]
+async fn a_request_naming_more_than_one_attribute_states_the_single_attribute_rule() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let instance_id = launch("the instance the attributes are asked of", &router, AMI, &[]).await;
+    poll_until_state("the instance", &router, &instance_id, "running").await;
+
+    // The fields of three attributes this operation writes on a RUNNING instance, so no row is
+    // refused for the instance's state instead.
+    let attributes: [(&str, &str); 3] = [
+        ("SourceDestCheck.Value", "false"),
+        ("DisableApiStop.Value", "true"),
+        (
+            "InstanceInitiatedShutdownBehavior.Value",
+            SHUTDOWN_BEHAVIOR_TERMINATE,
+        ),
+    ];
+    let pairings: [&[usize]; 5] = [&[0, 1], &[0, 2], &[1, 2], &[0, 1, 2], &[2, 0]];
+
+    for named in pairings {
+        let case = format!("the attributes {named:?} in one request");
+        let params: Fields = named
+            .iter()
+            .map(|index| p(attributes[*index].0, attributes[*index].1))
+            .collect();
+        let (status, body) = modify(&router, &instance_id, &params).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            (error_code(&body), error_message(&body)),
+            (
+                "InvalidParameterCombination".to_string(),
+                SINGLE_ATTRIBUTE_SENTENCE.to_string()
+            ),
+            "case {case:?}: expected the single-attribute refusal, got {body}"
+        );
+    }
+
+    // And one attribute at a time IS written, which is what makes the rows above a refusal of
+    // the COMBINATION rather than of any field in it.
+    for (member, value) in attributes {
+        let case = format!("the attribute {member} on its own");
+        let (status, body) = modify(&router, &instance_id, &[p(member, value)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with body {body}"
+        );
+    }
+}
+
+/// Rule: an `InstanceType` the published catalog holds no entry for names no instance type of
+/// the service at all, so it is refused `InvalidParameterValue` reporting the supplied types
+/// that do not exist — where a type the catalog DOES publish that this instance cannot take is
+/// the attribute's own class (`InvalidInstanceAttributeValue`).
+///
+/// The rows differ along how the value leaves the catalog: a plausible size of a real family, a
+/// real family with no size at all, a name of no family the catalog holds, and a value that is
+/// no instance type's shape — each asked of a STOPPED instance, so nothing is refused for the
+/// state instead.
+#[tokio::test]
+async fn an_instance_type_the_catalog_does_not_publish_is_reported_nonexistent() {
+    let (router, _engine) = super::ec2_query::emulator();
+    let instance_id = launch("the stopped instance", &router, AMI, &[]).await;
+    stop("the stopped instance", &router, &instance_id).await;
+
+    for requested in [
+        UNPUBLISHED_INSTANCE_TYPE,
+        "t3.notarealsize",
+        "m5",
+        "nosuchfamily.large",
+        "not an instance type",
+    ] {
+        let case = format!("the instance type {requested:?}");
+        let (status, body) = modify(&router, &instance_id, &[p("InstanceType.Value", requested)]).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        let expected = format!("The following supplied instance types do not exist: [{requested}]");
+        assert_eq!(
+            (error_code(&body), error_message(&body)),
+            ("InvalidParameterValue".to_string(), expected.clone()),
+            "case {case:?}: expected InvalidParameterValue with {expected:?}, got {body}"
+        );
+        // A refused resize leaves the instance on the type it was launched with.
+        let reported =
+            reported_value(&case, &router, &instance_id, INSTANCE_ATTRIBUTE_INSTANCE_TYPE).await;
+        assert_eq!(
+            reported, DEFAULT_INSTANCE_TYPE,
+            "case {case:?}: a refused resize must leave the type alone, got {reported:?}"
+        );
+    }
 }

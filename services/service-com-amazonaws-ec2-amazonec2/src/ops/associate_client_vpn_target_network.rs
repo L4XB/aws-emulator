@@ -419,15 +419,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "You can associate only one subnet in each Availability Zone"
                 // (`AssociateClientVpnTargetNetwork`).
                 if let Some(zone) = zone.as_deref() {
-                    if let Some(associated) =
-                        store.client_vpn_endpoint_subnet_in_zone(endpoint_id, zone)
+                    if store
+                        .client_vpn_endpoint_subnet_in_zone(endpoint_id, zone)
+                        .is_some()
                     {
-                        return Err(state::client_vpn_duplicate_availability_zone(
-                            &subnet_id,
-                            zone,
-                            &associated,
-                            endpoint_id,
-                        ));
+                        return Err(state::client_vpn_duplicate_availability_zone(zone));
                     }
                 }
                 // "The IDs of the security groups applied to the target network association"

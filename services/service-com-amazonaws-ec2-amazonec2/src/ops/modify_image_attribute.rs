@@ -118,7 +118,7 @@ use crate::state::{
     IMAGE_BLOCK_PUBLIC_ACCESS_UNBLOCKED, ImageLaunchPermissionGrantees,
     LAUNCH_PERMISSION_GROUP_ALL, MAX_IMAGE_LAUNCH_PERMISSION_MODIFICATIONS, MAX_STORED_BYTES,
     aws_account_id_is_well_formed, dry_run_operation, echoed_resource_id,
-    fields_for_multiple_attribute_types, invalid_user_id_malformed, missing_wire_parameter_message,
+    fields_for_multiple_attribute_types, missing_wire_parameter_message,
     no_attributes_specified, organization_arn_is_well_formed,
     organizational_unit_arn_is_well_formed, request_region, require_own_modifiable_image,
     require_service_state, resource_limit_exceeded, unrecognized_attribute,
@@ -608,10 +608,20 @@ fn named_values(values: Option<&[String]>) -> Vec<String> {
 /// ([`organization_arn_is_well_formed`], [`organizational_unit_arn_is_well_formed`]), and a group
 /// against the modelled `PermissionGroup` catalog — which the flat `UserGroups` list is not held to
 /// by the model, its member type being a plain string.
+///
+/// The ACCOUNT grantee is refused as an ITEM of the attribute rather than as a user id of this
+/// service: the AMI attribute surface answers its own
+/// [`crate::state::INVALID_AMI_ATTRIBUTE_ITEM_VALUE`] for an item of a launch permission it cannot
+/// use, naming the item type the list carries and echoing the submitted value, which is also what
+/// a group outside the modelled catalog earns here — so a client sorting AMI-sharing failures by
+/// class reads one class for every unusable grantee of this attribute.
 fn check_grantee_forms<E>(direction: &ImageLaunchPermissionGrantees) -> Result<(), Scaffolded<E>> {
     for user_id in &direction.user_ids {
         if !aws_account_id_is_well_formed(user_id) {
-            return Err(invalid_user_id_malformed(user_id));
+            return Err(crate::state::invalid_ami_attribute_item_value(
+                crate::state::USER_ID_ITEM_TYPE,
+                user_id,
+            ));
         }
     }
     for arn in &direction.organization_arns {

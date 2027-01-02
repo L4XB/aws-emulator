@@ -37,7 +37,7 @@ use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, EVENT_SUB_TYPE_MODIFY_IN_PROGRESS,
     EVENT_SUB_TYPE_MODIFY_SUCCEEDED, EVENT_SUB_TYPE_TERMINATION_NOTIFIED,
     EVENT_TYPE_FLEET_REQUEST_CHANGE, EVENT_TYPE_INSTANCE_CHANGE, EXCESS_CAPACITY_NO_TERMINATION,
-    EXCESS_CAPACITY_TERMINATION_DEFAULT, FLEET_TYPE_REQUEST, INCORRECT_STATE,
+    EXCESS_CAPACITY_TERMINATION_DEFAULT, FLEET_TYPE_REQUEST,
     INVALID_SPOT_FLEET_REQUEST_ID_MALFORMED, INVALID_SPOT_FLEET_REQUEST_ID_NOT_FOUND,
     MAX_SPOT_FLEET_SPOT_INSTANCES, MAX_SPOT_FLEET_TARGET_CAPACITY,
     SPOT_FLEET_ALLOCATION_STRATEGY_DIVERSIFIED, SPOT_FLEET_STATE_ACTIVE, UNSUPPORTED_OPERATION,
@@ -136,8 +136,18 @@ struct Row {
     expects_termination_notified: bool,
 }
 
-/// The rows. No two share a direction, pool count, weight, fulfillment, policy and launch
-/// combination.
+/// The spelling the stored configuration reads BACK under, for the catalog word a request names
+/// the policy with: the same word with its first letter in upper case — written out here rather
+/// than read off the code under test, because the spelling is part of what this suite pins.
+fn reported_policy(requested: &str) -> &'static str {
+    match requested {
+        EXCESS_CAPACITY_NO_TERMINATION => "NoTermination",
+        EXCESS_CAPACITY_TERMINATION_DEFAULT => "Default",
+        other => panic!("no reported spelling is written down for the policy {other:?}"),
+    }
+}
+
+/// The rows. No two share a direction, pool count, weight, fulfillment, policy and launch/// combination.
 const ROWS: &[Row] = &[
     Row {
         case: "a fulfilled one-pool fleet scaled up from one unit to three",
@@ -555,9 +565,12 @@ async fn a_modification_moves_the_fleet_to_the_capacity_the_new_target_calls_for
              got {reported:?}"
         );
         if let Some(policy) = row.policy {
+            // The request names the policy with the lower-camel catalog word and the stored
+            // configuration reads BACK capitalised.
+            let expected = reported_policy(policy);
             assert_eq!(
                 reported.excess_capacity_termination_policy.as_deref(),
-                Some(policy),
+                Some(expected),
                 "case {case:?}: the fleet reports the excess-capacity policy the modification \
                  set, got {reported:?}"
             );
@@ -700,8 +713,8 @@ const REFUSALS: &[Refusal] = &[
         case: "a fleet that has already been cancelled",
         fleet: Fleet::Cancelled,
         params: &[("TargetCapacity", "2")],
-        expected_code: INCORRECT_STATE,
-        expected_message: "Spot fleet request",
+        expected_code: "FleetNotInModifiableState",
+        expected_message: "is not in a modifiable state.",
     },
     Refusal {
         case: "an id the account holds no fleet under",

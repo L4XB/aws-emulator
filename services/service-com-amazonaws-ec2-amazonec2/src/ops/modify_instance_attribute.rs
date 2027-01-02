@@ -22,16 +22,18 @@
 //! * `MissingParameter` (HTTP 400) for a request that names no attribute to modify, and for
 //!   a named attribute carrying no value to set it to.
 //! * `InvalidParameterCombination` (HTTP 400) for a request that names more than one
-//!   attribute ([`crate::state::fields_for_multiple_attribute_types`]), and for a `Value`
+//!   attribute ([`crate::state::single_attribute_required`]), and for a `Value`
 //!   beside an attribute that takes none.
-//! * `InvalidParameterValue` (HTTP 400) for an attribute outside the modifiable set, and for
-//!   a member value outside its own documented catalog or bound.
+//! * `InvalidParameterValue` (HTTP 400) for an attribute outside the modifiable set, for an
+//!   instance type the catalog does not publish at all
+//!   ([`crate::state::nonexistent_instance_types_message`]), and for a
+//!   member value outside its own documented catalog or bound.
 //! * `InvalidInstanceID.Malformed` / `InvalidInstanceID.NotFound` (HTTP 400) for an id this
 //!   account cannot resolve ([`crate::state::require_instance_record`]).
 //! * `IncorrectInstanceState` (HTTP 400) when the instance's state does not admit the
 //!   modification.
-//! * `InvalidInstanceAttributeValue` (HTTP 400) for an instance type the catalog does not
-//!   publish: "if the instance type is not valid, the error returned is
+//! * `InvalidInstanceAttributeValue` (HTTP 400) for a PUBLISHED instance type this instance
+//!   cannot take: "if the instance type is not valid, the error returned is
 //!   InvalidInstanceAttributeValue" (`InstanceType`).
 //! * `DryRunOperation` (HTTP 412) for a dry run of a request that would have succeeded,
 //!   which writes nothing.
@@ -489,14 +491,21 @@ fn resolved_change(
             // "Changes the instance type to the specified value … If the instance type is
             // not valid, the error returned is InvalidInstanceAttributeValue"
             // (`InstanceType`), judged against the catalog the model publishes — the one
-            // reading of a valid instance type this crate has — and worded as EC2 words a
-            // refused `InstanceType`.
+            // reading of a valid instance type this crate has.
+            //
+            // A type the catalog does not publish AT ALL is a different answer from a
+            // published type this INSTANCE cannot take: the value names no instance type of
+            // the service, so the refusal is the one every lookup of a type the catalog does
+            // not hold earns — `InvalidParameterValue` reporting the submitted types that do
+            // not exist ([`crate::state::nonexistent_instance_types_message`]) — while the
+            // pairing refusals below, which judge a REAL type against this instance, keep the
+            // attribute class the member documents.
             let Some(requested) = attribute_text(input.instance_type.as_ref(), None) else {
                 return Err(must_have_a_value(attribute));
             };
             if !state::instance_type_is_modelled(&requested) {
-                return Err(invalid_instance_attribute_value(
-                    state::instance_type_refusal_message(&requested),
+                return Err(state::invalid_parameter_value(
+                    state::nonexistent_instance_types_message(std::slice::from_ref(&requested)),
                 ));
             }
             // A resize does not change the machine code the instance already holds: its image
@@ -938,7 +947,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // single call. Neither is answered with a 200 that wrote something else.
         let named = named_attributes(&input)?;
         if named.len() > 1 {
-            return Err(state::fields_for_multiple_attribute_types(&named));
+            return Err(state::single_attribute_required());
         }
         let [attribute] = named.as_slice() else {
             // A request naming the instance and no attribute at all asks for no modification:

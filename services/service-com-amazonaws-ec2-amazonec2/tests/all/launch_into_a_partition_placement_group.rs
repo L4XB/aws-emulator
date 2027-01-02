@@ -40,6 +40,9 @@ const INSTANCE_TYPE: &str = "t3.micro";
 /// The code EC2 answers for a parameter value it cannot serve.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
+/// The code EC2 refuses a partition number outside the partitions the group HAS with.
+const INVALID_REQUEST: &str = "InvalidRequest";
+
 /// One `action` call signed for the Region above.
 async fn invoke(router: &MultiServiceRouter, action: &str, params: &[Param]) -> (u16, String) {
     call(router, REGION, action, params).await
@@ -249,6 +252,11 @@ async fn a_launch_into_a_partition_reports_the_partition_it_asked_for() {
 
 /// A partition number that names no partition of the group the instance would be in refuses the
 /// launch, and nothing is launched.
+///
+/// The CODE depends on what the number got wrong: a number outside the range a partition group
+/// publishes names a partition of that group which does not exist, which is EC2's generic request
+/// class, while a number asked of an instance that is in no partition group at all is the
+/// parameter itself not applying, which is the parameter-value class.
 #[tokio::test]
 async fn a_partition_no_group_of_the_launch_has_refuses_it() {
     let case = "a partition that does not exist";
@@ -264,8 +272,8 @@ async fn a_partition_no_group_of_the_launch_has_refuses_it() {
     let clustered = placement_group(case, &router, "a-cluster", "cluster", &[]).await;
     let spread = placement_group(case, &router, "a-spread", "spread", &[]).await;
 
-    // (the case, the placement the launch asks for)
-    let rows: Vec<(String, Vec<Param>)> = vec![
+    // (the case, the placement the launch asks for, the code the refusal carries)
+    let rows: Vec<(String, Vec<Param>, &str)> = vec![
         (
             "one below the first partition".to_string(),
             vec![
@@ -275,6 +283,7 @@ async fn a_partition_no_group_of_the_launch_has_refuses_it() {
                     &(MIN_PLACEMENT_GROUP_PARTITION_COUNT - 1).to_string(),
                 ),
             ],
+            INVALID_REQUEST,
         ),
         (
             "one above the group's own count".to_string(),
@@ -282,6 +291,7 @@ async fn a_partition_no_group_of_the_launch_has_refuses_it() {
                 param("Placement.GroupName", &partitioned),
                 param("Placement.PartitionNumber", "4"),
             ],
+            INVALID_REQUEST,
         ),
         (
             "one above the published maximum any group could have".to_string(),
@@ -292,6 +302,7 @@ async fn a_partition_no_group_of_the_launch_has_refuses_it() {
                     &(MAX_PLACEMENT_GROUP_PARTITION_COUNT + 1).to_string(),
                 ),
             ],
+            INVALID_REQUEST,
         ),
         (
             "a partition of a cluster group, which has none".to_string(),
@@ -299,6 +310,7 @@ async fn a_partition_no_group_of_the_launch_has_refuses_it() {
                 param("Placement.GroupName", &clustered),
                 param("Placement.PartitionNumber", "1"),
             ],
+            INVALID_PARAMETER_VALUE,
         ),
         (
             "a partition of a spread group, which has none".to_string(),
@@ -306,14 +318,16 @@ async fn a_partition_no_group_of_the_launch_has_refuses_it() {
                 param("Placement.GroupName", &spread),
                 param("Placement.PartitionNumber", "1"),
             ],
+            INVALID_PARAMETER_VALUE,
         ),
         (
             "a partition with no placement group at all".to_string(),
             vec![param("Placement.PartitionNumber", "1")],
+            INVALID_PARAMETER_VALUE,
         ),
     ];
 
-    for (name, placement) in &rows {
+    for (name, placement, expected_code) in &rows {
         let before = elements(&invoke_ok(name, &router, "DescribeInstances", &[]).await, "instanceId");
         let (status, body) = launch(&router, 1, placement).await;
         assert_eq!(
@@ -322,8 +336,8 @@ async fn a_partition_no_group_of_the_launch_has_refuses_it() {
         );
         let code = error_code(&body);
         assert_eq!(
-            code, INVALID_PARAMETER_VALUE,
-            "case {name:?}: expected the code {INVALID_PARAMETER_VALUE:?}, got {code:?} in {body}"
+            &code, expected_code,
+            "case {name:?}: expected the code {expected_code:?}, got {code:?} in {body}"
         );
         let after = elements(&invoke_ok(name, &router, "DescribeInstances", &[]).await, "instanceId");
         assert_eq!(

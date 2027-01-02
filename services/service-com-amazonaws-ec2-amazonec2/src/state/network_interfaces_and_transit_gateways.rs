@@ -944,6 +944,18 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 }
 
+/// `PublicIpDnsOption`'s `public-ipv6-dns-name` member — the type an interface answers to by its
+/// IPv6 public hostname: "an IPv6-enabled public hostname for a network interface"
+/// (`PublicIpDnsNameOptions$PublicIpv6DnsName`). One of the catalog
+/// `crate::ops::types::PUBLIC_IP_DNS_OPTION_VALUES` holds, beside
+/// [`PUBLIC_IP_DNS_OPTION_IPV4`], so only a modelled option word can reach a response.
+pub const PUBLIC_IP_DNS_OPTION_IPV6: &str = "public-ipv6-dns-name";
+
+/// `PublicIpDnsOption`'s `public-dual-stack-dns-name` member — the type an interface answers to
+/// by its DUAL-STACK public hostname: "a dual-stack public hostname for a network interface"
+/// (`PublicIpDnsNameOptions$PublicDualStackDnsName`), the third member of the same catalog.
+pub const PUBLIC_IP_DNS_OPTION_DUAL_STACK: &str = "public-dual-stack-dns-name";
+
 /// The public hostname type a caller has CHOSEN for the interface `interface`
 /// (`ModifyPublicIpDnsNameOptions`), or `None` for one no call has chosen a type for.
 ///
@@ -975,6 +987,49 @@ pub fn choose_public_ip_dns_hostname_type(interface: &mut NetworkInterface, host
     });
 }
 
+/// The public hostname the options name a hostname OF, for one interface: the name of any public
+/// IPv4 address the interface holds, and the EMPTY name for an interface that holds one the VPC
+/// hands out no name for — `None` for an interface that holds no public address at all.
+///
+/// "This name is only available if you've enabled DNS hostnames for your VPC"
+/// (`Instance$PublicDnsName`) states the one condition, and states no exception for an Elastic
+/// IP the account allocated ([`public_hostname`]) — so what is read is the address the
+/// interface's OWN `publicDnsName` member names (the Amazon-assigned one,
+/// [`amazon_assigned_public_hostname`]) and, for an interface holding none of those, the address
+/// its association carries: an Elastic IP associated with the interface or with one of its
+/// private addresses is a public address the interface holds, and the hostname already written
+/// into that association is its name.
+///
+/// The hostnames of one interface are one name — every public address it holds answers at the
+/// host this emulator is reached at — so the FIRST name found is the answer and no second name
+/// is derived here.
+fn interface_public_hostname(interface: &NetworkInterface) -> Option<String> {
+    let named = ::std::iter::once(interface.public_dns_name.as_deref())
+        .chain(
+            interface
+                .association
+                .iter()
+                .map(|association| association.public_dns_name.as_deref()),
+        )
+        .chain(
+            interface
+                .private_ip_addresses
+                .iter()
+                .flatten()
+                .filter_map(|held| held.association.as_ref())
+                .map(|association| association.public_dns_name.as_deref()),
+        );
+    let mut unnamed = None;
+    for candidate in named {
+        match candidate {
+            None => {}
+            Some("") => unnamed = Some(String::new()),
+            Some(name) => return Some(name.to_string()),
+        }
+    }
+    unnamed
+}
+
 /// The "Public hostname type options" (`PublicIpDnsNameOptions`) one stored network interface
 /// reports: the type it answers to, and the public hostnames it actually holds.
 ///
@@ -988,13 +1043,24 @@ pub fn choose_public_ip_dns_hostname_type(interface: &mut NetworkInterface, host
 ///   hostname nothing answers to;
 /// * the type is the one a caller chose ([`chosen_public_ip_dns_hostname_type`]), and for an
 ///   interface nobody has chosen one for it is the IPv4 one that names the only kind of public
-///   hostname anything here holds ([`PUBLIC_IP_DNS_OPTION_IPV4`]).
+///   hostname anything here holds ([`PUBLIC_IP_DNS_OPTION_IPV4`]);
+/// * and the member the CHOSEN type names carries a hostname of that kind: an interface moved
+///   onto the IPv6 or the dual-stack type publishes a name under `publicIpv6DnsName` or
+///   `publicDualStackDnsName`, for any public address it holds
+///   ([`interface_public_hostname`]) — an Elastic IP of the account included — so the name a
+///   caller must publish for its interface is the one the type it chose is read off.
 ///
 /// An interface that holds no public hostname and that nobody has chosen a type for has no
 /// options at all: there is nothing for them to report.
+///
+/// `announced_zone` is the DNS zone THIS EMULATOR ANSWERS IN
+/// ([`ComAmazonawsEc2Amazonec2State::announced_public_zone`]), the zone the names composed for
+/// the kinds of address this store holds none of are written under
+/// ([`composed_interface_public_hostname`]).
 pub fn interface_public_ip_dns_name_options(
     interface: &NetworkInterface,
     announced_host: &str,
+    announced_zone: &str,
 ) -> Option<PublicIpDnsNameOptions> {
     let held = public_ip_dns_name_options(
         &announced_public_hostname(interface.public_dns_name.as_deref(), announced_host)
@@ -1003,10 +1069,60 @@ pub fn interface_public_ip_dns_name_options(
     let Some(chosen) = chosen_public_ip_dns_hostname_type(interface) else {
         return held;
     };
+    let held = held.unwrap_or_default();
+    // The hostname the CHOSEN type names: each member of the structure carries the public
+    // hostname of ONE kind (`PublicIpDnsNameOptions$PublicIpv4DnsName`, `$PublicIpv6DnsName`,
+    // `$PublicDualStackDnsName`), and the one the interface answers to is the one its chosen
+    // type names — so choosing a type publishes a hostname of that kind, which is what a caller
+    // reads the name off.
+    //
+    // The IPv4 name is the one the interface's own `publicDnsName` carries, the host THIS
+    // EMULATOR IS REACHED AT. The IPv6 and dual-stack names name "the IPv6 Global Unicast
+    // Address of the network interface" (`$PublicIpv6DnsName`, `$PublicDualStackDnsName`), which
+    // nothing here hands out — so they are the interface's OWN name in its Region
+    // ([`composed_interface_public_hostname`]), the way every name this service composes for
+    // itself is written, and they are published only for an interface that holds a NAMED public
+    // address at all ([`interface_public_hostname`]), so no option names a hostname nothing
+    // answers to.
+    let names_an_address = interface_public_hostname(interface)
+        .is_some_and(|hostname| !hostname.is_empty());
+    let composed = names_an_address
+        .then(|| composed_interface_public_hostname(interface, announced_zone))
+        .flatten();
     Some(PublicIpDnsNameOptions {
         dns_hostname_type: Some(chosen.to_string()),
-        ..held.unwrap_or_default()
+        public_ipv6_dns_name: (chosen == PUBLIC_IP_DNS_OPTION_IPV6)
+            .then(|| composed.clone())
+            .flatten(),
+        public_dual_stack_dns_name: (chosen == PUBLIC_IP_DNS_OPTION_DUAL_STACK)
+            .then(|| composed.clone())
+            .flatten(),
+        ..held
     })
+}
+
+/// The name THIS EMULATOR composes for one network interface: the interface's own id, the
+/// Region it is in and the DNS zone this emulator answers in (`announced_zone`) —
+/// `eni-….us-west-2.localhost` — and `None` for a record carrying no id to name.
+///
+/// The shape every name this service composes for itself carries
+/// ([`announced_region_endpoint`], which writes this service's own endpoint the same way): the
+/// resource, its Region and the zone this process answers in, so the name is a name of the
+/// emulated estate rather than one in a zone Amazon Web Services serves — which would lead a
+/// resolver nowhere near this process or, worse, to genuine infrastructure.
+///
+/// The Region is the interface's own, read off its Availability Zone through the one reading of
+/// that ([`region_of_zone_name`]), so the name names the Region the interface is really in.
+pub fn composed_interface_public_hostname(
+    interface: &NetworkInterface,
+    announced_zone: &str,
+) -> Option<String> {
+    let network_interface_id = interface
+        .network_interface_id
+        .as_deref()
+        .filter(|id| !id.is_empty())?;
+    let region = region_of_zone_name(interface.availability_zone.as_deref().unwrap_or_default());
+    Some(format!("{network_interface_id}.{region}.{announced_zone}"))
 }
 
 /// One stored network interface as the operations that report the interface's OWN shape
@@ -1029,11 +1145,14 @@ pub fn interface_public_ip_dns_name_options(
 /// `announced_host` is the host THIS EMULATOR IS REACHED AT
 /// ([`ComAmazonawsEc2Amazonec2State::announced_public_host`]): every PUBLIC hostname of the
 /// report names it, through the one filter those members pass
-/// ([`announced_public_hostname`]).
+/// ([`announced_public_hostname`]). `announced_zone` is the DNS zone this emulator ANSWERS IN
+/// ([`ComAmazonawsEc2Amazonec2State::announced_public_zone`]), which the hostnames it composes
+/// for itself are written under.
 pub fn reported_network_interface(
     interface: &NetworkInterface,
     resolves_private_hostnames: bool,
     announced_host: &str,
+    announced_zone: &str,
 ) -> NetworkInterface {
     let announced_association = |association: &NetworkInterfaceAssociation| {
         NetworkInterfaceAssociation {
@@ -1054,7 +1173,11 @@ pub fn reported_network_interface(
             interface.public_dns_name.as_deref(),
             announced_host,
         ),
-        public_ip_dns_name_options: interface_public_ip_dns_name_options(interface, announced_host),
+        public_ip_dns_name_options: interface_public_ip_dns_name_options(
+            interface,
+            announced_host,
+            announced_zone,
+        ),
         association: interface.association.as_ref().map(announced_association),
         private_dns_name: resolved_private_dns_name(
             interface.private_dns_name.as_deref(),
@@ -1132,10 +1255,16 @@ pub fn created_network_interface(
     interface: &NetworkInterface,
     resolves_private_hostnames: bool,
     announced_host: &str,
+    announced_zone: &str,
 ) -> NetworkInterface {
     NetworkInterface {
         status: Some(NETWORK_INTERFACE_STATUS_PENDING.to_string()),
-        ..reported_network_interface(interface, resolves_private_hostnames, announced_host)
+        ..reported_network_interface(
+            interface,
+            resolves_private_hostnames,
+            announced_host,
+            announced_zone,
+        )
     }
 }
 
@@ -1153,6 +1282,7 @@ pub(super) fn instance_network_interface_view(
     holds_public_hostname: bool,
     resolves_private_hostnames: bool,
     announced_host: &str,
+    announced_zone: &str,
 ) -> InstanceNetworkInterface {
     // The public hostname of the address this interface holds, and the public-hostname
     // options naming it, are members of the interface's OWN shape
@@ -1172,7 +1302,7 @@ pub(super) fn instance_network_interface_view(
                 network_interface_id,
                 &announced_public_hostname(interface.public_dns_name.as_deref(), announced_host)
                     .unwrap_or_default(),
-                interface_public_ip_dns_name_options(interface, announced_host),
+                interface_public_ip_dns_name_options(interface, announced_host, announced_zone),
             );
         }
     }

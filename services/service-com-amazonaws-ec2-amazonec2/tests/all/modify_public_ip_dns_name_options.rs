@@ -99,7 +99,7 @@ fn the_hostname_type_catalog_is_the_models_own() {
 }
 
 /// The public-hostname members one reported interface carries: the hostname of the address it
-/// holds, and the `(dnsHostnameType, publicIpv4DnsName)` of the options reporting it.
+/// holds, and the type and every hostname member of the options reporting it.
 ///
 /// `None` for the hostname means the element was ABSENT; `Some("")` means present and empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +107,8 @@ struct Reported {
     public_dns_name: Option<String>,
     hostname_type: Option<String>,
     public_ipv4_dns_name: Option<String>,
+    public_ipv6_dns_name: Option<String>,
+    public_dual_stack_dns_name: Option<String>,
     options_present: bool,
 }
 
@@ -117,6 +119,9 @@ fn reported_of(node: roxmltree::Node<'_, '_>, hostname_member: &str) -> Reported
         public_dns_name: child_text(node, hostname_member),
         hostname_type: options.and_then(|options| child_text(options, "dnsHostnameType")),
         public_ipv4_dns_name: options.and_then(|options| child_text(options, "publicIpv4DnsName")),
+        public_ipv6_dns_name: options.and_then(|options| child_text(options, "publicIpv6DnsName")),
+        public_dual_stack_dns_name: options
+            .and_then(|options| child_text(options, "publicDualStackDnsName")),
         options_present: options.is_some(),
     }
 }
@@ -651,4 +656,115 @@ async fn the_account_wide_report_carries_the_chosen_type() {
         "case {case:?}: expected {network_interface_id} to report {hostname_type:?}, got \
          {reported:?}"
     );
+}
+
+/// THE RULE: each member of the options carries the public hostname of ONE KIND, so the member
+/// the CHOSEN type names is the one a report fills in — an interface moved onto the dual-stack
+/// or the IPv6 type publishes a name under `publicDualStackDnsName` or `publicIpv6DnsName`,
+/// while the member of every kind it did not choose stays absent.
+///
+/// A name of a kind this store hands out no address for is one THIS EMULATOR composes for the
+/// interface: the interface's own id, the Region it is in, and the zone this emulator answers
+/// in — so it names the emulated estate rather than a zone Amazon Web Services serves. The row
+/// for the interface that holds NO public address shows the other half of the rule: there is
+/// then no hostname of any kind to publish, so the options carry none.
+///
+/// The rows span what the rule generalises over: every member of the modelled catalog, chosen in
+/// an order where each call replaces the one before it, crossed with the two ways an interface
+/// comes to hold a public address (a launch's primary interface, and an interface a create
+/// minted, which holds none).
+#[tokio::test]
+async fn the_member_the_chosen_type_names_carries_a_hostname_of_that_kind() {
+    let (router, engine) = emulator();
+    let subnet_id = a_default_subnet(&engine);
+    let instance_id = launch(&router, "the launched instance").await;
+    poll_until_running(&router, "the launched instance", &instance_id).await;
+    let primary = super::ec2_query::primary_network_interface(
+        &router,
+        REGION,
+        "the launched instance",
+        &instance_id,
+    )
+    .await;
+    let standalone = create_interface(&router, "the created interface", &subnet_id).await;
+
+    // The zone this emulator answers in, read off the store — the address this process is
+    // served at is a fact of the run rather than of the rule, so the assertions below pin the
+    // SHAPE of the composed name and take the zone from the same place the report does.
+    let announced_zone = engine.state::<Ec2State>().lock().announced_public_zone();
+
+    for (interface_case, network_interface_id, holds_an_address) in [
+        ("a launch's primary interface", primary.clone(), true),
+        ("an interface a create minted", standalone.clone(), false),
+    ] {
+        for hostname_type in MODELLED_HOSTNAME_TYPES {
+            let case = format!("{interface_case} set to {hostname_type}");
+            modify_ok(&router, &case, &network_interface_id, hostname_type).await;
+            let reported = described_interface(&router, &case, &network_interface_id).await;
+
+            if !holds_an_address {
+                // No public address means no hostname of any kind to name.
+                assert_eq!(
+                    (
+                        reported.public_ipv4_dns_name.as_deref(),
+                        reported.public_ipv6_dns_name.as_deref(),
+                        reported.public_dual_stack_dns_name.as_deref(),
+                    ),
+                    (None, None, None),
+                    "case {case:?}: an interface holding no public address names no hostname, \
+                     got {reported:?}"
+                );
+                continue;
+            }
+
+            // The member of the chosen kind carries a name; the members of the kinds it did not
+            // choose carry none. The IPv4 member always names the address the interface holds,
+            // which is what every other public-hostname member of the report carries.
+            let composed = match hostname_type {
+                "public-ipv6-dns-name" => reported.public_ipv6_dns_name.clone(),
+                "public-dual-stack-dns-name" => reported.public_dual_stack_dns_name.clone(),
+                _ => None,
+            };
+            if hostname_type == DEFAULT_HOSTNAME_TYPE {
+                assert_eq!(
+                    (
+                        reported.public_ipv6_dns_name.as_deref(),
+                        reported.public_dual_stack_dns_name.as_deref(),
+                    ),
+                    (None, None),
+                    "case {case:?}: the IPv4 type names no IPv6 or dual-stack hostname, got \
+                     {reported:?}"
+                );
+            } else {
+                let composed = composed.unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a hostname of that kind, got {reported:?}")
+                });
+                assert!(
+                    composed.starts_with(&format!("{network_interface_id}.")),
+                    "case {case:?}: expected the name to begin with the interface, got \
+                     {composed:?}"
+                );
+                assert_eq!(
+                    composed.split('.').nth(1),
+                    Some(REGION),
+                    "case {case:?}: expected the Region as the second label, got {composed:?}"
+                );
+                assert!(
+                    composed.ends_with(&format!(".{announced_zone}")),
+                    "case {case:?}: expected the name in the zone this emulator answers in \
+                     ({announced_zone:?}), got {composed:?}"
+                );
+                assert!(
+                    composed.split('.').all(|label| !label.is_empty()),
+                    "case {case:?}: expected every label to be one a resolver admits, got \
+                     {composed:?}"
+                );
+            }
+            assert_eq!(
+                reported.public_ipv4_dns_name, reported.public_dns_name,
+                "case {case:?}: the IPv4 member names the address the interface holds, got \
+                 {reported:?}"
+            );
+        }
+    }
 }

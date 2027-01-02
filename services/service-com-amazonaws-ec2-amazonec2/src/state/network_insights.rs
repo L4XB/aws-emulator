@@ -2778,8 +2778,11 @@ pub fn placement_strategy(requested: &str) -> Option<&'static str> {
 /// exactly as many partitions as it was created with
 /// ([`ComAmazonawsEc2Amazonec2State::placement_group_partition_count`]) — so a number outside
 /// them, and any number at all for an instance that is in no partition group, names a
-/// partition that does not exist and is refused with the wording EC2's parameter layer gives
-/// an invalid value, before anything is written.
+/// partition that does not exist and is refused before anything is written: a number outside
+/// the group's range earns EC2's generic request class
+/// ([`partition_number_out_of_range`]) naming the range the group publishes, and a number asked
+/// of an instance that is in no partition group at all earns the parameter-value class, the
+/// member itself being the thing that does not apply.
 ///
 /// `group_name` is the group the instance is in ONCE THE CALL IS SERVED — the one a launch
 /// places it in, or the one a modification moves it into (or leaves it in) — so the partition
@@ -2804,14 +2807,47 @@ pub fn require_partition_of_group<E>(
     let partitions = partitions.min(MAX_PLACEMENT_GROUP_PARTITION_COUNT);
     if !(MIN_PLACEMENT_GROUP_PARTITION_COUNT..=partitions).contains(&partition_number) {
         // The sentence EC2 words this refusal in: fixed text around the number the REQUEST
-        // asked for and the count of partitions the GROUP has, named by the modelled member
-        // (`Placement$PartitionNumber`) rather than by a wire spelling of it.
-        return Err(invalid_parameter_value(format!(
-            "Value '{partition_number}' is not a valid value for PartitionNumber. \
-             Use a value between {MIN_PLACEMENT_GROUP_PARTITION_COUNT} and {partitions}."
-        )));
+        // asked for and the count of partitions the GROUP has, with the member named as a
+        // message names it, `partition-number`.
+        return Err(partition_number_out_of_range(
+            partition_number,
+            partitions,
+        ));
     }
     Ok(())
+}
+
+/// The member EC2 names a refused partition number back by in the sentence below: the hyphenated
+/// spelling a message gives `Placement$PartitionNumber`.
+pub const PARTITION_NUMBER_MESSAGE_MEMBER: &str = "partition-number";
+
+/// How EC2 states a partition number outside the partitions the group has: `Invalid value
+/// '<number>' for partition-number, the value must be between <first> and <last>.`
+///
+/// Fixed text apart from two variable parts — the number the REQUEST wrote under the member, and
+/// the range the GROUP publishes — so a group with a different partition count is refused with its
+/// own bounds rather than with a range written down here.
+pub fn partition_number_out_of_range_message(partition_number: i32, partitions: i32) -> String {
+    format!(
+        "Invalid value '{partition_number}' for {PARTITION_NUMBER_MESSAGE_MEMBER}, the value must \
+         be between {MIN_PLACEMENT_GROUP_PARTITION_COUNT} and {partitions}."
+    )
+}
+
+/// Refuse a partition number outside the partitions the group has: HTTP 400 `InvalidRequest`
+/// with [`partition_number_out_of_range_message`].
+///
+/// EC2 answers this one with the service's GENERIC request class rather than with the
+/// per-parameter one ([`invalid_parameter_value`]): the number names a partition of a group that
+/// does not exist rather than a value the member cannot take, and the recorded refusal of the
+/// modification that moves an instance between partitions carries that code. The ONE writer of it,
+/// shared by the launch that places an instance in a partition and the modification that moves
+/// one, so the two cannot word the same violation differently.
+pub fn partition_number_out_of_range<E>(partition_number: i32, partitions: i32) -> Scaffolded<E> {
+    invalid_request(partition_number_out_of_range_message(
+        partition_number,
+        partitions,
+    ))
 }
 
 /// The modelled `SpreadLevel` member `requested` names, or `None` when it names none.

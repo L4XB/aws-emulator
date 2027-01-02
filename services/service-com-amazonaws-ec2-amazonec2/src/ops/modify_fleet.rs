@@ -344,7 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A fleet that is being deleted, is deleted or failed is not one a modification runs
         // from.
         if !record.is_modifiable() {
-            return Err(fleet_not_modifiable(&fleet_id, record.fleet_state()));
+            return Err(fleet_not_modifiable(&fleet_id));
         }
         let stored_target = record.fleet.target_capacity_specification.clone();
 

@@ -121,23 +121,26 @@ pub fn client_vpn_duplicate_association<E>(target: &str, endpoint_id: &str) -> S
     )
 }
 
+/// How EC2 states that the endpoint already has a target network in that Availability Zone:
+/// `Duplicate subnet detected in az <zone>`.
+///
+/// Fixed text apart from the ONE variable part the recorded refusal carries — the Availability
+/// Zone the endpoint already has a subnet in, which is a zone this store resolved rather than the
+/// request's own bytes. Neither the subnet the request named nor the one already associated nor
+/// the endpoint is part of the sentence: what is wrong is the zone.
+pub fn client_vpn_duplicate_availability_zone_message(zone: &str) -> String {
+    format!("Duplicate subnet detected in az {zone}")
+}
+
 /// Refuse a subnet in an Availability Zone the endpoint already has a target network in:
-/// HTTP 400 [`INVALID_CLIENT_VPN_SUBNET_ID_DUPLICATE_AZ`], naming the zone and the subnet
-/// that holds it.
-pub fn client_vpn_duplicate_availability_zone<E>(
-    subnet_id: &str,
-    zone: &str,
-    associated_subnet_id: &str,
-    endpoint_id: &str,
-) -> Scaffolded<E> {
+/// HTTP 400 [`INVALID_CLIENT_VPN_SUBNET_ID_DUPLICATE_AZ`] with
+/// [`client_vpn_duplicate_availability_zone_message`] — "you can associate only one subnet in
+/// each Availability Zone" (`AssociateClientVpnTargetNetwork`).
+pub fn client_vpn_duplicate_availability_zone<E>(zone: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_CLIENT_VPN_SUBNET_ID_DUPLICATE_AZ,
         400,
-        format!(
-            "The subnet {subnet_id} is in the Availability Zone {zone}, where the subnet \
-             {associated_subnet_id} is already associated with Client VPN endpoint \
-             {endpoint_id}"
-        ),
+        client_vpn_duplicate_availability_zone_message(zone),
     )
 }
 

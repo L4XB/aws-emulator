@@ -646,6 +646,43 @@ pub fn refuse_launch_device_performance<'devices, E>(
     Ok(())
 }
 
+/// The parameter EC2 names the pair a new Amazon EBS volume's contents may come from in a
+/// message: the size it is created at or the snapshot it is restored from, as the wire spells
+/// each of them.
+pub const SIZE_OR_SNAPSHOT_PARAMETER: &str = "size or snapshotId";
+
+/// Refuse `devices` — the Amazon EBS devices ONE LAUNCH would create, as that launch resolved
+/// them — when any of them names neither a size nor a snapshot to come from.
+///
+/// "The size of the volume, in GiBs. […] If you specify a snapshot, the default is the snapshot
+/// size" (`EbsBlockDevice$VolumeSize`): a volume is created at a size, and a device that names
+/// no size takes the size of the snapshot it restores — so a device that names NEITHER describes
+/// a volume of no size at all, which Amazon EBS cannot create. EC2 answers the parameter the
+/// request left out ([`SIZE_OR_SNAPSHOT_PARAMETER`]) rather than a bad value, and nothing is
+/// launched: a launch served here would have to invent a size AWS never agreed to.
+///
+/// Asked of the devices the launch RESOLVED rather than of the mapping entries it spelled, so a
+/// root device whose size and snapshot come from the AMI's own mapping is served while a device
+/// the mapping ADDS is held to the rule — and so a device that reached the launch through a
+/// launch template is held to it exactly as one the request spelled out is.
+pub fn refuse_device_without_size_or_snapshot<'devices, E>(
+    devices: impl IntoIterator<Item = &'devices EbsBlockDevice>,
+) -> Result<(), Scaffolded<E>> {
+    for ebs in devices {
+        let names_a_size = ebs.volume_size.is_some_and(|size| size > 0);
+        let names_a_snapshot = ebs
+            .snapshot_id
+            .as_deref()
+            .is_some_and(|snapshot_id| !snapshot_id.is_empty());
+        if !names_a_size && !names_a_snapshot {
+            return Err(missing_parameter(missing_wire_parameter_message(
+                SIZE_OR_SNAPSHOT_PARAMETER,
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The `VolumeAttributeName` enum's `autoEnableIO` member.
 ///
 /// Named here so the handlers and [`VolumeRecord`] spell one attribute one way; the

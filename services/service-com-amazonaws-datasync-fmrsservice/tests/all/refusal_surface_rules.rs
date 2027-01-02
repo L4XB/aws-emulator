@@ -766,8 +766,8 @@ struct TwoRequirements {
     /// not quoted, and the quoted value otherwise. The framework's half of the sentence.
     subject: &'static str,
     /// The expression the value had to match, as the MODEL declares it: the `^`/`$` pair
-    /// that demands a whole-value match included. A clause quotes it WITHOUT that pair
-    /// ([`published`]).
+    /// that demands a whole-value match included. A clause quotes it as this service
+    /// PUBLISHES it for the member's shape ([`published`]).
     pattern: &'static str,
     /// The member's minimum length, as the model declares it.
     min_length: u32,
@@ -786,8 +786,7 @@ use crate::pagination_token_refusals::published;
 /// value and with values that are quoted. The member paths, the expressions and the
 /// minimum are the model's (`AzureBlobSasConfiguration$Token`, `KmsKeyProviderUri`,
 /// `HdfsUser` and `KerberosPrincipal`), with each expression quoted as the service
-/// publishes it — without the whole-value anchors the model writes around it
-/// ([`published`]).
+/// publishes it for the member's shape ([`published`]).
 #[tokio::test]
 async fn one_members_requirements_are_stated_pattern_before_length() {
     let router = service();

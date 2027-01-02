@@ -50,11 +50,15 @@
 //!   (`service_common::validation_message::in_pattern_first_order`), because the expression a
 //!   value must match is the shape of that value and every other requirement is a bound on
 //!   it; and
-//! * that expression is quoted as this service PUBLISHES it, without the `^`/`$` pair the model
-//!   wraps around it to turn a find into a whole-value match
-//!   (`service_common::validation::unanchored`, the tree's one home for that rendering) — the
-//!   pair is how Smithy states a full match rather than part of the expression the service
-//!   advertises. The CHECK runs the model's expression as written, as it always did.
+//! * that expression is quoted as this service PUBLISHES it for the member's SHAPE
+//!   (`service_common::validation::unanchored_where_published`, the tree's one home for that
+//!   rendering): the model's own text, the `^`/`$` pair it wraps around the expression
+//!   included, except for the shapes this API publishes without that pair
+//!   ([`PUBLISHED_UNANCHORED`]). Which of the two a shape takes cannot be read off the
+//!   expression — both are spelled `^…$` in the model — so it is reference data about the
+//!   shape, keyed by the expression and therefore the same in every operation and binding
+//!   carrying a value of it. The CHECK runs the model's expression as written, as it always
+//!   did.
 //!
 //! # Why a per-operation wrapper
 //!
@@ -81,7 +85,7 @@ use aws_smithy_schema::{Schema, ShapeType};
 use aws_smithy_schema_server::constraints::path;
 use aws_smithy_schema_server::ProtocolError;
 use service_common::validation::{
-    refusing_violations_with_mapped_echoes_and_leaves, unanchored, SubmittedEcho,
+    refusing_violations_with_mapped_echoes_and_leaves, unanchored_where_published, SubmittedEcho,
 };
 use service_common::validation_message::{
     envelope_over, in_hashed_enum_order, in_pattern_first_order, quoting_the_submitted_collection,
@@ -114,6 +118,17 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// an EFS file system) names that service's namespace instead and keeps the framework's own
 /// constraint clause.
 const DATASYNC_ARN_NAMESPACE: &str = ":datasync:";
+
+/// The expressions this API publishes WITHOUT the `^`/`$` pair the model wraps around them,
+/// keyed by the expression itself: what a service publishes belongs to the SHAPE, so it holds
+/// for every member targeting that shape, in any operation and in whatever binding carried the
+/// value. Every other expression is quoted as the model declares it.
+///
+/// The one row is the pagination token every paginated list of this service takes and returns
+/// (`com.amazonaws.datasync#NextToken`, `smithy_query(query="shape",shape="NextToken")`),
+/// whose character class this API publishes bare; the members holding a path, a credential or
+/// another vendor's ARN publish the whole-value form the model declares.
+const PUBLISHED_UNANCHORED: &[&str] = &["^[a-zA-Z0-9=_-]+$"];
 
 /// How this service words a request it refuses before `Op`'s handler runs, or `None` when the
 /// request earns no such refusal — in which case the operation behind this layer is served.
@@ -259,17 +274,18 @@ fn clauses_in_stated_order(stated: &[Violation]) -> Vec<String> {
         .collect()
 }
 
-/// `violation` with a `@pattern` requirement quoted as this service PUBLISHES the expression:
-/// without the `^`/`$` pair the model wraps around it, which is how Smithy turns a find into a
-/// whole-value match rather than part of the expression the service advertises
-/// ([`unanchored`], the tree's one home for that rendering).
+/// `violation` with a `@pattern` requirement quoted as this service PUBLISHES the expression
+/// for the member's shape: the model's own text, the `^`/`$` pair it writes around the
+/// expression included, and that pair dropped for the shapes this API publishes without it
+/// ([`PUBLISHED_UNANCHORED`], read by `unanchored_where_published` — the tree's one home for
+/// that rendering).
 ///
 /// Every other class is handed on untouched, and the CHECK is unaffected: the model's
 /// expression as written is what the validating walk ran.
 fn as_published(violation: &Violation) -> Violation {
     match &violation.kind {
         ViolationKind::Pattern(pattern) => Violation {
-            kind: ViolationKind::Pattern(unanchored(pattern)),
+            kind: ViolationKind::Pattern(unanchored_where_published(pattern, PUBLISHED_UNANCHORED)),
             ..violation.clone()
         },
         _ => violation.clone(),
@@ -360,7 +376,7 @@ fn absent_configuration(input_schema: &Schema, violations: &[Violation]) -> Opti
 /// states differently: the sentence an absent configuration structure is named by, an
 /// enumerated type's value set in this service's order, a clause about a collection
 /// quoting the collection the request carried, and a member's requirements ordered with its
-/// expression first and that expression quoted as this service publishes it.
+/// expression first and that expression quoted as this service publishes it for its shape.
 ///
 /// Every other clause is the framework's own sentence over the violation as stated, and the
 /// envelope over them is the framework's own, so nothing else about the report moves — the

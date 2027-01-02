@@ -12,11 +12,11 @@
 //!   group spells, read as a signed value). It is never one of the model's own client
 //!   errors, and no part of the token's text is echoed back.
 //! * RULE: a value outside a member's modelled `@pattern` keeps the validation layer's
-//!   envelope, with the expression quoted as the service PUBLISHES it — without the
-//!   `^`/`$` pair the model writes around it to demand a whole-value match — which is how
-//!   Smithy turns a find into a full match rather than part of the expression the service
-//!   advertises. The CHECK is still the model's pattern as written: every value below is
-//!   refused.
+//!   envelope, with the expression quoted as the service PUBLISHES it for the member's
+//!   SHAPE: the model's own text, the `^`/`$` pair it writes around the expression to demand
+//!   a whole-value match included, except for the shapes this API publishes bare, whose
+//!   clause drops that pair. The CHECK is still the model's pattern as written: every value
+//!   below is refused.
 //!
 //! The rows of the first table differ in which paginated list was called and in what the
 //! presented payload spells; those of the second in which operation and member carried the
@@ -39,18 +39,28 @@ const SIGNED_REGION: &str = "us-west-2";
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// The expression the modelled `NextToken` admits, as the model declares it:
-/// `^[a-zA-Z0-9=_-]+$` (`smithy_query(query="shape",shape="NextToken")`). A clause quotes it
-/// without that anchor pair ([`published`]).
+/// `^[a-zA-Z0-9=_-]+$` (`smithy_query(query="shape",shape="NextToken")`). This API publishes
+/// that character class bare, so a clause about it drops the anchor pair ([`published`]).
 const DECLARED_NEXT_TOKEN_PATTERN: &str = "^[a-zA-Z0-9=_-]+$";
 
+/// The expressions this API publishes WITHOUT the `^`/`$` pair the model wraps around them,
+/// keyed by the expression since what a service publishes belongs to the SHAPE rather than to
+/// one member targeting it. Every other expression is published as the model declares it, and
+/// which of the two a shape takes cannot be read off the text — both are spelled `^…$` in the
+/// model.
+pub(crate) const PUBLISHED_UNANCHORED: &[&str] = &[DECLARED_NEXT_TOKEN_PATTERN];
+
 /// The expression a clause quotes for a member whose model declares `declared`: as this
-/// service PUBLISHES it, without the `^`/`$` pair the model wraps around the expression to
-/// turn a find into a whole-value match. Written here as the textual inverse of that
-/// wrapping, independently of the service, so a row pins the rendering rather than reading
-/// it back.
+/// service PUBLISHES it for that member's shape — the model's own text, less the `^`/`$` pair
+/// for the shapes of [`PUBLISHED_UNANCHORED`]. Written here as the textual inverse of that
+/// wrapping over this suite's own list, independently of the service, so a row pins the
+/// rendering rather than reading it back.
 ///
 /// THE one copy for this crate's suites ([`crate::refusal_surface_rules`] reads it from here).
 pub(crate) fn published(declared: &str) -> &str {
+    if !PUBLISHED_UNANCHORED.contains(&declared) {
+        return declared;
+    }
     declared
         .strip_prefix('^')
         .and_then(|body| body.strip_suffix('$'))
@@ -273,22 +283,25 @@ async fn a_token_this_service_issued_is_still_resumed_from() {
 }
 
 /// RULE: a value outside a member's modelled `@pattern` is refused with the validation
-/// layer's envelope, quoting the expression as the service PUBLISHES it — without the
-/// whole-value anchors the model writes around it.
+/// layer's envelope, quoting the expression as the service PUBLISHES it for the member's
+/// SHAPE — the model's own text, the whole-value anchors included, less that pair for the
+/// shapes this API publishes bare ([`PUBLISHED_UNANCHORED`]).
 ///
 /// The rows differ along what the rule generalises over: which operation and member carried
-/// the value (a pagination token of each paginated list, a key, an endpoint id and a name),
-/// and which expression that member declares — a character class, a grouped repetition and
-/// a literal prefix. Every expression is the one the model declares for that member, cited
-/// beside it.
+/// the value (a pagination token of each paginated list, a key, an endpoint id, a name, a
+/// subdirectory and a subnet ARN nested in a configuration structure), which expression that
+/// member declares — a character class, a grouped repetition, a literal prefix and an ARN
+/// grammar — and which of the two publication classes that expression falls in. Every
+/// expression is the one the model declares for that member, cited beside it.
 #[tokio::test]
 async fn a_pattern_requirement_is_quoted_as_the_service_publishes_it() {
     let router = service();
     let tagged = create_location(&router, "pattern-refusals-tagged", "a resource's tag set").await;
+    let account = engine::emulator_account_id();
 
     // (case, operation, body, the member path the clause names, the value it quotes, the
     // expression the clause states)
-    let rows: [(&str, &str, Value, &str, &str, &str); 7] = [
+    let rows: [(&str, &str, Value, &str, &str, &str); 9] = [
         (
             "a pagination token of a task's executions",
             "ListTaskExecutions",
@@ -357,6 +370,49 @@ async fn a_pattern_requirement_is_quoted_as_the_service_publishes_it() {
             "bad!name",
             "^[a-zA-Z0-9\\s+=._:@/-]+$",
         ),
+        (
+            // `NfsSubdirectory` is modelled `^[a-zA-Z0-9_\-\+\./\(\)\p{Zs}]+$`
+            // (`smithy_query(query="shape",shape="NfsSubdirectory")`), which no empty value
+            // matches; the other two required members carry values their own shapes admit.
+            "the subdirectory of an NFS file server",
+            "CreateLocationNfs",
+            json!({
+                "Subdirectory": "",
+                "ServerHostname": "nfs.example.com",
+                "OnPremConfig": {
+                    "AgentArns": [format!(
+                        "arn:aws:datasync:{SIGNED_REGION}:{account}:agent/agent-0123456789abcdef0"
+                    )],
+                },
+            }),
+            "subdirectory",
+            "",
+            "^[a-zA-Z0-9_\\-\\+\\./\\(\\)\\p{Zs}]+$",
+        ),
+        (
+            // `Ec2SubnetArn`, nested in the required `Ec2Config`, is modelled
+            // `^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\-0-9]*:
+            // [0-9]{12}:subnet/subnet-[a-f0-9]+$`
+            // (`smithy_query(query="shape",shape="Ec2SubnetArn")`) — another vendor's ARN, so
+            // it keeps this clause rather than earning this service's own DataSync-ARN
+            // sentence.
+            "the subnet of an EFS file system's mount target",
+            "CreateLocationEfs",
+            json!({
+                "EfsFilesystemArn": format!(
+                    "arn:aws:elasticfilesystem:{SIGNED_REGION}:{account}:file-system/fs-0123456789abcdef0"
+                ),
+                "Ec2Config": {
+                    "SubnetArn": "not-an-arn",
+                    "SecurityGroupArns": [format!(
+                        "arn:aws:ec2:{SIGNED_REGION}:{account}:security-group/sg-0123456789abcdef0"
+                    )],
+                },
+            }),
+            "ec2Config.subnetArn",
+            "not-an-arn",
+            "^arn:(aws|aws-cn|aws-us-gov|aws-eusc|aws-iso|aws-iso-b):ec2:[a-z\\-0-9]*:[0-9]{12}:subnet/subnet-[a-f0-9]+$",
+        ),
     ];
 
     for (case, operation, body, member_path, submitted, declared) in rows {
@@ -386,9 +442,10 @@ async fn a_pattern_requirement_is_quoted_as_the_service_publishes_it() {
             message.ends_with(published(declared))
                 && declared.starts_with('^')
                 && declared.ends_with('$')
-                && !message.ends_with(declared),
-            "case {case:?}: the expression must be quoted without the anchors the model \
-             declares, got {message:?}"
+                && message.ends_with(declared) != PUBLISHED_UNANCHORED.contains(&declared),
+            "case {case:?}: the expression must be quoted as this service publishes it for the \
+             member's shape — the model's {declared:?} less its anchor pair only for a shape \
+             published bare — got {message:?}"
         );
     }
 }

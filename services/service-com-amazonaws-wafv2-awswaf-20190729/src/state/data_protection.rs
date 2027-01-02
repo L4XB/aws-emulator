@@ -18,6 +18,12 @@
 //! whole-component type that names a key asks for a protection WAF has no concept of;
 //! neither is stored ([`data_protection_refusal`]) — the member's `@length` floor is 0, so
 //! the request boundary accepts both and this cross-member rule is what judges them.
+//!
+//! A protection of a key-by-key type that names no key is answered with the REQUIREMENT as
+//! its message — the member the keys were owed at and the field type they were owed for
+//! ([`keys_owed_message`]) — rather than with the sentence
+//! `WAFInvalidParameterException` composes from its own members, which is how the recorded
+//! WAF responses word that one. The structured members report the call either way.
 
 use super::*;
 use crate::ops::types::DataProtectionConfig;
@@ -49,7 +55,17 @@ fn rendered_field_to_protect(field_type: &str, field_keys: &[String]) -> String 
     )
 }
 
-/// Whether the keys `field_keys` name are the ones a field of `field_type` takes.
+/// What is wrong with the pair a protection wrote, for the refusal each of the two earns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnsuitableKeys {
+    /// A field type protected key by key that names no key at all.
+    NamesNoKey,
+    /// A field type protecting a whole component that names a key.
+    NamesAKey,
+}
+
+/// Which requirement the keys `field_keys` break for a field of `field_type`, and `None`
+/// when they are the keys that type takes.
 ///
 /// One reading of the pair for every value of the type: a type addressing one entry of a
 /// component is protected key by key, so it has to name at least one
@@ -58,14 +74,28 @@ fn rendered_field_to_protect(field_type: &str, field_keys: &[String]) -> String 
 /// `@length(min 1)`, so a list that is present and EMPTY names no key, which is the same
 /// thing as its absence for both readings. A value the enum does not declare at all is
 /// refused at the request boundary, so nothing is said about its keys here.
-fn keys_suit_the_field_type(field_type: &str, field_keys: &[String]) -> bool {
+fn unsuitable_keys(field_type: &str, field_keys: &[String]) -> Option<UnsuitableKeys> {
     if SINGLE_KEY_FIELD_TYPES.contains(&field_type) {
-        return !field_keys.is_empty();
+        return field_keys.is_empty().then_some(UnsuitableKeys::NamesNoKey);
     }
     if WHOLE_COMPONENT_FIELD_TYPES.contains(&field_type) {
-        return field_keys.is_empty();
+        return (!field_keys.is_empty()).then_some(UnsuitableKeys::NamesAKey);
     }
-    true
+    None
+}
+
+/// The sentence WAF answers a protection of a key-by-key field type that names no key
+/// with: the requirement itself, naming the MEMBER the keys were owed at and the field
+/// type they were owed for.
+///
+/// A `WAFInvalidParameterException` usually carries the sentence WAF composes from the
+/// response's own `Field`, `Parameter` and `Reason`
+/// ([`invalid_parameter_exception_without_field`]); this one requirement is stated in its
+/// own words instead, as the recorded WAF responses show it, while those three members
+/// still report the call. `field_type` is the type the request wrote, so the sentence names
+/// whichever of the key-by-key types ([`SINGLE_KEY_FIELD_TYPES`]) named no key.
+fn keys_owed_message(field_type: &str) -> String {
+    format!("FieldKeys cannot be null or empty for {field_type} type")
 }
 
 /// The refusal the data protections of a save earn, or `None` when every one of them names
@@ -74,12 +104,17 @@ fn keys_suit_the_field_type(field_type: &str, field_keys: &[String]) -> bool {
 /// One judgement for every operation that SAVES a `DataProtectionConfig` — the create and
 /// the update of a web ACL — made before anything is written, so a refused save stores
 /// nothing and rotates no lock token: a protection whose keys are not the ones its own
-/// `FieldType` takes ([`keys_suit_the_field_type`]) is the bad parameter
+/// `FieldType` takes ([`unsuitable_keys`]) is the bad parameter
 /// `WAFInvalidParameterException` reports, with the whole `FieldToProtect` as the
 /// `Parameter` and no `Field` — `ParameterExceptionField` declares no value naming a field
 /// to protect (`smithy_query(query="shape",shape="ParameterExceptionField")`), so the
 /// member is left out and the message renders it as `field: null`
 /// ([`invalid_parameter_exception_without_field`]).
+///
+/// The one requirement WAF states in its OWN words rather than through that composed
+/// sentence is the key-by-key type that names no key ([`keys_owed_message`]): the message
+/// then states the requirement, while `Field`, `Parameter` and `Reason` still report the
+/// call exactly as they do for every other protection refusal.
 ///
 /// The first offending protection in the order the request wrote them, so the refusal names
 /// the entry a caller corrects first. The echo is quoted under the one ceiling this service
@@ -91,13 +126,19 @@ pub fn data_protection_refusal(
     protections.iter().find_map(|protection| {
         let field_type = protection.field.field_type.as_str();
         let field_keys = protection.field.field_keys.clone().unwrap_or_default();
-        (!keys_suit_the_field_type(field_type, &field_keys)).then(|| {
-            let echoed = ::service_common::validation::quoted_echo(&rendered_field_to_protect(
-                field_type,
-                &field_keys,
-            ))
-            .into_owned();
-            invalid_parameter_exception_without_field(&echoed, PARAMETER_NOT_VALID_REASON)
+        let unsuitable = unsuitable_keys(field_type, &field_keys)?;
+        let echoed = ::service_common::validation::quoted_echo(&rendered_field_to_protect(
+            field_type,
+            &field_keys,
+        ))
+        .into_owned();
+        let reported = invalid_parameter_exception_without_field(&echoed, PARAMETER_NOT_VALID_REASON);
+        Some(match unsuitable {
+            UnsuitableKeys::NamesNoKey => WAFInvalidParameterException {
+                message: Some(keys_owed_message(field_type)),
+                ..reported
+            },
+            UnsuitableKeys::NamesAKey => reported,
         })
     })
 }
@@ -122,18 +163,24 @@ mod tests {
         }
     }
 
-    /// One row of the table below: a field type, the keys as the request carried them, and
-    /// the `Parameter` a refused row must quote.
+    /// One row of the table below: a field type, the keys as the request carried them, the
+    /// `Parameter` a refused row must quote and the MESSAGE it must carry.
     struct Row {
         case: &'static str,
         field_type: &'static str,
         field_keys: Option<Vec<String>>,
         refused_as: Option<&'static str>,
+        /// The message of a refused row: the requirement itself where the type is protected
+        /// key by key and no key was named, and the sentence WAF composes from the
+        /// response's own members for the whole-component type that named one.
+        refused_with: Option<&'static str>,
     }
 
     /// RULE: a protection of a field type that addresses one key is refused when it names
     /// no key, and accepted when it names any; a field type that protects the whole
-    /// component is refused when it names a key, and accepted when it names none.
+    /// component is refused when it names a key, and accepted when it names none. The
+    /// key-by-key refusal states the requirement as its message, naming the member and the
+    /// field type.
     ///
     /// The rows differ along what the rule generalises over: which of the three single-key
     /// field types is named, which of the two whole-component ones, whether the keys are
@@ -146,18 +193,21 @@ mod tests {
                 field_type: "SINGLE_HEADER",
                 field_keys: None,
                 refused_as: Some("FieldToProtect(fieldType=SINGLE_HEADER, fieldKeys=[])"),
+                refused_with: Some("FieldKeys cannot be null or empty for SINGLE_HEADER type"),
             },
             Row {
                 case: "a header protection with an empty key list",
                 field_type: "SINGLE_HEADER",
                 field_keys: Some(vec![]),
                 refused_as: Some("FieldToProtect(fieldType=SINGLE_HEADER, fieldKeys=[])"),
+                refused_with: Some("FieldKeys cannot be null or empty for SINGLE_HEADER type"),
             },
             Row {
                 case: "a cookie protection with an empty key list",
                 field_type: "SINGLE_COOKIE",
                 field_keys: Some(vec![]),
                 refused_as: Some("FieldToProtect(fieldType=SINGLE_COOKIE, fieldKeys=[])"),
+                refused_with: Some("FieldKeys cannot be null or empty for SINGLE_COOKIE type"),
             },
             Row {
                 case: "a query-argument protection with an empty key list",
@@ -166,36 +216,47 @@ mod tests {
                 refused_as: Some(
                     "FieldToProtect(fieldType=SINGLE_QUERY_ARGUMENT, fieldKeys=[])",
                 ),
+                refused_with: Some(
+                    "FieldKeys cannot be null or empty for SINGLE_QUERY_ARGUMENT type",
+                ),
             },
             Row {
                 case: "a header protection naming one key",
                 field_type: "SINGLE_HEADER",
                 field_keys: Some(vec!["authorization".to_string()]),
                 refused_as: None,
+                refused_with: None,
             },
             Row {
                 case: "a cookie protection naming two keys",
                 field_type: "SINGLE_COOKIE",
                 field_keys: Some(vec!["session".to_string(), "tracker".to_string()]),
                 refused_as: None,
+                refused_with: None,
             },
             Row {
                 case: "the whole query string",
                 field_type: "QUERY_STRING",
                 field_keys: None,
                 refused_as: None,
+                refused_with: None,
             },
             Row {
                 case: "the whole body",
                 field_type: "BODY",
                 field_keys: Some(vec![]),
                 refused_as: None,
+                refused_with: None,
             },
             Row {
                 case: "the whole body, with a key",
                 field_type: "BODY",
                 field_keys: Some(vec!["password".to_string()]),
                 refused_as: Some("FieldToProtect(fieldType=BODY, fieldKeys=[password])"),
+                refused_with: Some(
+                    "Error reason: Your request in not valid., field: null, parameter: \
+                     FieldToProtect(fieldType=BODY, fieldKeys=[password])",
+                ),
             },
             Row {
                 case: "the whole query string, with two keys",
@@ -203,6 +264,10 @@ mod tests {
                 field_keys: Some(vec!["token".to_string(), "session".to_string()]),
                 refused_as: Some(
                     "FieldToProtect(fieldType=QUERY_STRING, fieldKeys=[token, session])",
+                ),
+                refused_with: Some(
+                    "Error reason: Your request in not valid., field: null, parameter: \
+                     FieldToProtect(fieldType=QUERY_STRING, fieldKeys=[token, session])",
                 ),
             },
         ];
@@ -230,13 +295,7 @@ mod tests {
                     );
                     assert_eq!(
                         refusal.message.as_deref(),
-                        Some(
-                            format!(
-                                "Error reason: {PARAMETER_NOT_VALID_REASON}, field: null, \
-                                 parameter: {parameter}"
-                            )
-                            .as_str()
-                        ),
+                        row.refused_with,
                         "case {case:?}: expected WAF's own sentence, got {refusal:?}"
                     );
                 }

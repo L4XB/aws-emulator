@@ -14,7 +14,9 @@
 //! that names a key asks for a protection WAF has no concept of, so either way the save is
 //! refused — on the create and on the update alike, with the whole `FieldToProtect` quoted
 //! as the refusal's `Parameter` and no field — while a protection whose keys are the ones
-//! its own type takes is saved and reads back as configured.
+//! its own type takes is saved and reads back as configured. A key-by-key type that names
+//! no key is answered with the REQUIREMENT as its message, naming the member and that field
+//! type, rather than with the sentence WAF composes from the response's own members.
 //!
 //! Every call goes through the same front door a real client uses (the `Waf` harness in
 //! [`crate::web_acl_lifecycle`]), so what these tests observe is what an SDK observes.
@@ -31,7 +33,7 @@ const SCOPE: &str = "REGIONAL";
 const PARAMETER_NOT_VALID: &str = "Your request in not valid.";
 
 /// One data protection a save can carry: the field type, the keys as the request writes
-/// them, and the `Parameter` WAF must quote when the pair names nothing to protect.
+/// them, and the `Parameter` and message WAF must answer when the pair is not one it takes.
 struct Protection {
     case: &'static str,
     field_type: &'static str,
@@ -39,6 +41,10 @@ struct Protection {
     field_keys: Option<Vec<&'static str>>,
     /// The rendered `FieldToProtect` of a refused row, or `None` for a row WAF accepts.
     refused_as: Option<&'static str>,
+    /// The message of a refused row: the REQUIREMENT itself where the field type is
+    /// protected key by key and the request named no key, and the sentence WAF composes
+    /// from the response's own members where a whole-component type named one.
+    refused_with: Option<&'static str>,
 }
 
 /// One row per way a protection can name — or fail to name — the component it protects.
@@ -54,60 +60,75 @@ fn protections() -> Vec<Protection> {
             field_type: "SINGLE_HEADER",
             field_keys: Some(vec![]),
             refused_as: Some("FieldToProtect(fieldType=SINGLE_HEADER, fieldKeys=[])"),
+            refused_with: Some("FieldKeys cannot be null or empty for SINGLE_HEADER type"),
         },
         Protection {
             case: "a header protection naming no keys at all",
             field_type: "SINGLE_HEADER",
             field_keys: None,
             refused_as: Some("FieldToProtect(fieldType=SINGLE_HEADER, fieldKeys=[])"),
+            refused_with: Some("FieldKeys cannot be null or empty for SINGLE_HEADER type"),
         },
         Protection {
             case: "a cookie protection with an empty key list",
             field_type: "SINGLE_COOKIE",
             field_keys: Some(vec![]),
             refused_as: Some("FieldToProtect(fieldType=SINGLE_COOKIE, fieldKeys=[])"),
+            refused_with: Some("FieldKeys cannot be null or empty for SINGLE_COOKIE type"),
         },
         Protection {
             case: "a query-argument protection with an empty key list",
             field_type: "SINGLE_QUERY_ARGUMENT",
             field_keys: Some(vec![]),
             refused_as: Some("FieldToProtect(fieldType=SINGLE_QUERY_ARGUMENT, fieldKeys=[])"),
+            refused_with: Some(
+                "FieldKeys cannot be null or empty for SINGLE_QUERY_ARGUMENT type",
+            ),
         },
         Protection {
             case: "a header protection naming one key",
             field_type: "SINGLE_HEADER",
             field_keys: Some(vec!["authorization"]),
             refused_as: None,
+            refused_with: None,
         },
         Protection {
             case: "a cookie protection naming two keys",
             field_type: "SINGLE_COOKIE",
             field_keys: Some(vec!["session", "tracker"]),
             refused_as: None,
+            refused_with: None,
         },
         Protection {
             case: "the whole query string, which takes no keys",
             field_type: "QUERY_STRING",
             field_keys: None,
             refused_as: None,
+            refused_with: None,
         },
         Protection {
             case: "the whole body, which takes no keys",
             field_type: "BODY",
             field_keys: None,
             refused_as: None,
+            refused_with: None,
         },
         Protection {
             case: "the whole body with an empty key list, which names no key either",
             field_type: "BODY",
             field_keys: Some(vec![]),
             refused_as: None,
+            refused_with: None,
         },
         Protection {
             case: "the whole body, named with a key",
             field_type: "BODY",
             field_keys: Some(vec!["password"]),
             refused_as: Some("FieldToProtect(fieldType=BODY, fieldKeys=[password])"),
+            refused_with: Some(
+                "Error reason: Your request in not valid., field: null, parameter: \
+                 FieldToProtect(fieldType=BODY, fieldKeys=[password])",
+            ),
         },
         Protection {
             case: "the whole query string, named with two keys",
@@ -115,6 +136,10 @@ fn protections() -> Vec<Protection> {
             field_keys: Some(vec!["token", "session"]),
             refused_as: Some(
                 "FieldToProtect(fieldType=QUERY_STRING, fieldKeys=[token, session])",
+            ),
+            refused_with: Some(
+                "Error reason: Your request in not valid., field: null, parameter: \
+                 FieldToProtect(fieldType=QUERY_STRING, fieldKeys=[token, session])",
             ),
         },
     ]
@@ -137,10 +162,11 @@ fn error_message(body: &Value) -> &str {
         .unwrap_or_default()
 }
 
-/// The three members WAF words a refused `FieldToProtect` with: the whole rendering as
-/// `Parameter`, no `Field` at all (the message renders it as `field: null`) and the
-/// read-but-not-accepted `Reason`.
-fn assert_refused(body: &Value, parameter: &str, case: &str) {
+/// The members WAF words a refused `FieldToProtect` with: the whole rendering as
+/// `Parameter`, no `Field` at all (the composed message renders it as `field: null`), the
+/// read-but-not-accepted `Reason`, and the message the row states — the requirement itself
+/// for a key-by-key type that named no key, and WAF's composed sentence otherwise.
+fn assert_refused(body: &Value, parameter: &str, message: &str, case: &str) {
     assert!(
         body["__type"]
             .as_str()
@@ -160,8 +186,8 @@ fn assert_refused(body: &Value, parameter: &str, case: &str) {
     );
     assert_eq!(
         error_message(body),
-        format!("Error reason: {PARAMETER_NOT_VALID}, field: null, parameter: {parameter}"),
-        "case {case:?}: the message must read the way WAF composes it, got {body}"
+        message,
+        "case {case:?}: the message must read the way WAF words it, got {body}"
     );
 }
 
@@ -190,7 +216,12 @@ async fn a_create_refuses_a_protection_whose_keys_its_field_type_does_not_take()
                     "case {case:?}: expected the save to be refused, got status {status} \
                      and body {body}"
                 );
-                assert_refused(&body, parameter, case);
+                assert_refused(
+                    &body,
+                    parameter,
+                    protection.refused_with.unwrap_or_default(),
+                    case,
+                );
                 // Nothing the refusal left behind: the name is still free.
                 let listed = waf.ok("ListWebACLs", json!({ "Scope": SCOPE })).await;
                 let names: Vec<&str> = listed["WebACLs"]
@@ -266,7 +297,12 @@ async fn an_update_refuses_a_protection_whose_keys_its_field_type_does_not_take(
                     "case {case:?}: expected the update to be refused, got status {status} \
                      and body {body}"
                 );
-                assert_refused(&body, parameter, case);
+                assert_refused(
+                    &body,
+                    parameter,
+                    protection.refused_with.unwrap_or_default(),
+                    case,
+                );
                 // The token the refused update presented is still the current one, because
                 // nothing was written and nothing rotated.
                 let read = waf

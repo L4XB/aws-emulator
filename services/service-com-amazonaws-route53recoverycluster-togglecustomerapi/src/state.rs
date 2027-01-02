@@ -640,12 +640,31 @@ fn controls_required_on(config: &RuleConfig, evaluated: usize) -> Option<usize> 
 /// `Inverted` is the logical negation of the rule ("if the rule would usually evaluate
 /// true, it's evaluated as false, and vice versa"), so it states the negated clause:
 /// fewer than N rather than at least N.
+///
+/// The clause is a SENTENCE, so the noun it counts agrees with the count it carries:
+/// "1 routing control", "2 routing controls" — a rule whose configuration needs exactly one
+/// control On reads as English rather than as a template with a number dropped into it.
 fn rule_condition(required_on: usize, inverted: bool) -> String {
+    let controls = counted_routing_controls(required_on);
     if inverted {
-        format!("Fewer than {required_on} routing controls must be On")
+        format!("Fewer than {controls} must be On")
     } else {
-        format!("At least {required_on} routing controls must be On")
+        format!("At least {controls} must be On")
     }
+}
+
+/// `count` routing controls, as a sentence of this API names them: the number followed by the
+/// noun in the grammatical number that agrees with it — singular for exactly one, plural for
+/// every other count, zero included.
+///
+/// Stated once, so every clause this service counts routing controls in agrees the same way.
+fn counted_routing_controls(count: usize) -> String {
+    let noun = if count == 1 {
+        "routing control"
+    } else {
+        "routing controls"
+    };
+    format!("{count} {noun}")
 }
 
 /// The `ValidationException$Message` an update a safety rule refuses states.
@@ -700,6 +719,19 @@ pub const SAFETY_RULE_RESOURCE_TYPE: &str = "SafetyRule";
 /// the same refusal differently.
 pub fn routing_control_not_found_message(routing_control_arn: &str) -> String {
     format!("Routing Control '{routing_control_arn}' not found")
+}
+
+/// The `ResourceNotFoundException$Message` for a request that addresses a SET of routing
+/// controls — an entry list — one of whose members names no routing control.
+///
+/// Route 53 ARC words this refusal for the number of resources the request ADDRESSES: a
+/// request naming ONE routing control names it in the sentence
+/// ([`routing_control_not_found_message`]), while one naming a set states that one or more of
+/// them was not found and nothing else. The sentence is FIXED text: it interpolates nothing
+/// from the request, so it reports neither which of the entries failed to resolve nor how many
+/// of them did.
+pub fn resources_not_found_message() -> String {
+    "One or more resources not found".to_string()
 }
 
 /// The `ResourceNotFoundException$Message` for a `ControlPanelArn` filter that names no
@@ -814,4 +846,92 @@ pub fn stores<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<Stores> {
         registry: registry(engine)?,
         switches: service_state(engine)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the clause a blocking safety rule's condition is quoted as counts the routing
+    /// controls its configuration needs `On`, with the noun in the grammatical number that
+    /// AGREES with that count — singular at exactly one, plural at every other count — and the
+    /// negated (`Inverted`) clause counts the same way.
+    #[test]
+    fn the_rule_condition_agrees_its_noun_with_the_count_it_states() {
+        // (the controls the configuration needs On, the clause, the negated clause). The rows
+        // span the counts a stored `RuleConfig` renders this clause from: none, exactly one —
+        // the count the noun is singular at, reachable as an `ATLEAST` rule's `Threshold`, as
+        // an `AND` rule over one control and as every `OR` rule — the counts either side of
+        // it, and one well past them.
+        let rows = [
+            (
+                0,
+                "At least 0 routing controls must be On",
+                "Fewer than 0 routing controls must be On",
+            ),
+            (
+                1,
+                "At least 1 routing control must be On",
+                "Fewer than 1 routing control must be On",
+            ),
+            (
+                2,
+                "At least 2 routing controls must be On",
+                "Fewer than 2 routing controls must be On",
+            ),
+            (
+                3,
+                "At least 3 routing controls must be On",
+                "Fewer than 3 routing controls must be On",
+            ),
+            (
+                11,
+                "At least 11 routing controls must be On",
+                "Fewer than 11 routing controls must be On",
+            ),
+        ];
+        for (required_on, expected, expected_inverted) in rows {
+            for (inverted, expected) in [(false, expected), (true, expected_inverted)] {
+                let case = format!("{required_on} controls required On, inverted {inverted}");
+                let actual = rule_condition(required_on, inverted);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected the clause {expected:?}, got {actual:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: a not-found refusal of this API is worded for the number of resources the request
+    /// ADDRESSES — a request naming one routing control names that ARN in the sentence, while
+    /// one naming a set of them states the fixed sentence that carries nothing of the request.
+    #[test]
+    fn the_not_found_sentence_names_one_arn_or_none_of_them() {
+        // The ARNs a request can carry, differing in partition and in whether they name a
+        // Region, so the single-resource sentence is read over more than one form.
+        let arns = [
+            "arn:aws:route53-recovery-control::000000000000:controlpanel/p0/routingcontrol/r0",
+            "arn:aws-us-gov:route53-recovery-control::000000000000:controlpanel/p1/routingcontrol/r1",
+            "arn:aws:route53-recovery-control:us-east-1:000000000000:controlpanel/p2/routingcontrol/r2",
+        ];
+        for arn in arns {
+            let named = routing_control_not_found_message(arn);
+            let expected = format!("Routing Control '{arn}' not found");
+            assert_eq!(
+                named, expected,
+                "case {arn:?}: expected the single-resource sentence {expected:?}, got {named:?}"
+            );
+
+            // The set sentence is fixed text, so the ARN of no entry appears in it.
+            let set = resources_not_found_message();
+            assert_eq!(
+                set, "One or more resources not found",
+                "case {arn:?}: expected the set sentence, got {set:?}"
+            );
+            assert!(
+                !set.contains(arn),
+                "case {arn:?}: the set sentence must carry nothing of the request, got {set:?}"
+            );
+        }
+    }
 }

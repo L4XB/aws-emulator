@@ -9,8 +9,10 @@
 //! More than [`crate::state::MAX_UPDATE_ROUTING_CONTROL_STATE_ENTRIES`] entries is a
 //! `ServiceLimitExceededException` (402); a duplicate ARN in one batch, or a state outside
 //! the modelled `On`/`Off` value set, is a `ValidationException` (400); an ARN this endpoint
-//! serves no routing control for is a `ResourceNotFoundException`. The status a refusal is
-//! stated at is this API's ([`crate::service::error_status`]).
+//! serves no routing control for is a `ResourceNotFoundException`, stated as the refusal of a
+//! request that addresses a SET of routing controls — one or more of them was not found,
+//! naming no entry ([`crate::service::handler_refusal::AddressedResources`]). The status a
+//! refusal is stated at is this API's ([`crate::service::error_status`]).
 //!
 //! WHICH cluster the batch is about comes from the ADDRESS it was sent to, not from its
 //! entries: a client reaches this cluster (data) plane at an endpoint of ONE cluster
@@ -369,10 +371,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// [`crate::service::handler_refusal::routing_control_update_refused`] states for every
 /// handler of that write path, and only the wrap into this operation's error enum — the two
 /// variants named below — is local.
+///
+/// This operation addresses the SET of routing controls its entries name rather than any one
+/// of them, so its not-found refusal is the one stating that one or more of them was not
+/// found, naming no entry
+/// ([`crate::service::handler_refusal::AddressedResources::Set`]).
 fn update_refused(
     refusal: crate::state::RoutingControlUpdateRefusal,
 ) -> UpdateRoutingControlStatesError {
     crate::service::handler_refusal::routing_control_update_refused(
+        crate::service::handler_refusal::AddressedResources::Set,
         refusal,
         UpdateRoutingControlStatesErrorModeled::ResourceNotFoundException,
         UpdateRoutingControlStatesErrorModeled::ValidationException,

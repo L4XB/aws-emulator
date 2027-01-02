@@ -197,8 +197,9 @@ async fn a_control_plane_create_is_what_the_data_plane_serves() {
 
 /// RULE: the data plane serves ONLY what the control plane holds — a well-formed ARN no
 /// create minted is `ResourceNotFoundException`, worded as Route 53 ARC words it:
-/// `Routing Control '<arn>' not found` for a `RoutingControlArn`, and
-/// `Control panel not found: '<arn>'` for a `ControlPanelArn` filter.
+/// `Routing Control '<arn>' not found` for an operation naming one `RoutingControlArn`,
+/// `One or more resources not found` for the batch update, which addresses the set its entries
+/// name, and `Control panel not found: '<arn>'` for a `ControlPanelArn` filter.
 ///
 /// The rows differ in how the unknown ARN is formed: one hex digit of a real id changed,
 /// a fresh id of the same shape, a resource under a panel that does not exist, and an id of
@@ -264,7 +265,9 @@ async fn an_arn_no_create_minted_is_not_found_with_the_services_own_wording() {
         }
     }
 
-    // A batch update refuses an unknown entry the same way.
+    // A batch update refuses an unknown entry in the class, but states the refusal of a
+    // request that addresses a SET of routing controls: one or more of them was not found,
+    // naming no entry.
     let (status, answered) = call(
         &router,
         "UpdateRoutingControlStates",
@@ -280,7 +283,7 @@ async fn an_arn_no_create_minted_is_not_found_with_the_services_own_wording() {
     );
     assert_eq!(
         error_message(&answered),
-        format!("Routing Control '{}' not found", unknown_arn_like(&control.arn)),
+        "One or more resources not found",
         "case an unknown entry in a batch: expected the service's own wording, got {answered}"
     );
 

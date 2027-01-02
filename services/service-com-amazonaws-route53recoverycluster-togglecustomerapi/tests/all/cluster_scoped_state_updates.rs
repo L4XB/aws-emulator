@@ -113,9 +113,15 @@ fn batch(entries: Vec<Value>) -> Value {
     json!({ "UpdateRoutingControlStateEntries": entries })
 }
 
+/// The operation that addresses a SET of routing controls rather than any one of them, whose
+/// not-found refusal therefore states that one or more of them was not found.
+const BATCH_UPDATE: &str = "UpdateRoutingControlStates";
+
 /// Assert that `status` and `body` are this API's answer for a routing control the endpoint
-/// dialled does not serve: the not-found class, naming the ARN the request carried.
-fn assert_not_served(case: &str, arn: &str, status: u16, body: &Value) {
+/// dialled does not serve: the not-found class, reporting the ARN the request carried, and
+/// worded for how many resources `operation` addresses — the read and the single update name
+/// that ARN, the batch states only that one or more of its entries was not found.
+fn assert_not_served(case: &str, arn: &str, operation: &str, status: u16, body: &Value) {
     assert_eq!(
         status, RESOURCE_NOT_FOUND_STATUS,
         "case {case}: a routing control of another cluster is not served here, got {status} \
@@ -126,10 +132,15 @@ fn assert_not_served(case: &str, arn: &str, status: u16, body: &Value) {
         "ResourceNotFoundException",
         "case {case}: expected the not-found class, got {body}"
     );
+    let expected = if operation == BATCH_UPDATE {
+        "One or more resources not found".to_string()
+    } else {
+        format!("Routing Control '{arn}' not found")
+    };
     assert_eq!(
         error_message(body),
-        format!("Routing Control '{arn}' not found"),
-        "case {case}: expected the routing-control not-found sentence, got {body}"
+        expected,
+        "case {case}: expected the not-found sentence {expected:?}, got {body}"
     );
     assert_eq!(
         body["resourceId"].as_str(),
@@ -254,7 +265,7 @@ async fn a_routing_control_of_another_cluster_is_not_served_at_this_endpoint() {
                         let (status, body) =
                             call_at(&router, &cluster.endpoint, suffix, operation, &request, &case)
                                 .await;
-                        assert_not_served(&case, &foreign.arn, status, &body);
+                        assert_not_served(&case, &foreign.arn, operation, status, &body);
                     }
                 }
             }

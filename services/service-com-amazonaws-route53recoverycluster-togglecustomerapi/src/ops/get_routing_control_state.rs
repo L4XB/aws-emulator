@@ -225,6 +225,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(control) = plane.routing_control(addressed, &input.routing_control_arn) else {
             return Err(GetRoutingControlStateErrorModeled::ResourceNotFoundException(
                 crate::service::handler_refusal::routing_control_not_found(
+                    // This read names ONE routing control, so its refusal names that ARN.
+                    crate::service::handler_refusal::AddressedResources::One,
                     &input.routing_control_arn,
                 ),
             )

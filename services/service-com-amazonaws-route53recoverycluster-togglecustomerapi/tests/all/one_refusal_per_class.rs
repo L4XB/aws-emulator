@@ -14,7 +14,10 @@
 //!   from, is `super::safety_rule_refusal_message`'s table; what is read HERE is that the two
 //!   operations answer it as one;
 //! * the routing-control not-found refusal, which `GetRoutingControlState` and both state
-//!   updates answer for a `RoutingControlArn` the control plane minted nothing for.
+//!   updates answer for a `RoutingControlArn` the control plane minted nothing for — one class,
+//!   one status and one structured report, whose SENTENCE is worded for how many resources the
+//!   asking operation addresses: the two single-ARN operations name the ARN, the batch states
+//!   only that one or more of its entries was not found.
 //!
 //! The fleet every row addresses is minted through the control plane, which is the only way a
 //! routing control comes into existence — what [`super::common::emulator`] mounts beside this
@@ -46,6 +49,13 @@ const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 /// The `ResourceNotFoundException$ResourceType` a routing control lookup reports: the KIND of
 /// resource a `RoutingControlArn` addresses.
 const ROUTING_CONTROL_RESOURCE_TYPE: &str = "RoutingControl";
+
+/// The operation that addresses a SET of routing controls rather than any one of them.
+const BATCH_UPDATE: &str = "UpdateRoutingControlStates";
+
+/// The sentence that operation's not-found refusal states, spelled out here independently of
+/// the emulator's own wording.
+const SET_NOT_FOUND_MESSAGE: &str = "One or more resources not found";
 
 /// The fixture every row addresses: one cluster, one control panel on it, and `controls`
 /// routing controls in that panel.
@@ -237,10 +247,12 @@ async fn both_state_updates_state_the_safety_rule_refusal_identically() {
 
 /// RULE: the routing-control not-found refusal is ONE refusal of this API — the read and both
 /// state updates answer a `RoutingControlArn` the control plane minted nothing for with the
-/// same status, the same modelled class, the same ARN as the resource that was not found, the
-/// same resource type and the same sentence.
+/// same status, the same modelled class, the same ARN as the resource that was not found and
+/// the same resource type — and its sentence is worded for how many resources the asking
+/// operation addresses: the read and the single update name that ARN, while the batch, which
+/// addresses the set its entries name, states only that one or more resources was not found.
 #[tokio::test]
-async fn the_read_and_both_updates_state_the_not_found_refusal_identically() {
+async fn the_not_found_refusal_is_worded_for_the_resources_the_operation_addresses() {
     let router = emulator();
     let (panel, controls) = fleet(&router, 1).await;
     let served = controls[0].arn.clone();
@@ -283,10 +295,10 @@ async fn the_read_and_both_updates_state_the_not_found_refusal_identically() {
                 .await,
             ),
             (
-                "UpdateRoutingControlStates",
+                BATCH_UPDATE,
                 call(
                     &router,
-                    "UpdateRoutingControlStates",
+                    BATCH_UPDATE,
                     &json!({
                         "UpdateRoutingControlStateEntries": [
                             { "RoutingControlArn": arn, "RoutingControlState": "On" },
@@ -297,7 +309,6 @@ async fn the_read_and_both_updates_state_the_not_found_refusal_identically() {
             ),
         ];
 
-        let expected_message = format!("Routing Control '{arn}' not found");
         for (operation, (status, body)) in &answers {
             assert_eq!(
                 (*status, error_code(body).as_str()),
@@ -305,6 +316,11 @@ async fn the_read_and_both_updates_state_the_not_found_refusal_identically() {
                 "case {case:?} {operation}: expected {REFUSAL_STATUS} \
                  {RESOURCE_NOT_FOUND_EXCEPTION}, got {status} with {body}"
             );
+            let expected_message = if *operation == BATCH_UPDATE {
+                SET_NOT_FOUND_MESSAGE.to_string()
+            } else {
+                format!("Routing Control '{arn}' not found")
+            };
             let actual = error_message(body);
             assert_eq!(
                 actual, expected_message,
@@ -325,12 +341,26 @@ async fn the_read_and_both_updates_state_the_not_found_refusal_identically() {
             );
         }
 
-        let (first_operation, first_answer) = &answers[0];
-        for (operation, answer) in &answers[1..] {
+        // Everything but the sentence is the same refusal, whichever operation answered it:
+        // the status, the class, and the structured report of what was looked up.
+        let (first_operation, (first_status, first_body)) = &answers[0];
+        for (operation, (status, body)) in &answers[1..] {
+            let compared = (
+                status,
+                error_code(body),
+                string_member(body, "resourceId"),
+                string_member(body, "resourceType"),
+            );
+            let expected = (
+                first_status,
+                error_code(first_body),
+                string_member(first_body, "resourceId"),
+                string_member(first_body, "resourceType"),
+            );
             assert_eq!(
-                answer, first_answer,
-                "case {case:?}: one refusal, so {operation} answers exactly what \
-                 {first_operation} answers; got {answer:?} against {first_answer:?}"
+                compared, expected,
+                "case {case:?}: one refusal, so {operation} reports what {first_operation} \
+                 reports; got {body} against {first_body}"
             );
         }
     }

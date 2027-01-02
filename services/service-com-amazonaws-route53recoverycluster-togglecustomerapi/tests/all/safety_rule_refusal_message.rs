@@ -13,7 +13,8 @@
 //! The suite asserts the WHOLE message, character for character, over a table of rules
 //! whose stored `RuleConfig` differs along what the quoted condition is rendered from —
 //! every value of the modelled `RuleType`, `Inverted` both ways, thresholds at, below and
-//! past the number of controls a rule evaluates — plus both kinds of rule and both update
+//! past the number of controls a rule evaluates, and counts the clause's noun agrees with
+//! either way (exactly one control, more than one) — plus both kinds of rule and both update
 //! operations.
 
 use super::common::{
@@ -125,7 +126,9 @@ async fn deploy(router: &MultiServiceRouter, panel: &Panel, controls: &[Control]
 /// `smithy_query(query="doc",shape="RuleType")` on the control plane's model, which
 /// defines `AND` as "at least N, where N is the total number of controls in the rule" and
 /// `OR` as "at least N, where N is 1"), `Inverted` both ways, thresholds of 1, the number
-/// of evaluated controls and one past it, and both kinds of rule.
+/// of evaluated controls and one past it, and both kinds of rule. The clause counts routing
+/// controls, so its noun agrees with the count it states — singular at exactly one, plural
+/// above — and the rows carry both forms.
 #[tokio::test]
 async fn a_refused_update_states_the_blocking_rule_condition_and_the_override_guidance() {
     let rows: Vec<Row> = vec![
@@ -169,7 +172,7 @@ async fn a_refused_update_states_the_blocking_rule_condition_and_the_override_gu
             },
             initial: &[(0, "On")],
             update: (0, "Off"),
-            condition: "At least 1 routing controls must be On",
+            condition: "At least 1 routing control must be On",
         },
         Row {
             label: "inverted ATLEAST 2 over 2 asserted controls",
@@ -225,7 +228,7 @@ async fn a_refused_update_states_the_blocking_rule_condition_and_the_override_gu
             },
             initial: &[(0, "On")],
             update: (0, "Off"),
-            condition: "At least 1 routing controls must be On",
+            condition: "At least 1 routing control must be On",
         },
         Row {
             label: "inverted OR over 2 asserted controls",
@@ -239,7 +242,7 @@ async fn a_refused_update_states_the_blocking_rule_condition_and_the_override_gu
             },
             initial: &[],
             update: (0, "On"),
-            condition: "Fewer than 1 routing controls must be On",
+            condition: "Fewer than 1 routing control must be On",
         },
         Row {
             label: "a shut OR gate over 1 gating control",
@@ -254,7 +257,7 @@ async fn a_refused_update_states_the_blocking_rule_condition_and_the_override_gu
             },
             initial: &[],
             update: (1, "On"),
-            condition: "At least 1 routing controls must be On",
+            condition: "At least 1 routing control must be On",
         },
         Row {
             label: "a shut AND gate over 2 gating controls",
@@ -284,7 +287,7 @@ async fn a_refused_update_states_the_blocking_rule_condition_and_the_override_gu
             },
             initial: &[(0, "On")],
             update: (1, "On"),
-            condition: "Fewer than 1 routing controls must be On",
+            condition: "Fewer than 1 routing control must be On",
         },
     ];
 

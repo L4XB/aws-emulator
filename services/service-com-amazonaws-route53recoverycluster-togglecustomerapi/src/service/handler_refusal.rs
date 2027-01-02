@@ -14,7 +14,8 @@
 //! Four refusals of this API are reached from more than one handler, so they live here:
 //!
 //! * [`safety_rule_violation`] — both state updates;
-//! * [`routing_control_not_found`] — the state read and both state updates;
+//! * [`routing_control_not_found`] — the state read and both state updates, worded for the
+//!   resources the asking request addresses ([`AddressedResources`]);
 //! * [`routing_control_state_outside_value_set`] — both state updates;
 //! * [`registry_unavailable`] — every handler of this API.
 //!
@@ -27,8 +28,9 @@
 //! two of the four, and the answer to a whole refusal of it — which modelled class it is as
 //! well as its shape and its words — is stated here for both state updates by
 //! [`routing_control_update_refused`]: a handler hands it the two variants of its own
-//! generated error enum and states nothing else, so the single update and the batch cannot
-//! come to answer one refusal of the one write path with two modelled classes.
+//! generated error enum and how many resources its own request addresses, and states nothing
+//! else, so the single update and the batch cannot come to answer one refusal of the one write
+//! path with two modelled classes.
 //!
 //! A refusal only ONE operation can answer (the batch quota, a duplicate entry, a batch
 //! spanning two clusters) stays with that operation, where nothing can disagree with it —
@@ -132,18 +134,46 @@ pub fn safety_rule_violation(violation: SafetyRuleViolation) -> ValidationExcept
     request_refused(violation.message)
 }
 
-/// The refusal a `RoutingControlArn` the control plane minted no routing control for is
-/// answered with.
+/// How many resources the REQUEST a refusal answers addresses, which is what the sentence of
+/// a not-found refusal is worded for.
 ///
-/// The ARN the request carried is the resource that was not found, the kind of resource
-/// looked up is the one every `RoutingControlArn` addresses
-/// ([`crate::state::ROUTING_CONTROL_RESOURCE_TYPE`]), and the sentence is this service's one
-/// wording for it ([`crate::state::routing_control_not_found_message`]). The state read and
-/// both state updates state it from here.
+/// An operation that takes a `RoutingControlArn` of its own addresses ONE routing control; the
+/// batch update takes an entry list and addresses a SET of them. Route 53 ARC's cluster API
+/// words its not-found refusal for that difference — it names the one resource a request
+/// asked about, and says only that one or more of a set was not found — so the two sentences
+/// are one rule read off the request's own shape rather than a choice each handler makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressedResources {
+    /// ONE resource, named by a member of the request.
+    One,
+    /// A SET of resources, as the batch update's entry list carries.
+    Set,
+}
+
+/// The refusal a `RoutingControlArn` the control plane minted no routing control for is
+/// answered with, worded for the resources the request that carried it addresses
+/// ([`AddressedResources`]).
+///
+/// The sentence is this service's one wording for each of the two:
+/// [`crate::state::routing_control_not_found_message`], which names the ARN, for a request
+/// about one routing control, and [`crate::state::resources_not_found_message`], which names
+/// none, for a request about a set of them. The modelled `ResourceId` and `ResourceType` are
+/// required members that report the lookup itself rather than the sentence, so both carry the
+/// ARN that did not resolve and the kind of resource every `RoutingControlArn` addresses
+/// ([`crate::state::ROUTING_CONTROL_RESOURCE_TYPE`]). The state read and both state updates
+/// state this refusal from here.
 #[must_use]
-pub fn routing_control_not_found(routing_control_arn: &str) -> ResourceNotFoundException {
+pub fn routing_control_not_found(
+    addressed: AddressedResources,
+    routing_control_arn: &str,
+) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: crate::state::routing_control_not_found_message(routing_control_arn),
+        message: match addressed {
+            AddressedResources::One => {
+                crate::state::routing_control_not_found_message(routing_control_arn)
+            }
+            AddressedResources::Set => crate::state::resources_not_found_message(),
+        },
         resource_id: routing_control_arn.to_string(),
         resource_type: crate::state::ROUTING_CONTROL_RESOURCE_TYPE.to_string(),
     }
@@ -232,15 +262,20 @@ pub fn routing_control_state(
 /// `validation` are the handler's own variants for those two classes — the one part of the
 /// answer that is per operation — and each takes the structure of its own class, so a
 /// handler cannot hand the two the other way round and still compile.
+///
+/// `addressed` is how many resources the calling operation's request addresses, which is what
+/// the not-found sentence is worded for ([`AddressedResources`]): the single update addresses
+/// the one routing control its own member names, the batch the set its entries do.
 #[must_use]
 pub fn routing_control_update_refused<E>(
+    addressed: AddressedResources,
     refusal: RoutingControlUpdateRefusal,
     not_found: impl FnOnce(ResourceNotFoundException) -> E,
     validation: impl FnOnce(ValidationException) -> E,
 ) -> E {
     match refusal {
         RoutingControlUpdateRefusal::RoutingControlNotFound(routing_control_arn) => {
-            not_found(routing_control_not_found(&routing_control_arn))
+            not_found(routing_control_not_found(addressed, &routing_control_arn))
         }
         RoutingControlUpdateRefusal::SafetyRule(violation) => {
             validation(safety_rule_violation(violation))
@@ -387,8 +422,10 @@ mod tests {
     }
 
     /// RULE: the not-found refusal reports the ARN the request carried as the resource that
-    /// was not found, the kind of resource a `RoutingControlArn` addresses, and this
-    /// service's one sentence for it — for every ARN, whichever handler looked it up.
+    /// was not found and the kind of resource a `RoutingControlArn` addresses, and words its
+    /// sentence for how many resources the asking request addresses: it names that ARN for a
+    /// request about ONE routing control, and says only that one or more was not found for a
+    /// request about a set of them.
     #[test]
     fn the_not_found_refusal_reports_the_arn_the_request_carried() {
         // (case, the ARN a request carried)
@@ -407,19 +444,32 @@ mod tests {
             ),
         ];
         for (case, arn) in rows {
-            let refusal = routing_control_not_found(arn);
-            let expected_message = format!("Routing Control '{arn}' not found");
-            assert_eq!(
-                refusal.message, expected_message,
-                "case {case:?}: expected message {expected_message:?}, got {:?}",
-                refusal.message
-            );
-            assert_eq!(
-                (refusal.resource_id.as_str(), refusal.resource_type.as_str()),
-                (arn, crate::state::ROUTING_CONTROL_RESOURCE_TYPE),
-                "case {case:?}: expected the ARN and the routing control resource type, got \
-                 {refusal:?}"
-            );
+            // (what the asking request addresses, the sentence it is refused with)
+            let worded = [
+                (
+                    AddressedResources::One,
+                    format!("Routing Control '{arn}' not found"),
+                ),
+                (
+                    AddressedResources::Set,
+                    "One or more resources not found".to_string(),
+                ),
+            ];
+            for (addressed, expected_message) in worded {
+                let case = format!("{case}, addressing {addressed:?}");
+                let refusal = routing_control_not_found(addressed, arn);
+                assert_eq!(
+                    refusal.message, expected_message,
+                    "case {case:?}: expected message {expected_message:?}, got {:?}",
+                    refusal.message
+                );
+                assert_eq!(
+                    (refusal.resource_id.as_str(), refusal.resource_type.as_str()),
+                    (arn, crate::state::ROUTING_CONTROL_RESOURCE_TYPE),
+                    "case {case:?}: expected the ARN and the routing control resource type, got \
+                     {refusal:?}"
+                );
+            }
         }
     }
 
@@ -515,7 +565,7 @@ mod tests {
         // (case, the violation a rule evaluation reported)
         let rows = [
             ("an assertion rule", "rule-a", "At least 2 routing controls must be On"),
-            ("a gating rule", "rule-g", "Fewer than 1 routing controls must be On"),
+            ("a gating rule", "rule-g", "Fewer than 1 routing control must be On"),
         ];
         for (case, rule, sentence) in rows {
             let refusal = safety_rule_violation(SafetyRuleViolation {

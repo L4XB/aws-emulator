@@ -758,8 +758,15 @@ async fn a_gating_rule_orders_the_gate_before_its_target() {
 /// `crate::safety_rule_refusal_message`; a row here states the three VARIABLE parts it
 /// renders from the stored `RuleConfig`, the request and the rule.
 fn refusal_parts(required_on: i32, routing_control_arn: &str, safety_rule_arn: &str) -> [String; 3] {
+    // The clause counts routing controls, so its noun agrees with the count: singular at
+    // exactly one, plural at every other count.
+    let controls = if required_on == 1 {
+        "routing control"
+    } else {
+        "routing controls"
+    };
     [
-        format!("\"At least {required_on} routing controls must be On.\""),
+        format!("\"At least {required_on} {controls} must be On.\""),
         format!("Routing control: [{routing_control_arn}]"),
         format!("Safety rule: {safety_rule_arn}"),
     ]
@@ -1043,11 +1050,14 @@ async fn drive(
 /// What one operation answered one step with: the status, the modelled error class, the
 /// sentence (with this fixture's own ARNs named for what they are) and the state it left
 /// the panel's controls in.
+///
+/// The sentence is `None` for a step whose refusal is worded for how many resources the
+/// ASKING operation addresses, which the step table asserts per operation instead.
 #[derive(Debug, PartialEq, Eq)]
 struct Answered {
     status: u16,
     error: String,
-    message: String,
+    message: Option<String>,
     states: Vec<String>,
 }
 
@@ -1088,14 +1098,22 @@ struct WriteStep {
     error: &'static str,
     /// The state each of the panel's two controls is in once it has been answered.
     states: [&'static str; 2],
+    /// Whether the SENTENCE this step is answered with is one both operations state alike.
+    /// The refusals of the write path are shared, but the not-found refusal is worded for how
+    /// many resources the asking operation addresses — the single update names the ARN it
+    /// could not resolve, the batch states only that one or more of its entries was not found
+    /// — so that step's wording is asserted per operation and left out of the comparison
+    /// between them.
+    shared_wording: bool,
 }
 
 /// RULE: moving a routing control's switch follows ONE write path — resolve every control
 /// the transaction names against the control plane's registry (else the not-found
 /// refusal), evaluate the deployed safety rules over the state the transaction would leave
 /// (else the validation refusal), then commit every pair — so the single and the batch
-/// update, asked the same transaction, answer it identically: the same status, the same
-/// modelled error class, the same sentence, and the same state left behind.
+/// update, asked the same transaction, answer it alike: the same status, the same modelled
+/// error class, the same state left behind, and the same sentence wherever that sentence does
+/// not depend on how many resources the asking operation addresses.
 ///
 /// The steps span the stages that write path has: a transaction the rules permit, one a
 /// deployed rule refuses, that same one with the rule overridden, an ARN the control plane
@@ -1115,6 +1133,7 @@ async fn both_update_operations_drive_one_write_path_and_answer_alike() {
             status: 200,
             error: "",
             states: ["On", "Off"],
+            shared_wording: true,
         },
         WriteStep {
             case: "a transaction the deployed rule refuses",
@@ -1124,6 +1143,7 @@ async fn both_update_operations_drive_one_write_path_and_answer_alike() {
             status: 400,
             error: "ValidationException",
             states: ["On", "Off"],
+            shared_wording: true,
         },
         WriteStep {
             case: "that same transaction with the rule overridden",
@@ -1133,6 +1153,7 @@ async fn both_update_operations_drive_one_write_path_and_answer_alike() {
             status: 200,
             error: "",
             states: ["Off", "Off"],
+            shared_wording: true,
         },
         WriteStep {
             case: "an ARN the control plane minted nothing for",
@@ -1142,6 +1163,9 @@ async fn both_update_operations_drive_one_write_path_and_answer_alike() {
             status: RESOURCE_NOT_FOUND_STATUS,
             error: "ResourceNotFoundException",
             states: ["Off", "Off"],
+            // The not-found refusal names the one resource a single update asked about and
+            // states only that one or more of a batch's entries was not found.
+            shared_wording: false,
         },
         WriteStep {
             case: "a control the deployed rule does not assert",
@@ -1151,6 +1175,7 @@ async fn both_update_operations_drive_one_write_path_and_answer_alike() {
             status: 200,
             error: "",
             states: ["Off", "On"],
+            shared_wording: true,
         },
         WriteStep {
             case: "a write of the state a control is already in",
@@ -1160,6 +1185,7 @@ async fn both_update_operations_drive_one_write_path_and_answer_alike() {
             status: 200,
             error: "",
             states: ["Off", "On"],
+            shared_wording: true,
         },
     ];
 
@@ -1223,7 +1249,14 @@ async fn both_update_operations_drive_one_write_path_and_answer_alike() {
             let message = error_message(&body);
             match step.error {
                 "ResourceNotFoundException" => {
-                    let expected = format!("Routing Control '{unknown}' not found");
+                    // Worded for how many resources the asking operation addresses: the single
+                    // update names the ARN it could not resolve, the batch states only that
+                    // one or more of its entries was not found.
+                    let expected = if operation == WRITE_OPERATIONS[0] {
+                        format!("Routing Control '{unknown}' not found")
+                    } else {
+                        "One or more resources not found".to_string()
+                    };
                     assert_eq!(
                         message, expected,
                         "case {case}: expected the refusal {expected:?}, got {message:?}"
@@ -1256,7 +1289,9 @@ async fn both_update_operations_drive_one_write_path_and_answer_alike() {
             answered.push(Answered {
                 status,
                 error: error_code(&body),
-                message: with_fixture_arns_named(&message, &named),
+                message: step
+                    .shared_wording
+                    .then(|| with_fixture_arns_named(&message, &named)),
                 states,
             });
         }
@@ -1269,7 +1304,7 @@ async fn both_update_operations_drive_one_write_path_and_answer_alike() {
     // One write path, so neither operation can answer a transaction the way the other does
     // not — a change to the order of its stages, to which refusal one of them answers, or
     // to what a committed transaction reports shows up as a transcript that no longer
-    // matches.
+    // matches. The one sentence each of them words for itself is left out of its line above.
     let first = &transcripts[0];
     let second = &transcripts[1];
     for (step, (left, right)) in STEPS

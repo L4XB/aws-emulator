@@ -284,10 +284,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// [`crate::service::handler_refusal::routing_control_update_refused`] states for every
 /// handler of that write path, and only the wrap into this operation's error enum — the two
 /// variants named below — is local.
+///
+/// This operation names ONE routing control, so its not-found refusal is the one that names
+/// that ARN.
 fn update_refused(
     refusal: crate::state::RoutingControlUpdateRefusal,
 ) -> UpdateRoutingControlStateError {
     crate::service::handler_refusal::routing_control_update_refused(
+        crate::service::handler_refusal::AddressedResources::One,
         refusal,
         UpdateRoutingControlStateErrorModeled::ResourceNotFoundException,
         UpdateRoutingControlStateErrorModeled::ValidationException,

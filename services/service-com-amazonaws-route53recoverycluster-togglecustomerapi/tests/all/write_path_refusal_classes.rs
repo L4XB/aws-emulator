@@ -7,7 +7,9 @@
 //! that refusal has — an ARN the control plane minted no routing control for is the not-found
 //! class, a deployed safety rule the transaction would leave unsatisfied is the validation
 //! class — so the single update and the batch, which drive that same path, answer one
-//! unanswerable change with the same status, the same class and the same words.**
+//! unanswerable change with the same status and the same class, and with the same words where
+//! the refusal's wording does not depend on how many resources the asking operation
+//! addresses.**
 //!
 //! The rows span what the rule generalises over: which refusal of the write path stops the
 //! transaction, the state the request asked for, and the operation that asked — plus a change
@@ -36,6 +38,14 @@ const VALIDATION_STATUS: u16 = 400;
 /// The modelled classes the write path's two refusals are answered with.
 const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The operation that addresses a SET of routing controls, whose not-found refusal therefore
+/// states that one or more of them was not found rather than naming one.
+const BATCH_UPDATE: &str = "UpdateRoutingControlStates";
+
+/// The sentence that refusal states, spelled out here independently of the emulator's own
+/// wording.
+const SET_NOT_FOUND_MESSAGE: &str = "One or more resources not found";
 
 /// The state a routing control the control plane just minted reports.
 const INITIAL_STATE: &str = "Off";
@@ -75,8 +85,24 @@ async fn write_path_answers(
     .await;
     vec![
         ("UpdateRoutingControlState", single_status, single_body),
-        ("UpdateRoutingControlStates", batch_status, batch_body),
+        (BATCH_UPDATE, batch_status, batch_body),
     ]
+}
+
+/// One answered body as the two operations must answer it ALIKE: the not-found refusal's
+/// sentence is the one part worded for how many resources the asking operation addresses — a
+/// single update names the ARN it could not resolve, the batch states that one or more of its
+/// entries was not found — so it is asserted per operation and left out of the comparison
+/// between them.
+fn shared_members(body: &Value) -> Value {
+    let mut body = body.clone();
+    if error_code(&body) == RESOURCE_NOT_FOUND_EXCEPTION {
+        if let Some(members) = body.as_object_mut() {
+            members.remove("message");
+            members.remove("Message");
+        }
+    }
+    body
 }
 
 /// RULE: each refusal of this API's write path has one modelled class and one wording, so the
@@ -162,8 +188,14 @@ async fn both_state_updates_answer_each_write_path_refusal_in_its_one_class() {
                     );
                     let message = error_message(body);
                     if *expected_class == RESOURCE_NOT_FOUND_EXCEPTION {
-                        // The not-found refusal reports the ARN the request carried.
-                        let expected = format!("Routing Control '{arn}' not found");
+                        // The not-found refusal is worded for the resources the operation
+                        // addresses: the single update names the ARN the request carried, the
+                        // batch states only that one or more of its entries was not found.
+                        let expected = if *operation == BATCH_UPDATE {
+                            SET_NOT_FOUND_MESSAGE.to_string()
+                        } else {
+                            format!("Routing Control '{arn}' not found")
+                        };
                         assert_eq!(
                             message, expected,
                             "case {case:?} {operation}: expected message {expected:?}, got \
@@ -191,9 +223,9 @@ async fn both_state_updates_answer_each_write_path_refusal_in_its_one_class() {
         let (first_operation, first_status, first_body) = &answers[0];
         for (operation, status, body) in &answers[1..] {
             assert_eq!(
-                (status, body),
-                (first_status, first_body),
-                "case {case:?}: one write path, so {operation} answers exactly what \
+                (status, &shared_members(body)),
+                (first_status, &shared_members(first_body)),
+                "case {case:?}: one write path, so {operation} answers what \
                  {first_operation} answers; got {status} with {body} against {first_status} \
                  with {first_body}"
             );

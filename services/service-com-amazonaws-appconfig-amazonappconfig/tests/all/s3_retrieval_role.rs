@@ -903,7 +903,14 @@ async fn a_deployment_of_a_sealed_object_version_must_name_the_key() {
 
 /// One call to the key service's own `awsJson1_1` wire, reached by
 /// `X-Amz-Target: TrentService.<Operation>`.
-async fn kms(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+///
+/// `pub(crate)` because every suite in this target that needs a CUSTOMER MANAGED key makes it
+/// with the key service's own `CreateKey` rather than reaching into that service's store.
+pub(crate) async fn kms(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("https://kms.{REGION}.amazonaws.com/"))

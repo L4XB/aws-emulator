@@ -38,7 +38,9 @@
 //!   configuration data such a key seals is deployed only by a call that NAMES a key
 //!   ([`super::configuration_key::DEPLOYMENT_KEY_REQUIRED_MESSAGE`]) — the same gate a hosted
 //!   configuration version sealed by one passes, applied to the store the configuration
-//!   actually lives in.
+//!   actually lives in, whichever store that is
+//!   ([`unnamed_deployment_key_refusal`], which reads a Parameter Store `SecureString`'s own key
+//!   the same way).
 //!
 //! # What grounds a refusal
 //!
@@ -116,8 +118,8 @@ pub const OBJECT_VERSION_ID_REQUIRED_MESSAGE: &str = "S3 Object must have a vers
                                                       enable Bucket versioning, then upload the \
                                                       object again";
 
-/// What a deployment of configuration data an EXTERNAL source holds sealed under a customer
-/// managed key is refused with when the call itself names no key.
+/// What a deployment of an Amazon S3 OBJECT VERSION sealed under a customer managed key is
+/// refused with when the call itself names no key.
 ///
 /// The same error class the hosted store's own versions are refused under
 /// ([`super::configuration_key::DEPLOYMENT_KEY_REQUIRED_MESSAGE`]) — AppConfig has to draw a data
@@ -127,10 +129,23 @@ pub const OBJECT_VERSION_ID_REQUIRED_MESSAGE: &str = "S3 Object must have a vers
 ///
 /// Fixed text: it states the member the request must carry and the condition that makes it
 /// required, and substitutes nothing from the request or from state.
-pub const SOURCE_DEPLOYMENT_KEY_REQUIRED_MESSAGE: &str = "KmsKeyIdentifier required when \
-                                                          deploying an S3 Object that is \
-                                                          encrypted with a customer managed key \
-                                                          (CMK)";
+pub const S3_OBJECT_DEPLOYMENT_KEY_REQUIRED_MESSAGE: &str = "KmsKeyIdentifier required when \
+                                                             deploying an S3 Object that is \
+                                                             encrypted with a customer managed \
+                                                             key (CMK)";
+
+/// What a deployment of a Parameter Store `SecureString` VERSION sealed under a customer managed
+/// key is refused with when the call itself names no key.
+///
+/// The same error class, worded for the configuration data a deployment of a parameter-backed
+/// profile names: a `SecureString` is the one `ParameterType` whose value Parameter Store holds
+/// encrypted, and the key it is sealed under is the one that version's own `KeyId` resolves to.
+///
+/// Fixed text: it states the member the request must carry and the condition that makes it
+/// required, and substitutes nothing from the request or from state.
+pub const SECURE_STRING_DEPLOYMENT_KEY_REQUIRED_MESSAGE: &str = "KmsKeyIdentifier required when \
+                                                                 deploying a SecureString with a \
+                                                                 customer managed key (CMK)";
 
 /// Why the read AppConfig makes at an `s3://` configuration source, through the retrieval role
 /// `retrieval_role_arn`, refuses a profile that points there — and `None` when nothing about
@@ -249,36 +264,50 @@ pub async fn version_read_refusal(
     .then(super::configuration_sources::s3_metadata_read_forbidden)
 }
 
-/// Whether the configuration data the version `configuration_version` of the source
-/// `location_uri` holds is sealed by a CUSTOMER MANAGED key.
+/// What a deployment naming NO key is refused with where the configuration data the version
+/// `configuration_version` of the source `location_uri` holds is sealed by a CUSTOMER MANAGED
+/// key — and `None` where nothing about that data makes a key required, which is every
+/// deployment that is admitted.
 ///
-/// What the OBJECT records is the key its own write drew a data key from — "for an object stored
-/// under SSE-KMS, the ARN of the key it is encrypted under"
-/// ([`::service_com_amazonaws_s3_amazons3::state::ObjectEncryption::kms_key_id`]) — and WHO
-/// manages that key is the key service's own answer about it, so a version sealed by this
-/// account's Amazon Web Services managed key for Amazon S3 is not one a deployment has to name a
-/// key for.
+/// Each store records the key the configuration data's own write drew a data key from — "for an
+/// object stored under SSE-KMS, the ARN of the key it is encrypted under"
+/// ([`::service_com_amazonaws_s3_amazons3::state::ObjectEncryption::kms_key_id`]) for an object,
+/// and a `SecureString` version's own `KeyId` for a parameter
+/// ([`::service_com_amazonaws_ssm_amazonssm::state::ParameterVersionRecord::key_id`]) — and WHO
+/// manages that key is the key service's own answer about it, so configuration data sealed by an
+/// Amazon Web Services managed key (the one a `SecureString` that named no key of its own is
+/// held under) is not data a deployment has to name a key for.
 ///
-/// `false` — establish nothing — for a location naming no S3 object, a version the object store
-/// does not hold, an object no key sealed, an emulator with no object store or no key service
+/// WHICH sentence the refusal carries is the kind of configuration data the deployment names, as
+/// each store's own wording of the same error class states it
+/// ([`S3_OBJECT_DEPLOYMENT_KEY_REQUIRED_MESSAGE`],
+/// [`SECURE_STRING_DEPLOYMENT_KEY_REQUIRED_MESSAGE`]).
+///
+/// `None` — establish nothing — for a location naming neither of those, a version the source does
+/// not hold, configuration data no key sealed, an emulator with no such source or no key service
 /// mounted, and a key that service resolves nothing for.
 ///
 /// `region` is the Region the request was signed for, which is the endpoint the key is resolved
-/// at: a KMS key is a regional resource, and an object and the key it is encrypted under live at
-/// the same endpoint.
-pub fn version_is_sealed_by_a_customer_managed_key<Eng: Send + Sync + 'static>(
+/// at: a KMS key is a regional resource, and configuration data and the key it is encrypted under
+/// live at the same endpoint.
+pub fn unnamed_deployment_key_refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
     region: &str,
     location_uri: &str,
     configuration_version: &str,
-) -> bool {
-    let ConfigurationSource::S3Object(object) = source_of(location_uri) else {
-        return false;
+) -> Option<&'static str> {
+    let (key_reference, refusal) = match source_of(location_uri) {
+        ConfigurationSource::S3Object(object) => (
+            sealing_key_of(engine, &object, configuration_version)?,
+            S3_OBJECT_DEPLOYMENT_KEY_REQUIRED_MESSAGE,
+        ),
+        ConfigurationSource::SsmParameter(identifier) => (
+            sealing_key_of_parameter(engine, region, identifier, configuration_version)?,
+            SECURE_STRING_DEPLOYMENT_KEY_REQUIRED_MESSAGE,
+        ),
+        _ => return None,
     };
-    let Some(key_reference) = sealing_key_of(engine, &object, configuration_version) else {
-        return false;
-    };
-    key_is_customer_managed(engine, region, &key_reference)
+    key_is_customer_managed(engine, region, &key_reference).then_some(refusal)
 }
 
 /// Whether the permissions in force WITHHOLD the S3 call `action` on `resource` made under the
@@ -416,6 +445,53 @@ fn sealing_key_of<Eng: Send + Sync + 'static>(
         .uses_kms()
         .then(|| held.encryption.kms_key_id.clone())
         .flatten()
+}
+
+/// The KMS key the version `configuration_version` names of the parameter `identifier` names
+/// records as the one it is sealed under, or `None` when that version holds no sealed value at
+/// all (and when the store holds no such version).
+///
+/// A `SecureString` is the one `ParameterType` Parameter Store holds encrypted — "the value AT
+/// REST … for a `SecureString` version that is the base64 of the KMS ciphertext the put sealed
+/// the value into" — and the key that value was sealed under is the version's own `KeyId`,
+/// which for a version that named none is the Amazon Web Services managed key Parameter Store
+/// reaches through its own alias
+/// ([`::service_com_amazonaws_ssm_amazonssm::state::DEFAULT_SECURE_STRING_KEY_ID`]), the way
+/// that service itself reads the key of a value it has to open.
+///
+/// The identifier and the version are read exactly as Parameter Store reads them, through that
+/// service's own parse and its own selector, so one spelling cannot resolve two ways between the
+/// two services — the same resolution the reader of such a configuration makes
+/// ([`super::configuration_sources::source_configuration`]).
+fn sealing_key_of_parameter<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    identifier: &str,
+    configuration_version: &str,
+) -> Option<String> {
+    use ::service_com_amazonaws_ssm_amazonssm::state as parameter_store;
+
+    let query = parameter_store::parse_parameter_query(identifier)?;
+    // A parameter is reached through the endpoint it is asked for, so an identifier naming
+    // another account or another Region than this request was signed for names nothing reachable
+    // here.
+    if !query.names_this_endpoint(region) {
+        return None;
+    }
+    let state = parameter_store::service_state(engine)?;
+    let store = state.lock();
+    let version = store
+        .parameter(region, query.name)?
+        .select(Some(configuration_version))?;
+    if version.type_ != parameter_store::TYPE_SECURE_STRING {
+        return None;
+    }
+    Some(
+        version
+            .key_id
+            .clone()
+            .unwrap_or_else(|| parameter_store::DEFAULT_SECURE_STRING_KEY_ID.to_string()),
+    )
 }
 
 /// Whether the key service ANSWERS that `key_reference` names a key a CUSTOMER manages, as

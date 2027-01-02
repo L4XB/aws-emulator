@@ -262,14 +262,13 @@ fn key_required() -> StartDeploymentError {
 /// request named no key for the deployment to draw its own data key from.
 ///
 /// The same error class [`key_required`] answers for a hosted configuration version, worded for
-/// the configuration data the deployment names
-/// ([`crate::state::source_retrieval::SOURCE_DEPLOYMENT_KEY_REQUIRED_MESSAGE`]): fixed text,
-/// substituting nothing from the request or from state.
-fn source_key_required() -> StartDeploymentError {
+/// the kind of configuration data the deployment names
+/// ([`crate::state::source_retrieval::unnamed_deployment_key_refusal`], which states the sentence
+/// of the store the data lives in): fixed text, substituting nothing from the request or from
+/// state.
+fn source_key_required(message: &str) -> StartDeploymentError {
     StartDeploymentErrorModeled::BadRequestException(BadRequestException {
-        message: Some(
-            crate::state::source_retrieval::SOURCE_DEPLOYMENT_KEY_REQUIRED_MESSAGE.to_string(),
-        ),
+        message: Some(message.to_string()),
         reason: None,
         details: None,
     })
@@ -826,20 +825,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Configuration data a customer managed key seals is deployed only by a call that
             // NAMES a key — the gate the hosted store's own versions pass above — and for a
             // profile pointing at another store the sealed data is the SOURCE version, whose key
-            // is the one that store records for it
-            // (`crate::state::source_retrieval::version_is_sealed_by_a_customer_managed_key`).
+            // is the one that store records for it, whichever store that is
+            // (`crate::state::source_retrieval::unnamed_deployment_key_refusal`, which also
+            // states the sentence that store's own kind of configuration data is refused with).
             // Decided here, where this service's guard is released, because it reads that store
             // and the key service's own answer about the key.
             if crate::state::configuration_key::named_key(input.kms_key_identifier.as_deref())
                 .is_none()
-                && crate::state::source_retrieval::version_is_sealed_by_a_customer_managed_key(
-                    &*self.engine,
-                    &region,
-                    location_uri,
-                    &input.configuration_version,
-                )
             {
-                return Err(source_key_required());
+                if let Some(message) =
+                    crate::state::source_retrieval::unnamed_deployment_key_refusal(
+                        &*self.engine,
+                        &region,
+                        location_uri,
+                        &input.configuration_version,
+                    )
+                {
+                    return Err(source_key_required(message));
+                }
             }
         }
 

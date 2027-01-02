@@ -122,7 +122,10 @@ fn router_with_parameter_store() -> MultiServiceRouter {
 
 /// One Systems Manager `awsJson1_1` RPC (service shape `AmazonSSM`). The router picks the
 /// service by the credential scope, so this call carries `ssm`'s rather than AppConfig's.
-async fn ssm(router: &MultiServiceRouter, operation: &str, body: &Value) -> Answer {
+///
+/// `pub(crate)` because every suite in this target that points a profile at a Parameter Store
+/// parameter writes that parameter through Parameter Store's own wire.
+pub(crate) async fn ssm(router: &MultiServiceRouter, operation: &str, body: &Value) -> Answer {
     let host = format!("ssm.{REGION}.amazonaws.com");
     let request = http::Request::builder()
         .method("POST")

@@ -2117,6 +2117,17 @@ impl Provisioner {
                 ctx, region, kind, resource, declared,
             ))
             .await,
+            // `UpdateProduct`, `UpdateProductPage` and `UpdatePortal` each take the resource's own
+            // identifier together with the properties the type declares, and a sharing policy is
+            // replaced by another `PutProductSharingPolicy` — so a changed declaration of any of
+            // the four reaches the resource where it stands rather than replacing it
+            // ([`apiportal_resources`]). Boxed, as the arms that reach a service through another
+            // of this emulator's own are.
+            Self::ApiPortalResource(kind) => Box::pin(update_apiportal_resource(
+                ctx, region, kind, resource, declared,
+            ))
+            .await
+            .map(Some),
             _ => Ok(None),
         }
     }
@@ -2836,6 +2847,18 @@ impl Provisioner {
             Self::LicenseManagerResource(_) => {
                 Box::pin(retag_license_manager_resource(
                     ctx, region, resource, declared, propagated,
+                ))
+                .await
+            }
+            // Every API Portal resource's tags are that service's own `TagResource` and
+            // `UntagResource`, addressed by the ARN its tag plane takes for the resource: each
+            // create's `tags` map applies to the resource that call makes and to none that
+            // already exists, and no update of that service carries a tag member at all — so this
+            // is where the set a carried-forward resource is to end up carrying is reconciled
+            // ([`apiportal_resources::retag_apiportal_resource`]).
+            Self::ApiPortalResource(kind) => {
+                Box::pin(retag_apiportal_resource(
+                    ctx, region, kind, resource, declared, propagated,
                 ))
                 .await
             }

@@ -3112,6 +3112,17 @@ pub(super) enum Provisioner {
     /// travels with the variant, the two sharing one set of arms
     /// ([`deadline_resources::Resource`]).
     DeadlineResource(deadline_resources::Resource),
+    /// One of the four `AWS::APIPortal::*` types [`apiportal_resources`] creates in API Portal's
+    /// own control plane: the PRODUCT, which `CreateProduct` makes and `UpdateProduct` changes,
+    /// one PAGE of it, which `CreateProductPage` makes under that product, the PORTAL that
+    /// publishes the products it includes, which `CreatePortal` makes and `UpdatePortal` changes,
+    /// and the SHARING POLICY, which `PutProductSharingPolicy` puts on a product. That service
+    /// MINTS the first three identities — a `productArn`, a `productPageArn` and a `portalArn`,
+    /// each what the type's `Ref` returns, with the id inside it beside it — while a sharing
+    /// policy is identified by the product it is on, its put minting nothing. Which of the four
+    /// the declaration is travels with the variant, the four sharing one set of arms
+    /// ([`apiportal_resources::Resource`]).
+    ApiPortalResource(apiportal_resources::Resource),
 }
 
 // ---------------------------------------------------------------------------
@@ -4437,6 +4448,18 @@ use license_manager::{
     create_license_manager_resource, delete_license_manager_resource,
     describe_license_manager_resource, retag_license_manager_resource,
     update_license_manager_resource,
+};
+
+/// The API Portal family — the product, one page of it, the portal that publishes it and the
+/// sharing policy put on it — whose arms are [`apiportal_resources`]'s. Visible to the rest of
+/// this service's state because that module names the four types it serves, the ARNs that
+/// service builds for them and the attributes each publishes, which the catalogue of declarable
+/// types, the naming rules, the return-value catalogue and the replacement rules each key an
+/// entry by.
+pub(in crate::state) mod apiportal_resources;
+use apiportal_resources::{
+    create_apiportal_resource, delete_apiportal_resource, describe_apiportal_resource,
+    retag_apiportal_resource, update_apiportal_resource,
 };
 
 /// The AWS End User Messaging SMS and Voice family — the configuration set, the opt-out

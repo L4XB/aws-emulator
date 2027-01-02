@@ -740,6 +740,14 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::license_manager::LICENSEMANAGER_LICENSE_CONFIGURATION,
     crate::state::provisioner::license_manager::LICENSEMANAGER_LICENSE,
     crate::state::provisioner::license_manager::LICENSEMANAGER_GRANT,
+    // API Portal's four resources: the product, one page of it and the portal that publishes
+    // the products it includes, each publishing the ARN that service minted — which is its
+    // physical id — and the id inside it, and the sharing policy, publishing the product it is
+    // on, which is its whole identity.
+    crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT,
+    crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT_PAGE,
+    crate::state::provisioner::apiportal_resources::APIPORTAL_PORTAL,
+    crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT_SHARING_POLICY,
     TRANSFER_SERVER,
     // The four AWS Transfer Family resources beside the server, each publishing the
     // identifier that service assigned and the ARN it built around it.

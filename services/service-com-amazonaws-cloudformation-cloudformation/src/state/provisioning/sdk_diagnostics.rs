@@ -105,6 +105,23 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "ApiGateway",
         SdkDiagnostic::Envelope,
     ),
+    // API Portal's SDK names it `ApiPortal` — that model's own `sdkId` (`APIPortal`,
+    // `smithy_query(query="service_info")` on that service's model) written with only the initial
+    // of each word capitalised, which is the client name its SDK carries, exactly as Amplify UI
+    // Builder's above is. The shape is the ATTEMPT-counting one, as the recorded
+    // `ResourceStatusReason` of an `AWS::APIPortal::ProductPage` declared under a product that
+    // service holds none of carries it (in the behavioral corpus `simparity-behavioral-aws-v1`,
+    // check `apiportal__cloudformation.deploy-product-page-for-unknown-product-rejected`, whose
+    // reason reads `<the service's sentence> (Service: ApiPortal, Status Code: 404, Request ID: …)
+    // (SDK Attempt Count: …)` under `HandlerErrorCode: NotFound`, and the same with
+    // `Status Code: 400` for a portal including a product ARN it resolves to nothing). The four
+    // resource types this emulator provisions over this signing name are all that service's
+    // ([`crate::state::provisioner::apiportal_resources`]).
+    (
+        crate::state::provisioner::apiportal_resources::APIPORTAL_SIGNING_NAME,
+        "ApiPortal",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS AppConfig's SDK names it by that model's own `sdkId`, which is also the
     // `cloudFormationName` the type names of its resources carry
     // (`smithy_query(query="service_info")` on that service's model: `sdkId: "AppConfig"`,

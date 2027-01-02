@@ -2596,6 +2596,16 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Every API Portal create takes the `tags` map that model's own `Tags` shape spells,
+            // so a resource a stack creates there carries the tags CloudFormation gives it beside
+            // the ones its declaration asks for. Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::ApiPortalResource(kind) => {
+                Box::pin(create_apiportal_resource(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
         }
     }
 

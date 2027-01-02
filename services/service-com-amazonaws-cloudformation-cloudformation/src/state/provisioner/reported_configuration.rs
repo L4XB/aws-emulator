@@ -2199,6 +2199,13 @@ impl Provisioner {
                 ))
                 .await
             }
+            // API Portal's own read of the resource this record names — its `GetProduct`,
+            // `GetProductPage`, `GetPortal` or `GetProductSharingPolicy`, addressed the way every
+            // call of that service on it is. Boxed, as the arms that reach a service through
+            // another of this emulator's own are.
+            Self::ApiPortalResource(kind) => {
+                Box::pin(describe_apiportal_resource(ctx, region, kind, resource)).await
+            }
         }
     }
 }

@@ -4976,6 +4976,13 @@ pub(crate) fn return_values(
         other if crate::state::provisioner::license_manager::resource_of(other).is_some() => {
             license_manager::license_manager_return_values(other, region, name, attributes)
         }
+        // API Portal's own control plane: the product, one page of it, the portal that publishes
+        // the products it includes and the sharing policy put on a product ([`apiportal`]).
+        other if crate::state::provisioner::apiportal_resources::resource_of(other).is_some() => {
+            apiportal::apiportal_return_values(
+                other, properties, region, name, scope, budget, attributes,
+            )
+        }
         _ => (name.to_string(), attributes),
     }
 }

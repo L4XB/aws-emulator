@@ -75,6 +75,15 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
     {
         return names;
     }
+    // API Portal's four types: the product, one page of it and the portal each publish the ARN
+    // that service minted for the resource — which is this resource's physical id — and the id
+    // inside it, while a sharing policy publishes the product it is on, which is its whole
+    // identity. Resolved ahead of the table for the reason the families above it are.
+    if let Some(names) =
+        crate::state::provisioner::apiportal_resources::apiportal_attribute_names(resource_type)
+    {
+        return names;
+    }
     match resource_type {
         // AWS IoT's STREAM: the ARN its `Ref` returns — the handle an `iot:DescribeStream`
         // policy statement names one by — and the id that ARN carries.

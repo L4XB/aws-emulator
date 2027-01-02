@@ -383,6 +383,17 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     AMPLIFYUIBUILDER_COMPONENT,
     AMPLIFYUIBUILDER_FORM,
     AMPLIFYUIBUILDER_THEME,
+    // API Portal. The product, one page of it, the portal that publishes the products it
+    // includes and the sharing policy put on a product are each created in the owning service
+    // (`super::provisioner::apiportal_resources`), through that service's own `CreateProduct`,
+    // `CreateProductPage`, `CreatePortal` and `PutProductSharingPolicy`, and removed by its
+    // matching `Delete…`; all four type names live beside those arms. The namespace segment is
+    // the one that service's own model names these types by, each `@arnReference` on the ARN of
+    // a resource of this family naming the type it belongs to.
+    crate::state::provisioner::apiportal_resources::APIPORTAL_PORTAL,
+    crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT,
+    crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT_PAGE,
+    crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT_SHARING_POLICY,
     // Amazon API Gateway
     APIGATEWAY_ACCOUNT,
     "AWS::ApiGateway::ApiKey",

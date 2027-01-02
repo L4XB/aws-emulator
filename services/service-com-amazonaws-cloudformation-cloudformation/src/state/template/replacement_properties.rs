@@ -2545,6 +2545,19 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::license_manager::LICENSEMANAGER_LICENSE_CONFIGURATION => {
             crate::state::provisioner::license_manager::LICENSE_CONFIGURATION_REPLACEMENT_PROPERTIES
         }
+        // A page of an API Portal product and the sharing policy on one each keep the PRODUCT
+        // they were created under: `CreateProductPage` creates a page under the product its URI
+        // names and `PutProductSharingPolicy` replaces the policy of the product its URI names,
+        // neither call moving a child to another product — so a declaration naming another
+        // product asks for a resource this stack can only make by creating it again
+        // ([`crate::state::provisioner::apiportal_resources::APIPORTAL_CHILD_REPLACEMENT_PROPERTIES`],
+        // read here rather than copied, so the replacement decision and those arms cannot
+        // disagree). Their `Tags` reach that service through its own tagging calls, as every
+        // other family's do.
+        crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT_PAGE
+        | crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT_SHARING_POLICY => {
+            crate::state::provisioner::apiportal_resources::APIPORTAL_CHILD_REPLACEMENT_PROPERTIES
+        }
         _ => service_catalog_replacement_properties(resource_type)
             .unwrap_or_else(|| composite_identity_properties(resource_type)),
     }

@@ -2153,6 +2153,14 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each API Portal delete addresses its resource the way every call of that service on
+            // it is addressed: a product and a portal by the id inside the ARN this resource's
+            // physical id is, a page by the two ids inside its own ARN, and a sharing policy by
+            // the product it is on. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::ApiPortalResource(kind) => {
+                Box::pin(delete_apiportal_resource(ctx, region, kind, resource)).await
+            }
         }
     }
 }

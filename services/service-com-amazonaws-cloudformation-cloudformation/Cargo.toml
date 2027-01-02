@@ -201,6 +201,13 @@ service-com-amazonaws-internetmonitor-internetmonitor20210603 = { workspace = tr
 # grant back through that service's own wire — deliberately NOT by the shared harness, which no
 # other suite needs it in.
 service-com-amazonaws-licensemanager-awslicensemanager = { workspace = true }
+# API Portal, which OWNS the `AWS::APIPortal::Product`, `AWS::APIPortal::ProductPage`,
+# `AWS::APIPortal::Portal` and `AWS::APIPortal::ProductSharingPolicy` a stack really creates there
+# (`state::provisioner::apiportal_resources`). It is mounted by ONE suite's own router
+# (`apiportal_resource_provisioning`), which reads the product, its page, the portal and the
+# sharing policy back through that service's own wire — deliberately NOT by the shared harness,
+# which no other suite needs it in.
+service-com-amazonaws-apiportal-apiportalcontrolservice = { workspace = true }
 # AWS Signer, which OWNS the `AWS::Signer::SigningProfile` a stack really creates there
 # (`state::provisioning::code_signing`). It is mounted by ONE suite's own router
 # (`code_signing_stack_outputs`), which reads the signing profile back through that service's own

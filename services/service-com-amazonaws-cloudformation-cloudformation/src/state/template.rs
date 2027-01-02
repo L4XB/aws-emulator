@@ -2180,6 +2180,13 @@ fn identity_depends_on_another_resource(resource_type: &str) -> bool {
             // file system has an identity.
             | crate::state::provisioning::s3files_resources::S3FILES_ACCESS_POINT
             | crate::state::provisioning::s3files_resources::S3FILES_FILE_SYSTEM_POLICY
+            // Both children of an API Portal PRODUCT are two more: a page's ARN nests inside the
+            // ARN of the product its `ProductId` names, and a sharing policy IS identified by
+            // that product alone — and a template that declares the product beside either states
+            // it as a reference to it, so neither identity can be computed before that product
+            // has one.
+            | crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT_PAGE
+            | crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT_SHARING_POLICY
     )
 }
 

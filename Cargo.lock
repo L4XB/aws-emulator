@@ -14297,6 +14297,7 @@ dependencies = [
  "service-com-amazonaws-amplify-amplify",
  "service-com-amazonaws-apigateway-backplanecontrolservice",
  "service-com-amazonaws-apigatewayv2-apigatewayv2",
+ "service-com-amazonaws-apiportal-apiportalcontrolservice",
  "service-com-amazonaws-appconfig-amazonappconfig",
  "service-com-amazonaws-appflow-sandstoneconfigurationservicelambda",
  "service-com-amazonaws-appintegrations-amazonappintegrationservice",

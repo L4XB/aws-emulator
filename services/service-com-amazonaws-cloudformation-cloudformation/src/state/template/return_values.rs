@@ -470,6 +470,22 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // is what that service answered
         // ([`crate::state::provisioner::license_manager`]).
         || crate::state::provisioner::license_manager::resource_of(resource_type).is_some()
+        // The three MINTED `AWS::APIPortal::*` types are three more: `CreateProduct`,
+        // `CreateProductPage` and `CreatePortal` each take no identifier at all — a declaration
+        // states the product's display name, a page's content and a portal's own content — and
+        // each answers the id that service drew together with the ARN it built around it, which
+        // is the handle the model names the type by and what every later call on the resource
+        // takes. (An `AWS::APIPortal::ProductSharingPolicy` is NOT one: its identity is the
+        // product its own declaration names, its put minting nothing
+        // ([`crate::state::provisioner::apiportal_resources`]).)
+        || matches!(
+            crate::state::provisioner::apiportal_resources::resource_of(resource_type),
+            Some(
+                crate::state::provisioner::apiportal_resources::Resource::Product
+                    | crate::state::provisioner::apiportal_resources::Resource::ProductPage
+                    | crate::state::provisioner::apiportal_resources::Resource::Portal
+            )
+        )
         // An EC2 Instance Connect Endpoint is one more: `CreateInstanceConnectEndpoint` takes no
         // identifier and answers the `eice-…` id Amazon EC2 assigned, "Ref returns the ID of the
         // EC2 Instance Connect Endpoint", and every call on one takes that id — the type

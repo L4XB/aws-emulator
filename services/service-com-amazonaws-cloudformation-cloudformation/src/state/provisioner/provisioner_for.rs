@@ -867,6 +867,12 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
             // the same way ([`resource_explorer`]).
             .or_else(|| {
                 resource_explorer::resource_of(resource_type).map(Provisioner::ResourceExplorer)
+            })
+            // The four `AWS::APIPortal::*` types are catalogued beside their own arms the same
+            // way ([`apiportal_resources`]).
+            .or_else(|| {
+                apiportal_resources::resource_of(resource_type)
+                    .map(Provisioner::ApiPortalResource)
             }),
     }
 }

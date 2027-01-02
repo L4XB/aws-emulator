@@ -3145,12 +3145,15 @@ pub const ADDON_ACTIVATION_DELAY: Duration = DRIVEN_MOVE_SETTLEMENT_DELAY;
 /// before the clock has finished removing it and the cluster no longer holds it.
 ///
 /// `DeleteAddon` answers with the add-on in `DELETING` and publishes no duration
-/// for the removal, so this span is CHOSEN rather than cited, with the same
-/// reasoning as [`ADDON_ACTIVATION_DELAY`]: a removal is asynchronous, so the
-/// add-on is still there to be read — and still in the way of installing it again
-/// — until the clock has finished. The due instant is stored on the record;
-/// nothing sleeps for it.
-pub const ADDON_DELETION_DELAY: Duration = DRIVEN_MOVE_SETTLEMENT_DELAY;
+/// for the removal, so this span is CHOSEN rather than cited: it is the span every
+/// teardown of this slice is owed ([`TEARDOWN_SPAN`]), which OUTLASTS the call that
+/// accepted the delete — so the add-on is still there for the reads that observe the
+/// removal (`DescribeAddon` and `ListAddons` answering it in `DELETING`, a repeat
+/// `DeleteAddon` answering the removal already in flight, an install of the same name
+/// refused while it is still on the cluster), every one of which is a request that
+/// arrives AFTER that call. The due instant is stored on the record; nothing sleeps
+/// for it.
+pub const ADDON_DELETION_DELAY: Duration = TEARDOWN_SPAN;
 
 /// The `owner` of an add-on Amazon EKS builds itself.
 ///

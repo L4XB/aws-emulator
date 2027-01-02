@@ -3,17 +3,19 @@
 //! WHAT AN ADD-ON FLOW COSTS A CLIENT THAT DRIVES IT: the settlement each of its
 //! asynchronous moves is owed.
 //!
-//! The RULE under test: **every asynchronous move this service owes an add-on — the
-//! install, the change and the removal — is owed in a span a client's next call lands
-//! inside and the PROBE after that call already finds settled, which is the span this
-//! service owes the other moves a client waits on (a cluster's activation, a node group's,
-//! a cluster update's). A client drives such a flow by making the accepting call and then
-//! polling for its terminal state, on an interval of its own sized for a service that takes
-//! minutes over these moves: a span that outlasts the probe after the accepting call
-//! therefore costs the flow a WHOLE poll interval rather than the span itself, and a flow of
-//! three such moves costs three of them. The add-on flow is no slower to settle than the
-//! cluster and node group it runs on, so install, reconfigure and remove reach their
-//! verdicts inside one client session.**
+//! The RULE under test: **each asynchronous move this service owes an add-on is owed in
+//! the span the thing a client does next can OBSERVE it in. The install and the change are
+//! observed in the accepting call's own answer (`CREATING`, `InProgress`), so they are owed
+//! in the span a client's next call lands inside and the PROBE after that call already
+//! finds settled — the span this service owes the other moves a client waits on (a
+//! cluster's activation, a node group's, a cluster update's). A REMOVAL is not: every call
+//! that observes a teardown — the read that reports the add-on `DELETING`, the repeat
+//! delete, the install of the same name refused while it is still on the cluster — arrives
+//! AFTER the accepting one, so it is owed a span that OUTLASTS that call, and inside the
+//! window every owed move of this service falls due in. A client drives such a flow by
+//! making the accepting call and then polling for its terminal state, on an interval of its
+//! own sized for a service that takes minutes over these moves: only the moves whose span
+//! closes before the probe cost the flow none of those intervals.**
 //!
 //! The rows differ along what the rule generalises over: WHICH move of the flow is owed —
 //! the install `CreateAddon` answers `CREATING` with, the change `UpdateAddon` answers
@@ -36,7 +38,7 @@ use std::time::Duration;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     ADDON_ACTIVATION_DELAY, ADDON_DELETION_DELAY, ADDON_UPDATE_COMPLETION_DELAY,
-    DRIVEN_MOVE_SETTLEMENT_DELAY, UPDATE_COMPLETION_DELAY,
+    DRIVEN_MOVE_SETTLEMENT_DELAY, OWED_MOVE_SETTLEMENT_WINDOW, UPDATE_COMPLETION_DELAY,
 };
 
 use crate::addon_catalog_publication::configuration_schema;
@@ -57,21 +59,22 @@ const SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST: Duration = Duration::from_millis(10)
 
 /// RULE: each move of the add-on flow is owed in a span bounded on BOTH sides — NON-ZERO,
 /// so the accepting call answers with the transitional status and the refusals that status
-/// carries stand for the whole span, and closed before the accepting caller's next
-/// request, so the probe after it finds the move settled — and that span is the one this
-/// service owes the other moves a client waits on.
+/// carries stand for the whole span, and bounded above by the LAST call that has to
+/// observe that move: the probe after the accepting call for the moves it reports settled,
+/// and the window every owed move falls due in for the removal, whose observers all arrive
+/// after the call that accepted it.
 #[test]
 fn every_move_of_an_addon_flow_is_owed_in_the_span_this_service_owes_its_chosen_moves() {
-    // The rows: the three moves an add-on's clock owes, with the span each is owed in.
-    let rows: [(&str, Duration); 3] = [
+    // The rows: the two moves an add-on's clock owes that the accepting call itself
+    // reports, with the span each is owed in.
+    let settled_for_the_probe: [(&str, Duration); 2] = [
         ("the install, answered CREATING", ADDON_ACTIVATION_DELAY),
         (
             "the change, answered InProgress",
             ADDON_UPDATE_COMPLETION_DELAY,
         ),
-        ("the removal, answered DELETING", ADDON_DELETION_DELAY),
     ];
-    for (case, span) in rows {
+    for (case, span) in settled_for_the_probe {
         assert!(
             span > Duration::ZERO,
             "case {case:?}: a move owed at the instant of the call that accepted it reports \
@@ -94,6 +97,22 @@ fn every_move_of_an_addon_flow_is_owed_in_the_span_this_service_owes_its_chosen_
              flow through ({DRIVEN_MOVE_SETTLEMENT_DELAY:?}), got {span:?}"
         );
     }
+
+    // And the removal, whose observers are all later REQUESTS: the span has to outlast
+    // the accepting call for any of them to find the add-on at all, and stay inside the
+    // window every owed move of this service falls due in.
+    let case = "the removal, answered DELETING";
+    assert!(
+        ADDON_DELETION_DELAY > SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST,
+        "case {case:?}: a removal owed within {SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST:?} is over \
+         before the first call that reads it arrives, so the add-on is never observed \
+         DELETING, got {ADDON_DELETION_DELAY:?}"
+    );
+    assert!(
+        ADDON_DELETION_DELAY < OWED_MOVE_SETTLEMENT_WINDOW,
+        "case {case:?}: every move this service owes falls due inside \
+         {OWED_MOVE_SETTLEMENT_WINDOW:?}, got {ADDON_DELETION_DELAY:?}"
+    );
 }
 
 /// RULE, driven: a client that makes all three accepting calls on one cluster in ONE

@@ -29,8 +29,8 @@ use super::*;
 
 /// The window inside which every move this service's clock owes a record falls due: a
 /// CEILING on those spans rather than one of them, held above the longest
-/// ([`CLUSTER_ACTIVATION_DELAY`], the one span of this service that a client's next call
-/// does not close; every other is [`PROMPT_MOVE_SPAN`]).
+/// ([`CLUSTER_ACTIVATION_DELAY`] and [`TEARDOWN_SPAN`], the spans of this service that a
+/// client's next call does not close; every other is [`PROMPT_MOVE_SPAN`]).
 ///
 /// Nothing that is NOT one of this service's compressed transitions — a term, a validity
 /// period, a window measured in days — falls inside it, so an instant further out than
@@ -43,7 +43,8 @@ pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = Duration::from_secs(5);
 /// the asynchronous `Update` that tracks one — every move of this service except the
 /// provisioning of a cluster's own control plane, which is owed the longer
 /// [`CLUSTER_ACTIVATION_DELAY`] because its completion is what publishes the cluster's
-/// connection surface.
+/// connection surface, and the removal of an add-on, which is owed [`TEARDOWN_SPAN`]
+/// because every call that READS a teardown arrives after the one that accepted it.
 ///
 /// It is a POSITION IN THE REQUEST SEQUENCE rather than a length of time, which is what
 /// makes which status a caller reads a fact of the record rather than of how fast the host
@@ -72,6 +73,23 @@ pub const OWED_MOVE_SETTLEMENT_WINDOW: Duration = Duration::from_secs(5);
 ///   past [`OWED_MOVE_SETTLEMENT_WINDOW`] rather than racing the span.
 pub const PROMPT_MOVE_SPAN: Duration = Duration::from_nanos(1);
 
+/// WHEN this service owes the END of a teardown a client started: a span that OUTLASTS the
+/// call that accepted it, so the resource on its way out is still there for the next
+/// request to read.
+///
+/// A removal is the one move whose transitional status a client cannot read from the
+/// accepting call alone. The flow a client drives over a teardown is poll-then-act — delete,
+/// read the resource back in `DELETING`, retry the delete, find the create of the same name
+/// refused while it is still there — and every one of those is a SEPARATE request, so a span
+/// that is closed by the next request ([`PROMPT_MOVE_SPAN`]) leaves the whole teardown
+/// unobservable: the record is gone by the time the first poll arrives. No removal of this
+/// API publishes a duration, so the span is CHOSEN, and it is held at the same length as the
+/// one provisioning a cluster's control plane takes ([`CLUSTER_ACTIVATION_DELAY`]) — long
+/// enough for the calls a client makes straight after the delete to read `DELETING`, short
+/// enough that the removal still completes inside one session. The due instant is stored on
+/// the record; nothing sleeps for it.
+pub const TEARDOWN_SPAN: Duration = Duration::from_secs(3);
+
 /// How long a move the clock owes a resource a client DRIVES A FLOW THROUGH
 /// reports its transitional status before the next one is owed.
 ///
@@ -82,10 +100,11 @@ pub const PROMPT_MOVE_SPAN: Duration = Duration::from_nanos(1);
 /// ([`UPDATE_COMPLETION_DELAY`], all of them [`PROMPT_MOVE_SPAN`]) — rather than the
 /// longer one it owes a teardown ([`CLUSTER_DELETION_DELAY`]) or the provisioning of a
 /// cluster's own control plane ([`CLUSTER_ACTIVATION_DELAY`], the move whose completion
-/// publishes a connection surface a client must not see early): an add-on's install,
-/// change and removal are no slower to settle than the node group they run on, so
-/// install, reconfigure and remove reach their verdicts inside one session rather than
-/// one poll interval each.
+/// publishes a connection surface a client must not see early): an add-on's install and
+/// change are no slower to settle than the node group they run on, so install and
+/// reconfigure reach their verdicts inside one session rather than one poll interval
+/// each. A REMOVAL is not one of them — the reads that observe a teardown all arrive
+/// after the call that accepted it, so it is owed [`TEARDOWN_SPAN`].
 pub const DRIVEN_MOVE_SETTLEMENT_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// How long the asynchronous update of an ADD-ON reports `InProgress`, and the add-on it

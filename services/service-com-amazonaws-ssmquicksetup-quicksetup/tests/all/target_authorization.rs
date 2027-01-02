@@ -295,20 +295,36 @@ async fn call_naming(
 
 /// The sentence this service must answer with for an ARN naming no stored resource, by
 /// the operation that states it — the requirement, written out here rather than read from
-/// the crate so the test pins the text itself. The manager routes and the
-/// configuration-definition route name the ARN the REQUEST carried, its only variable
-/// part; each tag-plane operation states wholly fixed text of its own.
-fn expected_message(operation: &str, arn: &str) -> String {
+/// the crate so the test pins the text itself. The wording belongs to the error class of
+/// the operation stating it, so each row below is ONE operation's sentence: the two
+/// updates state their own around the identifiers their routes carry, the reading and
+/// deleting manager routes state the service's manager sentence around the ARN the REQUEST
+/// carried, and each tag-plane operation states wholly fixed text of its own.
+fn expected_message(operation: &str, arn: &str, definition_id: &str) -> String {
     match operation {
         "ListTagsForResource" => "Configuration with requested id does not exist.".to_string(),
         "TagResource" | "UntagResource" => "Resource arn not found.".to_string(),
+        "UpdateConfigurationManager" => {
+            format!("Configuration manager with specified arn: {arn} is not found.")
+        }
+        "UpdateConfigurationDefinition" => format!(
+            "Provided quick setup definition id {definition_id} for a manager arn: {arn} \
+             could not be found."
+        ),
         _ => format!("Quick setup manager with arn: {arn} could not be found."),
     }
 }
 
 /// Assert one modelled not-found: the status the model binds for it, the modelled error
 /// shape, and the sentence the operation states for this ARN.
-fn assert_not_found(case: &str, operation: &str, arn: &str, status: u16, answer: &Value) {
+fn assert_not_found(
+    case: &str,
+    operation: &str,
+    arn: &str,
+    definition_id: &str,
+    status: u16,
+    answer: &Value,
+) {
     assert_eq!(
         status, 404,
         "case {case:?}: expected the modelled 404, got {status} / {answer:?}"
@@ -319,7 +335,7 @@ fn assert_not_found(case: &str, operation: &str, arn: &str, status: u16, answer:
         "case {case:?}: expected ResourceNotFoundException, got {code:?} in {answer:?}"
     );
     let actual = error_message(answer);
-    let expected = expected_message(operation, arn);
+    let expected = expected_message(operation, arn, definition_id);
     assert_eq!(
         actual, expected,
         "case {case:?}: expected {expected:?}, got {actual:?}"
@@ -459,7 +475,14 @@ pub(crate) async fn poll_until_absent(
         )
         .await;
         if status == 404 {
-            assert_not_found(case, "GetConfigurationManager", manager_arn, status, &answer);
+            assert_not_found(
+                case,
+                "GetConfigurationManager",
+                manager_arn,
+                SOME_DEFINITION_ID,
+                status,
+                &answer,
+            );
             return;
         }
         assert!(
@@ -568,7 +591,14 @@ async fn an_arn_naming_no_resource_earns_the_modelled_not_found() {
             let case = format!("{operation} on {target_case}");
             let (status, answer) =
                 call_naming(&router, operation, target, SOME_DEFINITION_ID).await;
-            assert_not_found(&case, operation, target, status, &answer);
+            assert_not_found(
+                &case,
+                operation,
+                target,
+                SOME_DEFINITION_ID,
+                status,
+                &answer,
+            );
         }
     }
 
@@ -661,6 +691,7 @@ async fn a_target_the_caller_is_not_entitled_to_is_refused_by_the_front_door() {
         unserved_case,
         "GetConfigurationManager",
         unserved,
+        &id,
         status,
         &answer,
     );
@@ -709,7 +740,14 @@ async fn a_malformed_label_is_judged_by_the_constraint_the_model_states() {
             let case = format!("{operation} on {target_case}");
             let (status, answer) =
                 call_naming(&router, operation, target, SOME_DEFINITION_ID).await;
-            assert_not_found(&case, operation, target, status, &answer);
+            assert_not_found(
+                &case,
+                operation,
+                target,
+                SOME_DEFINITION_ID,
+                status,
+                &answer,
+            );
         }
     }
 
@@ -780,7 +818,7 @@ async fn the_arn_of_a_torn_down_manager_earns_the_modelled_not_found() {
     for operation in ARN_LABELLED_OPERATIONS {
         let gone_case = format!("{operation} on the ARN of a torn-down manager");
         let (status, answer) = call_naming(&router, operation, &doomed, &id).await;
-        assert_not_found(&gone_case, operation, &doomed, status, &answer);
+        assert_not_found(&gone_case, operation, &doomed, &id, status, &answer);
     }
 }
 
@@ -800,7 +838,7 @@ async fn an_arn_of_another_regions_endpoint_earns_the_modelled_not_found() {
         for operation in ARN_LABELLED_OPERATIONS {
             let foreign_case = format!("{operation} through the {foreign} endpoint");
             let (status, answer) = call_naming_in(&router, operation, &home, &id, foreign).await;
-            assert_not_found(&foreign_case, operation, &home, status, &answer);
+            assert_not_found(&foreign_case, operation, &home, &id, status, &answer);
         }
     }
 
@@ -1029,7 +1067,14 @@ async fn an_arn_carried_in_the_body_is_the_same_modelled_not_found() {
             Some(&json!({ "ManagerArn": target })),
         )
         .await;
-        assert_not_found(target_case, "ListConfigurations", target, status, &answer);
+        assert_not_found(
+            target_case,
+            "ListConfigurations",
+            target,
+            SOME_DEFINITION_ID,
+            status,
+            &answer,
+        );
     }
 
     // The live manager's configurations are still listable through the same route.
@@ -1131,7 +1176,14 @@ async fn entitlement_is_decided_on_the_arn_alone_whatever_the_store_holds() {
                 let (status, answer) =
                     call_naming(router, operation, arn, SOME_DEFINITION_ID).await;
                 assert_not_refused_by_the_front_door(&case, status, &answer);
-                assert_not_found(&case, operation, arn, status, &answer);
+                assert_not_found(
+                    &case,
+                    operation,
+                    arn,
+                    SOME_DEFINITION_ID,
+                    status,
+                    &answer,
+                );
             }
             let target = format!("{arn_case}, with {store}");
             assert_twins_refused(router, &target, arn, SOME_DEFINITION_ID).await;

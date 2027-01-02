@@ -102,13 +102,22 @@ fn expected_echo(arn: &str) -> String {
     format!("{}... [{} bytes]", &arn[..end], arn.len())
 }
 
-/// The sentence the service must answer with for `arn` — the fixed text written out here
-/// rather than read from the crate, around the ARN as far as the bound renders it.
-fn expected_message(arn: &str) -> String {
-    format!(
-        "Quick setup manager with arn: {} could not be found.",
-        expected_echo(arn)
-    )
+/// The sentence `operation` must answer with for `arn` — the fixed text written out here
+/// rather than read from the crate, around the ARN as far as the bound renders it. The
+/// wording belongs to the error class of the operation stating it, so `UpdateConfigurationManager`
+/// states its own; every other route that resolves a manager ARN states the service's
+/// manager sentence (`tests/all/manager_not_found_message.rs`).
+fn expected_message(operation: &str, arn: &str) -> String {
+    match operation {
+        "UpdateConfigurationManager" => format!(
+            "Configuration manager with specified arn: {} is not found.",
+            expected_echo(arn)
+        ),
+        _ => format!(
+            "Quick setup manager with arn: {} could not be found.",
+            expected_echo(arn)
+        ),
+    }
 }
 
 /// Every operation that reaches this service's own configuration-manager lookup with an
@@ -168,9 +177,9 @@ fn oversized_and_bounded_arns() -> Vec<(String, String)> {
     ]
 }
 
-/// Assert one refusal: the modelled 404, the modelled error shape, and the sentence
-/// carrying the ARN this very request supplied, bounded.
-fn assert_not_found(case: &str, arn: &str, status: u16, answer: &Value) {
+/// Assert one refusal: the modelled 404, the modelled error shape, and the sentence this
+/// operation states, carrying the ARN this very request supplied, bounded.
+fn assert_not_found(case: &str, operation: &str, arn: &str, status: u16, answer: &Value) {
     assert_eq!(
         status, 404,
         "case {case:?}: expected the modelled 404, got {status} / {answer:?}"
@@ -181,7 +190,7 @@ fn assert_not_found(case: &str, arn: &str, status: u16, answer: &Value) {
         "case {case:?}: expected ResourceNotFoundException, got {answer:?}"
     );
     let actual = error_message(answer);
-    let expected = expected_message(arn);
+    let expected = expected_message(operation, arn);
     assert_eq!(
         actual, expected,
         "case {case:?}: expected {expected:?}, got {actual:?}"
@@ -206,7 +215,7 @@ async fn an_oversized_arn_is_echoed_only_as_far_as_the_echo_bound() {
         for operation in MANAGER_ARN_OPERATIONS {
             let case = format!("{operation} on {arn_case}");
             let (status, answer) = call_naming(&router, operation, &arn).await;
-            assert_not_found(&case, &arn, status, &answer);
+            assert_not_found(&case, operation, &arn, status, &answer);
             // An oversized ARN comes back elided rather than whole, so one request is
             // not amplified into a response carrying all of it.
             if arn.len() > MAX_ECHOED {
@@ -252,7 +261,7 @@ async fn an_oversized_label_is_echoed_only_as_far_as_the_echo_bound() {
         ];
         for (operation, (status, answer)) in labelled {
             let case = format!("{operation} on {arn_case}");
-            assert_not_found(&case, &arn, status, &answer);
+            assert_not_found(&case, operation, &arn, status, &answer);
             if arn.len() > MAX_ECHOED {
                 let message = error_message(&answer);
                 assert!(

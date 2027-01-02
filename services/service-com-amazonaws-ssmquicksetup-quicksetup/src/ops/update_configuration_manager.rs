@@ -203,10 +203,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle(now);
 
         let Some(manager) = store.manager_in_mut(&region, &input.manager_arn) else {
+            // This operation's own not-found sentence, not the one the other routes that
+            // resolve a configuration-manager ARN state
+            // (`crate::state::update_manager_not_found_message`).
             return Err(
                 UpdateConfigurationManagerErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::manager_not_found_message(
+                        message: Some(crate::state::update_manager_not_found_message(
                             &input.manager_arn,
                         )),
                     },

@@ -1467,14 +1467,23 @@ async fn a_delete_removes_the_manager_and_the_configurations_it_owned() {
 async fn an_unknown_manager_arn_is_a_404_on_every_labelled_operation() {
     let router = emulator();
     let uri = format!("/configurationManager/{}", label(UNKNOWN_MANAGER_ARN));
-    let cases: [(&str, &str, Option<Value>); 3] = [
-        ("GET", uri.as_str(), None),
-        ("PUT", uri.as_str(), Some(json!({ "Name": "renamed" }))),
-        ("DELETE", uri.as_str(), None),
-    ];
-    let expected =
+    // Each route states the sentence of its own error class: the update of a manager words
+    // its not-found differently from the read and the delete of one.
+    let manager_sentence =
         format!("Quick setup manager with arn: {UNKNOWN_MANAGER_ARN} could not be found.");
-    for (method, uri, body) in cases {
+    let update_sentence =
+        format!("Configuration manager with specified arn: {UNKNOWN_MANAGER_ARN} is not found.");
+    let cases: [(&str, &str, Option<Value>, &str); 3] = [
+        ("GET", uri.as_str(), None, manager_sentence.as_str()),
+        (
+            "PUT",
+            uri.as_str(),
+            Some(json!({ "Name": "renamed" })),
+            update_sentence.as_str(),
+        ),
+        ("DELETE", uri.as_str(), None, manager_sentence.as_str()),
+    ];
+    for (method, uri, body, expected) in cases {
         let (status, answer) = call(&router, method, uri, body.as_ref()).await;
         assert_eq!(
             status, 404,
@@ -1487,7 +1496,7 @@ async fn an_unknown_manager_arn_is_a_404_on_every_labelled_operation() {
         );
         assert_eq!(
             answer.get("Message").and_then(Value::as_str),
-            Some(expected.as_str()),
+            Some(expected),
             "case {method}: expected {expected:?}, got {answer:?}"
         );
     }

@@ -9,21 +9,25 @@
 //!
 //! The rule under test: an operation that resolves a configuration-manager ARN its
 //! request carried and finds none stored under it answers the modelled
-//! `ResourceNotFoundException` (HTTP 404) whose `Message` is the service's not-found
-//! sentence — the fixed text `Quick setup manager with arn: ` and ` could not be found.`
-//! around the ARN THE REQUEST carried, echoed verbatim. Nothing else about the sentence
-//! varies: no account id, Region or uuid of any one run is part of it, so each row below
-//! supplies a different ARN and expects that same ARN back inside the same fixed text.
+//! `ResourceNotFoundException` (HTTP 404) whose `Message` is the sentence THAT OPERATION
+//! states — this service words its not-found refusal per operation, so the wording belongs
+//! to the error class of the operation stating it rather than to one service-wide string.
+//! The reading and deleting manager routes and `ListConfigurations` state the service's
+//! manager sentence, the fixed text `Quick setup manager with arn: ` and
+//! ` could not be found.` around the ARN THE REQUEST carried, echoed verbatim; the two
+//! updates state their own around the identifiers their routes carry; and the tag plane
+//! states wholly fixed text. Nothing else about any of those sentences varies: no account
+//! id, Region or uuid of any one run is part of one, so each row below supplies a
+//! different ARN and expects that same ARN back inside the same fixed text.
 //!
-//! The operations here are every one that resolves such an ARN and states that sentence,
-//! however the request carried it: `ListConfigurations` takes it as a body member, and the
-//! manager's own `/configurationManager/{ManagerArn}` and
+//! The operations here are every one that resolves such an ARN, however the request carried
+//! it: `ListConfigurations` takes it as a body member, and the manager's own
+//! `/configurationManager/{ManagerArn}` and
 //! `/configurationDefinition/{ManagerArn}/{Id}` carry one as a path LABEL. Where the ARN
 //! sat is no part of the answer: each operation resolves the ARN it was given in its own
-//! handler, so every row below earns the same modelled shape, status and sentence. The tag
-//! plane's three operations resolve the same resource but state fixed sentences of their
-//! own, which is what the rows at the end require of them
-//! (`tests/all/target_authorization.rs` holds that rule over every route).
+//! handler, so every row below earns the same modelled shape and status, each with its own
+//! operation's sentence (`tests/all/target_authorization.rs` holds that rule over every
+//! route).
 
 use std::sync::Arc;
 
@@ -135,21 +139,33 @@ fn label(value: &str) -> String {
         .collect()
 }
 
-/// The sentence the service must answer with for `arn` — the requirement, written out
-/// here rather than read from the crate so the test pins the text itself.
-fn expected_message(arn: &str) -> String {
-    format!("Quick setup manager with arn: {arn} could not be found.")
+/// The sentence `operation` must answer with for `arn` — the requirement, written out
+/// here rather than read from the crate so the test pins the text itself. Each operation
+/// states the sentence of its own error class: the two updates name the identifiers their
+/// routes carry, every other route that resolves a manager ARN states the service's
+/// manager sentence.
+fn expected_message(operation: &str, arn: &str, definition_id: &str) -> String {
+    match operation {
+        "UpdateConfigurationManager" => {
+            format!("Configuration manager with specified arn: {arn} is not found.")
+        }
+        "UpdateConfigurationDefinition" => format!(
+            "Provided quick setup definition id {definition_id} for a manager arn: {arn} \
+             could not be found."
+        ),
+        _ => format!("Quick setup manager with arn: {arn} could not be found."),
+    }
 }
 
 /// Every operation that reaches this service's own configuration-manager lookup with an
 /// ARN the REQUEST carried in its BODY, by the name used in each assertion below.
 const MANAGER_ARN_OPERATIONS: &[&str] = &["ListConfigurations"];
 
-/// Every operation whose route carries the manager's ARN as a path LABEL and states the
-/// manager not-found sentence: the manager's own three, and the configuration-definition
-/// route labelled with its parent manager's ARN (`smithy_query(query="digest")`). Each
-/// resolves that label in its own handler, so an ARN naming no manager earns this same
-/// sentence there.
+/// Every operation whose route carries the manager's ARN as a path LABEL and resolves it
+/// against this service's own configuration-manager lookup: the manager's own three, and
+/// the configuration-definition route labelled with its parent manager's ARN
+/// (`smithy_query(query="digest")`). Each resolves that label in its own handler, so an ARN
+/// naming no manager earns that operation's own not-found sentence there.
 const MANAGER_LABEL_OPERATIONS: &[&str] = &[
     "GetConfigurationManager",
     "DeleteConfigurationManager",
@@ -244,9 +260,16 @@ async fn call_naming(
     }
 }
 
-/// Assert one refusal: the modelled 404, the modelled error shape, and the sentence
-/// built from the ARN this very request supplied.
-fn assert_not_found(case: &str, arn: &str, status: u16, answer: &Value) {
+/// Assert one refusal: the modelled 404, the modelled error shape, and the sentence this
+/// operation states, built from the identifiers this very request supplied.
+fn assert_not_found(
+    case: &str,
+    operation: &str,
+    arn: &str,
+    definition_id: &str,
+    status: u16,
+    answer: &Value,
+) {
     assert_eq!(
         status, 404,
         "case {case:?}: expected the modelled 404, got {status} / {answer:?}"
@@ -257,11 +280,10 @@ fn assert_not_found(case: &str, arn: &str, status: u16, answer: &Value) {
         "case {case:?}: expected ResourceNotFoundException, got {answer:?}"
     );
     let actual = error_message(answer);
+    let expected = expected_message(operation, arn, definition_id);
     assert_eq!(
-        actual,
-        expected_message(arn),
-        "case {case:?}: expected {:?}, got {actual:?}",
-        expected_message(arn)
+        actual, expected,
+        "case {case:?}: expected {expected:?}, got {actual:?}"
     );
 }
 
@@ -369,9 +391,9 @@ const UNKNOWN_MANAGER_ARNS_OF_OTHER_ACCOUNTS: &[(&str, &str)] = &[
 const SOME_DEFINITION_ID: &str = "cfg-1";
 
 /// Every operation that resolves a manager ARN its request carried refuses an ARN naming
-/// no stored manager with the one not-found sentence, carrying the ARN the request
-/// supplied — whether that ARN arrived in the body or as a route's path label — while the
-/// tag plane states its own fixed sentence for the same resource.
+/// no stored manager with the not-found sentence of its own error class, carrying the
+/// identifiers the request supplied — whether that ARN arrived in the body or as a route's
+/// path label — while the tag plane states its own fixed sentence for the same resource.
 #[tokio::test]
 async fn an_arn_naming_no_manager_is_refused_with_the_not_found_sentence() {
     let router = emulator();
@@ -383,7 +405,7 @@ async fn an_arn_naming_no_manager_is_refused_with_the_not_found_sentence() {
         for operation in MANAGER_ARN_OPERATIONS.iter().chain(MANAGER_LABEL_OPERATIONS) {
             let case = format!("{operation} on {arn_case}");
             let (status, answer) = call_naming(&router, operation, arn, SOME_DEFINITION_ID).await;
-            assert_not_found(&case, arn, status, &answer);
+            assert_not_found(&case, operation, arn, SOME_DEFINITION_ID, status, &answer);
         }
         for (operation, expected) in TAG_PLANE_OPERATIONS {
             let case = format!("{operation} on {arn_case}");
@@ -398,7 +420,7 @@ async fn an_arn_naming_no_manager_is_refused_with_the_not_found_sentence() {
         for operation in MANAGER_ARN_OPERATIONS {
             let case = format!("{operation} on {arn_case}");
             let (status, answer) = call_naming(&router, operation, arn, SOME_DEFINITION_ID).await;
-            assert_not_found(&case, arn, status, &answer);
+            assert_not_found(&case, operation, arn, SOME_DEFINITION_ID, status, &answer);
         }
     }
 
@@ -476,7 +498,7 @@ async fn a_deleted_manager_s_own_arn_is_refused_with_the_not_found_sentence() {
     for operation in MANAGER_ARN_OPERATIONS.iter().chain(MANAGER_LABEL_OPERATIONS) {
         let case = format!("{operation} on the ARN of a deleted manager");
         let (status, answer) = call_naming(&router, operation, &doomed, &definition_id).await;
-        assert_not_found(&case, &doomed, status, &answer);
+        assert_not_found(&case, operation, &doomed, &definition_id, status, &answer);
     }
     for (operation, expected) in TAG_PLANE_OPERATIONS {
         let case = format!("{operation} on the ARN of a deleted manager");

@@ -136,8 +136,12 @@ pub const TEARDOWN_IN_FLIGHT_MESSAGE: &str =
 /// text `Quick setup manager with arn: ` and ` could not be found.` around the ARN the
 /// REQUEST carried. Nothing else varies — no account id, Region or uuid is part of the
 /// template, and the ARN is never re-derived from stored state.
-/// The one place the message lives, so every operation that addresses a manager by ARN
-/// refuses an absent one the same way.
+/// The one place this sentence lives, so every operation that STATES it refuses an absent
+/// manager the same way. It is not every operation that resolves a manager ARN: the
+/// wording belongs to the error class of the operation stating it, and the two updates and
+/// the tag plane state sentences of their own
+/// ([`update_manager_not_found_message`], [`update_definition_not_found_message`],
+/// [`LIST_TAGS_NOT_FOUND_MESSAGE`], [`TAG_MUTATION_NOT_FOUND_MESSAGE`]).
 ///
 /// The ARN is rendered through [`echoed_value`], the way every caller-supplied value
 /// this service echoes into a refusal is, because no modelled constraint bounds the
@@ -149,6 +153,56 @@ pub const TEARDOWN_IN_FLIGHT_MESSAGE: &str =
 pub fn manager_not_found_message(manager_arn: &str) -> String {
     format!(
         "Quick setup manager with arn: {} could not be found.",
+        echoed_value(manager_arn)
+    )
+}
+
+/// The sentence `UpdateConfigurationManager` refuses with when the ARN its route carried
+/// names no stored configuration manager.
+///
+/// NOT the sentence [`manager_not_found_message`] states, for the reason
+/// [`LIST_TAGS_NOT_FOUND_MESSAGE`] gives: this service words its not-found refusal per
+/// operation, so an operation's sentence belongs to its own error class rather than to one
+/// service-wide string. The model declares `ResourceNotFoundException` with a single
+/// `Message` member and states no text for it, so the wording is what this operation
+/// itself emits: the fixed text `Configuration manager with specified arn: ` and
+/// ` is not found.` around the ARN the REQUEST carried. Nothing else varies — no account
+/// id, Region or uuid is part of the template, and the ARN is never re-derived from stored
+/// state.
+///
+/// The ARN is rendered through [`echoed_value`] for the reason
+/// [`manager_not_found_message`] gives: the `ManagerArn` pattern of this route leaves the
+/// Region segment it admits (`[^:]+`) unbounded, so text of any length the request can
+/// carry reaches here. Every ARN this service mints is far inside that bound, so the
+/// sentence for one is the ARN itself, unchanged.
+pub fn update_manager_not_found_message(manager_arn: &str) -> String {
+    format!(
+        "Configuration manager with specified arn: {} is not found.",
+        echoed_value(manager_arn)
+    )
+}
+
+/// The sentence `UpdateConfigurationDefinition` refuses with when the
+/// `{ManagerArn}/{Id}` pair its route carried names no stored configuration definition.
+///
+/// The route addresses ONE definition, labelled with the ARN of the manager that owns it,
+/// so the resource it reports absent is that definition — named by BOTH labels, whichever
+/// of the two failed to resolve: a request whose manager ARN names nothing earns the same
+/// sentence as one whose id names no definition of a manager that does exist, because
+/// either way no definition is stored under the pair. The model declares
+/// `ResourceNotFoundException` with a single `Message` member and states no text for it,
+/// so the wording is what this operation itself emits: the fixed text
+/// `Provided quick setup definition id `, ` for a manager arn: ` and
+/// ` could not be found.` around the id and the ARN the REQUEST carried, in that order.
+///
+/// The ARN is rendered through [`echoed_value`] for the reason
+/// [`manager_not_found_message`] gives. The id needs no bound — this route's `Id` is
+/// modelled `^[a-z0-9-]{1,20}$`
+/// (`smithy_query(query="operation", operation="UpdateConfigurationDefinition")`), far
+/// inside [`MAX_ECHOED_VALUE`] — so it is rendered as the request spelled it.
+pub fn update_definition_not_found_message(manager_arn: &str, id: &str) -> String {
+    format!(
+        "Provided quick setup definition id {id} for a manager arn: {} could not be found.",
         echoed_value(manager_arn)
     )
 }

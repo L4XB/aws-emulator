@@ -17,7 +17,10 @@
 //! This route addresses one configuration definition and labels it with the ARN of the
 //! configuration manager that OWNS it, and nothing stands between the request and this
 //! handler, so that ARN is resolved HERE: a request whose ARN names no manager this
-//! endpoint serves earns the modelled 404, whatever its definition id says.
+//! endpoint serves earns the modelled 404, whatever its definition id says. The resource
+//! reported absent is the DEFINITION the label pair names, so this operation's own
+//! not-found sentence names both labels whichever of the two failed to resolve
+//! (`crate::state::update_definition_not_found_message`).
 //!
 //! ## Shape of an operation
 //!
@@ -322,11 +325,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateConfigurati
         };
 
         let Some(manager) = store.manager_in_mut(region, &input.manager_arn) else {
+            // The resource this route addresses is the DEFINITION the label pair names,
+            // so that is what is reported absent even when it is the enclosing manager
+            // that failed to resolve: this operation's own sentence names both labels
+            // (`crate::state::update_definition_not_found_message`).
             return Err(
                 UpdateConfigurationDefinitionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::manager_not_found_message(
+                        message: Some(crate::state::update_definition_not_found_message(
                             &input.manager_arn,
+                            &input.id,
                         )),
                     },
                 )
@@ -354,8 +362,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateConfigurati
             return Err(
                 UpdateConfigurationDefinitionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::definition_not_found_message(
-                            Some(&input.manager_arn),
+                        message: Some(crate::state::update_definition_not_found_message(
+                            &input.manager_arn,
                             &input.id,
                         )),
                     },

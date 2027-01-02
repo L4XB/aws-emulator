@@ -797,7 +797,13 @@ async fn a_pair_that_names_no_stored_definition_is_a_404() {
         "case \"a manager ARN no create minted\": expected ResourceNotFoundException, got \
          {answer:?}"
     );
-    let expected = format!("Quick setup manager with arn: {UNKNOWN_MANAGER_ARN} could not be found.");
+    // The resource this route addresses is the DEFINITION the label pair names, so this
+    // operation's own sentence names both labels whichever of the two failed to resolve.
+    let expected = format!(
+        "Provided quick setup definition id {} for a manager arn: {UNKNOWN_MANAGER_ARN} \
+         could not be found.",
+        ids[0]
+    );
     assert_eq!(
         answer.get("Message").and_then(Value::as_str),
         Some(expected.as_str()),

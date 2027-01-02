@@ -215,10 +215,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             require_service_state, unresolvable_snapshot_id,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
-
         let requested_ids: &[String] = input.snapshot_ids.as_deref().unwrap_or_default();
         let owner_ids: &[String] = input.owner_ids.as_deref().unwrap_or_default();
         let restorable_by: &[String] = input.restorable_by_user_ids.as_deref().unwrap_or_default();
@@ -337,6 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        let region = crate::state::request_region(ctx.parts());
         let state = require_service_state(&*self.engine)?;
         let store = state.lock();
         let account = ::engine::emulator_account_id();
@@ -367,9 +364,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is a snapshot every account may see — so a snapshot of the inventory is always one
         // the caller may see.
         if let Some(unresolvable) = requested_ids.iter().find(|snapshot_id| {
-            !store.snapshots.contains_key(snapshot_id.as_str())
-                && !direct_api.contains_key(snapshot_id.as_str())
-                && !catalogue.contains_key(snapshot_id.as_str())
+            match store.snapshots.get(snapshot_id.as_str()) {
+                Some(record) => record.region != region,
+                None => {
+                    !direct_api.contains_key(snapshot_id.as_str())
+                        && !catalogue.contains_key(snapshot_id.as_str())
+                }
+            }
         }) {
             return Err(unresolvable_snapshot_id(unresolvable));
         }
@@ -406,7 +407,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The id and owner narrowings are read off the stored record, so a snapshot the
             // request did not ask about costs no projection and no comparison at all: the
             // members they read are the stored ones rather than the age-derived ones.
-            if !asked_about(&record.view) {
+            if record.region != region || !asked_about(&record.view) {
                 continue;
             }
             // The tier the snapshot's own tiering action has reached, through the ONE

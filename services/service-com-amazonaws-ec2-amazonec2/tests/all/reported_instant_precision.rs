@@ -114,7 +114,7 @@ fn stored_snapshot(engine: &engine::InMemoryEngine, volume_id: &str, nanos: u32)
             u64::try_from(STORED_SECONDS).expect("an instant after the Unix epoch"),
             nanos,
         );
-    store.insert_snapshot_completing_at(view, started_at, std::time::Instant::now())
+    store.insert_snapshot_completing_at(REGION, view, started_at, std::time::Instant::now())
 }
 
 /// RULE, over the sub-second content of a STORED instant: the report carries that instant's

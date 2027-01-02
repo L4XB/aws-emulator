@@ -700,6 +700,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateVolume<Eng>
         let source_snapshot = match input.snapshot_id.as_deref() {
             None => None,
             Some(snapshot_id) => {
+                if store.snapshots.get(snapshot_id).is_some_and(|record| record.region != region) {
+                    return Err(volume_source_snapshot_unresolvable(snapshot_id));
+                }
                 let held_here = store.visible_snapshot_restore_source(snapshot_id, now);
                 let resolved = match held_here {
                     Some(facts) => Some(facts),

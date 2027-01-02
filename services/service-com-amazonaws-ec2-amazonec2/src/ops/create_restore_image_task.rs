@@ -449,6 +449,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             };
             let snapshot_id = store.insert_snapshot(
+                &region,
                 SnapshotView {
                     // "A description for the EBS snapshot" is a caller's own words, and
                     // `CreateRestoreImageTask` models none, so the snapshots it makes carry

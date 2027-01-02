@@ -28,6 +28,11 @@
 //! framework's own violation echo stops at), and the status and error code are pinned with
 //! every row. The harness is the one `pipe_lifecycle`, `pipe_tagging` and `pipe_update`
 //! already own.
+//!
+//! One expression of this model is built out of LOOK-AROUND, which the engine the framework's
+//! constraint walk compiles a `@pattern` with cannot read at all. The requirement is the
+//! member's all the same, and the last two tables are that: a value the expression is not found
+//! in is refused by the same clause as every other, and one it is found in is stored.
 
 use serde_json::{json, Value};
 
@@ -2591,6 +2596,115 @@ async fn the_minimum_a_top_level_value_is_under_is_stated_last() {
         assert_eq!(
             described.status, 404,
             "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
+    }
+}
+
+/// The modelled `@pattern` of `EventBridgeEventSource` — the shape of the `Source` an event bus
+/// target's parameters carry — written out here rather than read off the crate. Source:
+/// `smithy_query(query="shape",shape="EventBridgeEventSource")`.
+///
+/// It is the one expression of this model built out of LOOK-AROUND (a look-ahead over the
+/// characters its own class admits, and a negative look-ahead), which is why it is the class
+/// this table is about.
+const EVENT_SOURCE_PATTERN: &str =
+    r"(?=[/\.\-_A-Za-z0-9]+)((?!aws\.).*)|(\$(\.[\w/_-]+(\[(\d+|\*)\])*)*)";
+
+/// An event bus, so a pipe carrying an event bus target's parameters names the kind of target
+/// those parameters configure and the accepted rows below are stored.
+const TARGET_EVENT_BUS: &str = "arn:aws:events:us-west-2:000000000000:event-bus/default";
+
+/// The `CreatePipe` body of one row: an event bus target configured with `source` and nothing
+/// else, and a pipe the caller asks to rest so nothing it creates polls anything.
+fn event_source_body(source: &str) -> Value {
+    create_body(
+        SOURCE_SQS,
+        TARGET_EVENT_BUS,
+        json!({
+            "DesiredState": "STOPPED",
+            "TargetParameters": {"EventBridgeEventBusParameters": {"Source": source}},
+        }),
+    )
+}
+
+/// RULE: a member's modelled `@pattern` is a requirement about the REQUEST wherever that member
+/// sits, and whether the framework's own constraint engine can compile the expression is no part
+/// of it — so a value the expression is NOT found in is refused 400 `ValidationException` with
+/// the same clause every other expression of this model earns, quoting the expression and the
+/// submitted value, and no pipe is stored.
+///
+/// The rows span what the rule generalises over for this expression: a value whose characters
+/// are all outside the class the expression admits — a control character, a space, ASCII
+/// punctuation, letters outside ASCII, a mix — and how long it is.
+#[tokio::test]
+async fn a_value_outside_an_expression_built_of_look_around_is_refused() {
+    // (the case and pipe name, the value the target's `Source` carries)
+    let rows: Vec<(&str, &str)> = vec![
+        ("acontrolcharacter", "\u{1}"),
+        ("twocontrolcharacters", "\u{1}\u{7}"),
+        ("asinglespace", " "),
+        ("asciipunctuation", "!!!"),
+        ("punctuationandsymbols", "%#@ ~"),
+        ("lettersoutsideascii", "日本語"),
+        ("bracketsonly", "()"),
+    ];
+
+    for (case, source) in rows {
+        let router = router();
+        let refused = create(&router, case, event_source_body(source)).await;
+        assert_refused(
+            case,
+            &refused,
+            &format!(
+                "[ECMA 262 regex \"{EVENT_SOURCE_PATTERN}\" does not match input string \
+                 \"{source}\"]"
+            ),
+        );
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {case:?}: a refused CreatePipe must have stored no pipe, got {described:?}"
+        );
+    }
+}
+
+/// RULE: the converse, which is the same reading of the same expression — a `@pattern` is a
+/// SEARCH, so a value the expression is found ANYWHERE in is admitted and stored as sent, and a
+/// read reports it back.
+///
+/// The rows span where in the value the expression is found (the whole value, its first
+/// character, its last, the middle), which of its two branches finds it (the character class, the
+/// JSON path), and the one case the unanchored search decides on its own: a value whose first
+/// characters are the prefix the negative look-ahead excludes is still found one character in.
+#[tokio::test]
+async fn a_value_an_expression_built_of_look_around_is_found_in_is_stored() {
+    // (the case and pipe name, the value the target's `Source` carries)
+    let rows: Vec<(&str, &str)> = vec![
+        ("anordinarysource", "emulator.pipes"),
+        ("oneadmittedcharacter", "x"),
+        ("admittedatthestart", "a!!!"),
+        ("admittedattheend", "!!!a"),
+        ("admittedinthemiddle", "!! a !!"),
+        // The other branch: the path a target's `Source` is taken from the event by.
+        ("ajsonpath", "$.body.source"),
+        // The negative look-ahead excludes this prefix at the value's FIRST position only, and
+        // the expression is searched rather than matched end to end, so it is found one
+        // character in.
+        ("thereservedprefix", "aws.partner"),
+    ];
+
+    for (case, source) in rows {
+        let router = router();
+        let created = create(&router, case, event_source_body(source)).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreatePipe must accept the source {source:?}, got {created:?}"
+        );
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.member("TargetParameters")["EventBridgeEventBusParameters"]["Source"],
+            json!(source),
+            "case {case:?}: DescribePipe must report the source as sent, got {described:?}"
         );
     }
 }

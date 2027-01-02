@@ -123,6 +123,24 @@
 //! applied to the REQUEST, against the input schema of the operation the request named, and the
 //! `override_refusal` seam is handed the violations alone.
 //!
+//! # An expression the constraint walk declares and never applies
+//!
+//! The same requirement goes unapplied one other way, and it is not a different rule: the
+//! framework's constraint walk compiles a `@pattern` with an engine that has no LOOK-AROUND, and
+//! treats an expression it cannot compile as satisfied. So a member whose modelled expression
+//! carries a look-ahead is admitted whatever it holds, wherever that member sits — and this
+//! model declares one inside a target's parameters, at a depth no member schema can name.
+//!
+//! [`outside_an_expression_the_walk_cannot_apply`] closes that gap for every position of the
+//! request, by the tree's one statement of the rule
+//! (`service_common::unapplied_patterns::unapplied_violations_everywhere`, whose module header
+//! states why): the expression is the MODEL's own text, evaluated by a look-around-capable
+//! engine and SEARCHED in the value exactly as the boundary searches the expressions it does
+//! compile, so nothing about what an expression admits is decided here. The refusal is the same
+//! `@pattern` clause every other expression of this model earns, quoting the expression and the
+//! submitted value — restored from the request for a `@sensitive` member, as the clause above
+//! restores one.
+//!
 //! # A name this service resolves rather than grades
 //!
 //! `PipeName` declares a `@length` maximum and a `@pattern`, and the model puts that shape
@@ -549,6 +567,12 @@ where
                 // with: a value whose member's expression accounts for it only while it stays
                 // on ONE line. See "A value its member's expression does not account for".
                 violations.extend(outside_the_single_line_class::<O>(protocol, req));
+                // The requirement the walk DECLARES and never applies: a member whose modelled
+                // expression that walk's engine cannot compile at all. See "An expression the
+                // constraint walk declares and never applies".
+                violations.extend(outside_an_expression_the_walk_cannot_apply::<O>(
+                    protocol, req,
+                ));
                 // A request the walk refuses ONLY for a requirement this service does not
                 // apply is not worded at all: it is served past the walk, by the handler
                 // that owns the answer. Decided from the violations THIS door already read
@@ -669,6 +693,50 @@ fn outside_the_single_line_class<O: Operation>(
                 (violation, restored)
             }
             echo => (violation, echo),
+        })
+        .collect()
+}
+
+/// Every value of `req` at a position whose member's modelled `@pattern` the framework's
+/// constraint walk DECLARES and never applies, as clauses for the refusal this door words —
+/// empty for a request whose values that walk and this door read alike, which leaves that
+/// request, and every refusal the walk itself states, exactly where they were.
+///
+/// The gap and its one statement for the whole tree are
+/// `::service_common::unapplied_patterns::unapplied_violations_everywhere`: that walk compiles
+/// an expression with an engine that has no look-around and treats one it cannot compile as
+/// satisfied, so a member declaring a look-ahead is admitted whatever it holds. The check is
+/// the MODEL's own expression text, searched in the value exactly as the boundary searches the
+/// expressions it does compile, at EVERY position of the built request — which is what reaches
+/// the member this model declares one for inside a target's parameters. No member and no
+/// expression is named here.
+///
+/// The ECHO is restored from the request's own leaves for a `@sensitive` member, whose value
+/// that walk withholds, for the reason [`outside_the_single_line_class`] restores one: this
+/// service's clause QUOTES the submitted value for every other rule about such a member. The
+/// leaves come from the same deserializer the violations came from, so a clause can never quote
+/// a value the caller did not send.
+fn outside_an_expression_the_walk_cannot_apply<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<(Violation, SubmittedEcho)> {
+    let refused =
+        service_common::unapplied_patterns::unapplied_violations_everywhere::<O>(protocol, req);
+    if refused.is_empty() {
+        return Vec::new();
+    }
+    let submitted: std::collections::HashMap<String, String> =
+        service_common::validation::submitted_request_leaves::<O>(protocol, req)
+            .into_iter()
+            .collect();
+    refused
+        .into_iter()
+        .map(|violation| {
+            let echo = submitted
+                .get(&violation.path)
+                .cloned()
+                .map_or(SubmittedEcho::Unrendered, SubmittedEcho::Rendered);
+            (violation, echo)
         })
         .collect()
 }

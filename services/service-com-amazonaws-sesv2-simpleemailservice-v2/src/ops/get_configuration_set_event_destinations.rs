@@ -174,17 +174,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // Every destination the set holds, in storage order, so the member lists them
+        // all when there is at least one.
+        let reported: Vec<EventDestination> = set
+            .event_destinations
+            .values()
+            .map(crate::state::EventDestinationRecord::view)
+            .collect();
+
         Ok(GetConfigurationSetEventDestinationsOutput {
-            // A set that holds no destination reports an empty array rather than no
-            // member: the member is "an array that includes all of the events
-            // destinations that have been configured for the configuration set", and
-            // for such a set that array is empty.
-            event_destinations: Some(
-                set.event_destinations
-                    .values()
-                    .map(crate::state::EventDestinationRecord::view)
-                    .collect(),
-            ),
+            // The member is stated whatever the set holds: every destination for a set
+            // that holds one or more, and no value at all — which this service's codec
+            // states as JSON `null` rather than as an empty array — for a set that holds
+            // none, so a client reading the answer can tell "nothing is configured" from
+            // "a destination is configured that publishes nothing".
+            event_destinations: (!reported.is_empty()).then_some(reported),
         })
     }
 }

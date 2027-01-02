@@ -1,31 +1,49 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How this service's `restJson1` ERROR document carries a modelled exception's
-//! `message` member.
+//! How this service's `restJson1` documents carry a member the answer has no value for.
 //!
-//! RULE: every error document SES API v2 answers with CARRIES the error shape's
-//! `message` member — when the service supplies no message the member is written with
-//! JSON `null` rather than left out — so a client can tell "no message was supplied"
-//! from "an empty message was supplied".
+//! RULE: a document SES API v2 answers with NAMES the member it is a document of — a member
+//! the service has no value for is written with JSON `null` rather than left out — so a
+//! client can tell "the service stated nothing here" from "the service stated nothing at
+//! all". Two documents are written that way, under the two rules that are each shared with
+//! every other service of their class:
 //!
-//! Every error shape in this service's model carries exactly one optional member,
-//! `message` (target `ErrorMessage`, a string with no HTTP binding:
-//! `smithy_query(query="shape",shape="NotFoundException",
-//! model_path="services/service-com-amazonaws-sesv2-simpleemailservice-v2/smithy-model/com-amazonaws-sesv2-simpleemailservice-v2.json")`),
-//! and the multi-region-endpoint reads answer `NotFoundException` with no message at
-//! all. The framework's generic serializer writes an absent optional member by writing
-//! NOTHING, which is right for a success body but drops the key out of the error
-//! document: every SDK then reports the error's message as the empty string it
-//! substitutes for an absent key, where SES's own answer reads as "none".
+//! * an ERROR document always carries the error shape's `message` member
+//!   ([`service_common::error_message_member`], [`MessagePresentRestJson`]); and
+//! * a SUCCESS body whose output shape declares a SINGLE body member states that member,
+//!   whatever value it has ([`service_common::stated_output_members`],
+//!   [`StatedOutputRestJson`] under [`StatedOutputs::OneMemberDocuments`]). Such a body IS
+//!   that member: an answer that dropped it would name neither the member nor what the
+//!   answer is about.
 //!
-//! That rule is not this service's alone, so the codec implementing it is the shared
-//! [`service_common::error_message_member`]'s and this module only states which codec
-//! this service takes. [`MessagePresentRestJson`] is the protocol `service.rs` hands the
-//! dispatch sequence through [`smithy_server_runtime::Service::override_protocol`], so
-//! EVERY modelled failure of EVERY operation goes out with the member present and no
-//! handler, shape declaration or error constructor mentions the rendering at all.
-//! Everything else — routing, request deserialization, success bodies, and an error whose
-//! message IS supplied — is the framework's own restJson1 protocol, delegated to
-//! unchanged.
+//! Recorded behaviour is what fixes the second rule, and what fixes WHICH shapes it covers:
+//! the recorded 200 for `GetConfigurationSetEventDestinations` on a configuration set holding
+//! no event destination carries `EventDestinations` with a JSON `null` — not an empty array,
+//! and not the empty object the generic serializer renders for an output it was handed no
+//! member for. A shape declaring several members is left to the framework's own rendering,
+//! which every recorded multi-member body of this service agrees with.
+//!
+//! [`SesDocuments`] is the codec `service.rs` hands the dispatch sequence through
+//! [`smithy_server_runtime::Service::override_protocol`] — the one seam a service owns over
+//! the documents it writes, `vendor/` being read-only and the generated serializer writing an
+//! absent optional member by writing NOTHING. It is the success rule's codec over the error
+//! rule's, so each rule is stated once and no handler, shape declaration or response
+//! projection mentions the rendering at all.
+//!
+//! Everything else — routing, request deserialization, the status, `x-amzn-errortype`, and
+//! the value of every member the service DID supply — is the framework's own `restJson1`
+//! protocol, delegated to unchanged, byte for byte.
 
 pub use service_common::error_message_member::MessagePresentRestJson;
+pub use service_common::stated_output_members::{StatedOutputRestJson, StatedOutputs};
+
+/// This service's codec: the success document of [`StatedOutputRestJson`] over the error
+/// document of [`MessagePresentRestJson`].
+pub type SesDocuments = StatedOutputRestJson<MessagePresentRestJson>;
+
+/// Build it once, at service construction: `Service::override_protocol` hands back a borrow
+/// of it and must never build one per request.
+#[must_use]
+pub fn ses_documents() -> SesDocuments {
+    StatedOutputRestJson::over_one_member_documents(MessagePresentRestJson::new())
+}

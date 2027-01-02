@@ -40,9 +40,11 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
-//! `override_protocol` is the sixth seam, and this service takes it for one thing the
+//! `override_protocol` is the sixth seam, and this service takes it for the two things the
 //! generic renderer cannot express: an error document whose `message` member is present
-//! and `null` when the code carries no message. See [`wire`].
+//! and `null` when the code carries no message, and a success body whose output shape
+//! declares a single body member stating that member, as `null` where the answer has no
+//! value for it. See [`wire`].
 //!
 //! ## The media type this service announces
 //!
@@ -508,9 +510,9 @@ fn request_segments(uri: &str) -> Vec<String> {
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// This service's wire protocol: the model's own `restJson1`, with the error
-    /// document of [`wire`]. Built once here because [`Service::override_protocol`]
-    /// hands back a borrow of it.
-    protocol: wire::MessagePresentRestJson,
+    /// document and the success bodies of [`wire`]. Built once here because
+    /// [`Service::override_protocol`] hands back a borrow of it.
+    protocol: wire::SesDocuments,
     /// Every API call this service serves, behind IAM's authorization of the action
     /// ([`AuthorizedRoute`]): the media-type wrapper over the model's own routing table and
     /// the listings of [`SDK_COLLECTION_LISTINGS`]. Held in a field because
@@ -530,7 +532,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            protocol: wire::MessagePresentRestJson::new(),
+            protocol: wire::ses_documents(),
             authorized: AuthorizedRoute::new(Arc::clone(&engine)),
             export_file: export_download::ExportFileRoute::new(Arc::clone(&engine)),
             dns_setup: dns_setup_page::DnsSetupRoute::new(engine),
@@ -652,11 +654,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     }
 
     fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
-        // The model's own restJson1 codec, with the ONE difference the generic
+        // The model's own restJson1 codec, with the two differences the generic
         // renderer cannot express: a modelled exception's `message` member is present
         // in the error document even when the code carries no message, as JSON `null`
-        // rather than dropped (see `wire`). Borrowed from the field built in `new`,
-        // never constructed per request.
+        // rather than dropped, and a success body whose output shape declares a single body
+        // member states that member, as `null` where the answer has no value for it (see
+        // `wire`). Borrowed from the field built in `new`, never constructed per request.
         //
         // This seam drives the MODELLED sequence only. A framework-level refusal (a
         // `BadRequestException` for a value outside the model's bounds) still renders

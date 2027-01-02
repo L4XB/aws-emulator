@@ -200,8 +200,8 @@ async fn a_missing_configuration_set_is_refused_with_the_bracketed_sentence() {
     );
     assert_eq!(
         reply.member("EventDestinations"),
-        json!([]),
-        "the live set must still hold no destination, got {:?}",
+        Value::Null,
+        "the live set must still hold no destination, so the read states no member, got {:?}",
         reply.member("EventDestinations")
     );
 }

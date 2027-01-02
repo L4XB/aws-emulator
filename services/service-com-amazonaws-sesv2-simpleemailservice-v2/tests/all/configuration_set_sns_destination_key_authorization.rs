@@ -301,6 +301,8 @@ async fn reported_topic(ses: &Ses, case: &str, set: &str, name: &str) -> Option<
     );
     let destinations = match reply.member("EventDestinations") {
         Value::Array(destinations) => destinations,
+        // A set holding no destination is read as the member carrying no value.
+        Value::Null => Vec::new(),
         other => panic!("case {case:?}: expected an array of event destinations, got {other:?}"),
     };
     destinations

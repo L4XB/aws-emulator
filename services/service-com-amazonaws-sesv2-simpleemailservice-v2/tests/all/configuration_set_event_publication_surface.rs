@@ -108,6 +108,8 @@ async fn reported_destination(ses: &Ses, set: &str, name: &str) -> Option<Value>
         Value::Array(destinations) => destinations
             .into_iter()
             .find(|destination| destination.get("Name").and_then(Value::as_str) == Some(name)),
+        // A set holding no destination is read as the member carrying no value.
+        Value::Null => None,
         other => panic!("read of {set:?}'s event destinations: expected an array, got {other:?}"),
     }
 }

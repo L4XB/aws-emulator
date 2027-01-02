@@ -666,6 +666,11 @@ pub mod vpc_endpoint_calls;
 /// for every service of that class — which the generated member schemas drop, so without it
 /// such a member goes on the wire as the protocol's default epoch-seconds NUMBER.
 pub mod date_time_json;
+/// The ONE success document that STATES every body member of its output shape — a member the
+/// service has no value for as JSON `null` rather than left out — for every service whose own
+/// recorded success bodies state their members, so two of them cannot answer one absent value
+/// two ways.
+pub mod stated_output_members;
 /// The ONE omission of a string member whose stored value is UNSET, for every service whose
 /// model declares such a member `@required` on the read side — the derive then forces it onto
 /// the wire, so without this a response reports the empty string where the member's own

@@ -105,6 +105,8 @@ async fn reported_destinations(ses: &Ses, set: &str) -> Vec<Value> {
     );
     match reply.member("EventDestinations") {
         Value::Array(destinations) => destinations,
+        // A set holding no destination is read as the member carrying no value.
+        Value::Null => Vec::new(),
         other => panic!("read of {set}'s event destinations: expected an array, got {other:?}"),
     }
 }

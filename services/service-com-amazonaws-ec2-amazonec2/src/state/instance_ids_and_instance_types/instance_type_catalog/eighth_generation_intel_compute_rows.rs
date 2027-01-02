@@ -23,6 +23,14 @@
 //! per instance type" table (the core counts a size publishes).
 
 use super::*;
+// The groups this eighth generation Intel host enables its cores in, read from the rows of the
+// family carved out of the SAME hardware with local NVMe devices: one host, one published way of
+// enabling its cores, so the two families read one set of those figures rather than writing it
+// twice.
+use super::intel_nvme_compute_rows::{
+    TWICE_THE_CORE_GROUP, XEON6_HALF_HOST_CORE_STEP, XEON6_MINIMUM_PAIRED_CORES,
+    XEON6_PAIRED_CORE_STEP, XEON6_WHOLE_HOST_CORE_STEP,
+};
 
 /// The published hardware facts of the eighth generation Intel compute optimized family's
 /// instance types, one row per type.
@@ -155,10 +163,17 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8i.24xlarge")
+        // From this width up the host enables its cores two at a time, so the size publishes the
+        // even counts from two pairs up rather than every count up to its own.
+        .cores_in_steps_of(XEON6_PAIRED_CORE_STEP)
+        .cores_from(XEON6_MINIMUM_PAIRED_CORES)
         .ebs(30_000, 120_000, 30_000, 120_000)
         .dedicated_ebs_attachments(64)
         .no_instance_store()
-        .interfaces(20)
+        // The published interface count of this width of the host, which is the one the
+        // `16xlarge` carries: the host's ladder stops climbing here rather than at the width
+        // above.
+        .interfaces(16)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
         .network("40 Gigabit")
         .ena_queues(XEON6_WIDE_ENA_QUEUES)
@@ -173,6 +188,8 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8i.32xlarge")
+        .cores_in_steps_of(XEON6_PAIRED_CORE_STEP)
+        .cores_from(XEON6_MINIMUM_PAIRED_CORES)
         .ebs(40_000, 160_000, 40_000, 160_000)
         // The step of the published limit ladder between the 64 the size below carries and the
         // 128 the size above does.
@@ -192,7 +209,11 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .secondary_network(false)
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
+    // The widest size that SHARES the host takes its cores in the groups of three that hardware
+    // enables them in, from two groups up, where the sizes below it publish them in twos.
     PublishedInstanceTypeFacts::of("c8i.48xlarge")
+        .cores_in_steps_of(XEON6_HALF_HOST_CORE_STEP)
+        .cores_from(XEON6_HALF_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(128)
         .no_instance_store()
@@ -212,6 +233,9 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8i.96xlarge")
+        // Twice the host's groups of three, the size holding both of its processor sockets.
+        .cores_in_steps_of(XEON6_WHOLE_HOST_CORE_STEP)
+        .cores_from(XEON6_WHOLE_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(80_000, 480_000, 80_000, 480_000)
         .dedicated_ebs_attachments(128)
         .no_instance_store()
@@ -244,6 +268,8 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
     // leaves every bare metal instance out of. The processor runs no hypervisor inside a guest
     // there is none of, so neither publishes nested virtualization.
     PublishedInstanceTypeFacts::of("c8i.metal-48xl")
+        .cores_in_steps_of(XEON6_HALF_HOST_CORE_STEP)
+        .cores_from(XEON6_HALF_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(60_000, 240_000, 60_000, 240_000)
         .dedicated_ebs_attachments(79)
         .no_instance_store()
@@ -266,6 +292,8 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .ipv4_per_secondary_interface(0)
         .traffic_mirroring(false),
     PublishedInstanceTypeFacts::of("c8i.metal-96xl")
+        .cores_in_steps_of(XEON6_WHOLE_HOST_CORE_STEP)
+        .cores_from(XEON6_WHOLE_HOST_CORE_STEP * TWICE_THE_CORE_GROUP)
         .ebs(80_000, 480_000, 80_000, 480_000)
         .dedicated_ebs_attachments(79)
         .no_instance_store()

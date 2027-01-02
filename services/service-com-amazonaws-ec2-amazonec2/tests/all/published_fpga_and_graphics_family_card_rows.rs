@@ -70,6 +70,13 @@ const EFA_INTERFACE_TYPES: &[&str] = &["interface", "efa", "efa-only"];
 /// (`GpuDeviceInfo$Workloads`).
 const GRAPHICS_AND_ML_AI_WORKLOADS: &[&str] = &["graphics", "ml-ai"];
 
+/// The core counts the size of the FPGA family that holds the WHOLE host publishes
+/// (`VCpuInfo$ValidCores`), as the "CPU cores and threads per CPU core per instance type" table
+/// carries them: the even counts up to a twelfth of its 96 cores, then the multiples of that
+/// twelfth — a column neither the complexes the narrower sizes publish nor its own default
+/// describes.
+const FPGA_WHOLE_HOST_VALID_CORES: &[i64] = &[4, 6, 8, 10, 12, 24, 36, 48, 60, 72, 84, 96];
+
 /// How a type's cores may be configured, which is what fixes the counts `VCpuInfo$ValidCores`
 /// publishes for it.
 #[derive(Debug, Clone, Copy)]
@@ -80,8 +87,9 @@ enum CoreConfiguration {
     /// complex: a processor that enables its cores core by core inside a complex and a whole
     /// complex at a time beyond one.
     Complexes(i64),
-    /// Its default alone — a type that takes its cores all at once.
-    AllAtOnce,
+    /// The list AWS publishes for the type, where no rule above describes it: the counts a
+    /// type's hardware is offered are the type's own, so the row carries that list whole.
+    PublishedList(&'static [i64]),
 }
 
 /// The published row of one instance type: the per-type facts a client sizes its network, its
@@ -152,7 +160,7 @@ const ROWS: &[Row] = &[
         ebs_attachments: (128, "dedicated"),
         instance_store: Some((8, 940)),
         sustained_ghz: 3.4,
-        cores: CoreConfiguration::AllAtOnce,
+        cores: CoreConfiguration::PublishedList(FPGA_WHOLE_HOST_VALID_CORES),
         workloads: &[],
         ipv4_per_secondary_interface: Some(0),
     },
@@ -470,7 +478,7 @@ fn assert_valid_cores(case: &str, body: &str, cores: CoreConfiguration) {
         CoreConfiguration::Complexes(complex) => (1..=default_cores)
             .filter(|count| *count <= complex || count % complex == 0)
             .collect(),
-        CoreConfiguration::AllAtOnce => vec![default_cores],
+        CoreConfiguration::PublishedList(counts) => counts.to_vec(),
     };
     assert_eq!(
         reported, expected,

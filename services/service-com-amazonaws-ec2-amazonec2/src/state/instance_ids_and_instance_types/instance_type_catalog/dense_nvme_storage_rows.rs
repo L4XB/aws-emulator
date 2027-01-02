@@ -12,16 +12,19 @@
 //!
 //! Its EBS figures are the family's own rows of "Amazon EBS optimized instance types": a
 //! baseline of 288.4 Mbps and 1,500 IOPS per vCPU, which the sizes up to the `3xlarge` burst
-//! above up to 4,750 Mbps and 20,000 IOPS, and which is dedicated from the `6xlarge` up — where
-//! the share passes that ceiling — to the host's own 19,000 Mbps and 80,000 IOPS, which the two
-//! sizes that hold a whole host publish and which caps the ladder. Those sustained figures are
+//! above up to 4,750 Mbps and 20,000 IOPS, and from the `6xlarge` up — where that share has
+//! passed the ceiling — the size's share of the host's own 19,000 Mbps and 80,000 IOPS,
+//! dedicated: a quarter of the host at the `6xlarge`, half of it at the `12xlarge` and the whole
+//! of it on the two sizes that hold one. Those sustained figures below the ceiling are
 //! not whole Mbps: the published MB/s column of a row carries the megabytes of the untruncated
 //! figure (144.2 MB/s against a 1,153 Mbps column), which is why the rows below are written in
 //! tenths of an Mbps.
 //!
 //! Its volumes come out of the pool shared with its interfaces and those local devices, so the
-//! EBS volume limit follows from the device count the derivation above already counts and no row
-//! carries a figure for it. On-Demand hibernation is offered on the sizes whose memory is under
+//! EBS volume limit of a VIRTUALIZED size follows from the device count the derivation above
+//! already counts and no row carries a figure for it; the bare metal size, whose guest drives
+//! the host with no hypervisor passing anything else through, publishes the whole host's own
+//! pool instead. On-Demand hibernation is offered on the sizes whose memory is under
 //! the published ceiling for it and on no size above that ceiling;
 //! reboot migration is not offered at all, the local data of an instance store being what a
 //! move to another host cannot carry over, and the hardware carries no local PTP hardware clock.
@@ -29,9 +32,9 @@
 //! below a dedicated share and the size's share of the host's 100 from there up — that share to
 //! one decimal place, as the published column writes a figure carrying further digits.
 //!
-//! The ENA queues one interface is given by default are the published ladder of this host's
-//! adapter: the count a size of up to four vCPUs is handed, the step above it for a size of
-//! eight, and the queues of the whole adapter from the `3xlarge` up.
+//! The ENA queues one interface is given by default are the published counts of this host's
+//! adapter: the count a size that shares its host is handed, and the queues of the whole adapter
+//! from the `3xlarge` up.
 
 use super::*;
 
@@ -62,7 +65,7 @@ pub(super) static DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .instance_store(2, I3EN_SMALL_DEVICE_GB)
         .network(I3EN_BURST_NETWORK_PERFORMANCE)
         .network_bandwidth(8.3, I3EN_BURST_GBPS)
-        .ena_queues(I3EN_MIDDLE_ENA_QUEUES)
+        .ena_queues(I3EN_NARROW_ENA_QUEUES)
         .processor("Intel", I3EN_SUSTAINED_GHZ)
         .hibernation(true)
         .host_features(false, false),
@@ -81,7 +84,12 @@ pub(super) static DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // published ceiling for On-Demand hibernation, which no size from here up is offered.
     PublishedInstanceTypeFacts::of("i3en.6xlarge")
         .cores_in_steps_of(I3EN_PROCESSOR_SOCKETS)
-        .ebs(7_600, 30_000, 7_600, 30_000)
+        .ebs(
+            I3EN_HOST_MBPS / I3EN_QUARTER_OF_THE_HOST,
+            I3EN_HOST_IOPS / I3EN_QUARTER_OF_THE_HOST,
+            I3EN_HOST_MBPS / I3EN_QUARTER_OF_THE_HOST,
+            I3EN_HOST_IOPS / I3EN_QUARTER_OF_THE_HOST,
+        )
         .instance_store(2, I3EN_LARGE_DEVICE_GB)
         .network("25 Gigabit")
         .network_bandwidth(25.0, 25.0)
@@ -93,7 +101,12 @@ pub(super) static DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
     // taken one per socket, so each publishes the EVEN core counts alone, and the Elastic
     // Fabric Adapter is offered.
     PublishedInstanceTypeFacts::of("i3en.12xlarge")
-        .ebs(15_200, 60_000, 15_200, 60_000)
+        .ebs(
+            I3EN_HOST_MBPS / I3EN_HALF_OF_THE_HOST,
+            I3EN_HOST_IOPS / I3EN_HALF_OF_THE_HOST,
+            I3EN_HOST_MBPS / I3EN_HALF_OF_THE_HOST,
+            I3EN_HOST_IOPS / I3EN_HALF_OF_THE_HOST,
+        )
         .cores_in_steps_of(I3EN_PROCESSOR_SOCKETS)
         .efa(1)
         .instance_store(4, I3EN_LARGE_DEVICE_GB)
@@ -115,6 +128,11 @@ pub(super) static DENSE_NVME_STORAGE_INSTANCE_TYPE_FACTS: &[PublishedInstanceTyp
         .host_features(false, false),
     PublishedInstanceTypeFacts::of("i3en.metal")
         .ebs(I3EN_HOST_MBPS, I3EN_HOST_IOPS, I3EN_HOST_MBPS, I3EN_HOST_IOPS)
+        // A bare metal instance's volumes come out of the larger attachment pool the whole host
+        // carries, and it has no hypervisor passing anything else through to draw on it — where
+        // the virtualized size of the same width spends those slots on its local devices and its
+        // interfaces.
+        .ebs_attachments(I3EN_WHOLE_HOST_EBS_ATTACHMENTS)
         .cores_in_steps_of(I3EN_PROCESSOR_SOCKETS)
         .instance_store(8, I3EN_LARGE_DEVICE_GB)
         .network(I3EN_HOST_NETWORK_PERFORMANCE)
@@ -143,6 +161,19 @@ const I3EN_HOST_MBPS: i32 = 19_000;
 /// And the I/O operations per second of that host.
 const I3EN_HOST_IOPS: i32 = 80_000;
 
+/// How many `6xlarge` sizes one host of this family holds: a size whose share of the host's EBS
+/// allocation has passed the ceiling the narrower rows burst to sustains THAT share of the host's
+/// own figures, which is how the published rows above the ceiling are written — a quarter of the
+/// host here, half of it at the `12xlarge` and the whole of it above.
+const I3EN_QUARTER_OF_THE_HOST: i32 = 4;
+
+/// And how many `12xlarge` sizes it holds, read the same way.
+const I3EN_HALF_OF_THE_HOST: i32 = 2;
+
+/// The EBS volumes the bare metal size holds attached (`EbsInfo$MaximumEbsAttachments`): the
+/// pool "Instance volume limits" publishes for a whole host of this hardware generation.
+const I3EN_WHOLE_HOST_EBS_ATTACHMENTS: i32 = 31;
+
 /// "The network performance" the sizes below a dedicated share of the host's network publish:
 /// the ceiling their published column reads as `Up to`.
 const I3EN_BURST_NETWORK_PERFORMANCE: &str = "Up to 25 Gigabit";
@@ -169,12 +200,9 @@ const I3EN_PROCESSOR_SOCKETS: i32 = 2;
 /// REACH: the ceiling its published column reads as `Up to`.
 const I3EN_BURST_GBPS: f64 = 25.0;
 
-/// The ENA queues one interface of a size of up to four vCPUs is given by default: the first
-/// step of this adapter's published ladder.
+/// The ENA queues one interface of a size that SHARES its host is given by default: the first
+/// step of this adapter's published ladder, which every such size publishes whatever its vCPUs.
 const I3EN_NARROW_ENA_QUEUES: i32 = 8;
-
-/// The step above it, which a size of eight vCPUs is given.
-const I3EN_MIDDLE_ENA_QUEUES: i32 = 16;
 
 /// And the queues of the whole adapter, which every size from the `3xlarge` up is given.
 const I3EN_WIDE_ENA_QUEUES: i32 = 32;

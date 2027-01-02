@@ -43,7 +43,9 @@
 //!
 //! The figures come from the family's own instance-type specification page (vCPUs, memory,
 //! network performance), the "Amazon EBS optimized instance types" table, "Instance volume
-//! limits" and "Connection tracking timeouts".
+//! limits", "Connection tracking timeouts" and the "CPU cores and threads per CPU core per
+//! instance type" table (the core counts the size that holds the whole host publishes, which are
+//! the multiples of its two processor sockets rather than every count up to its own cores).
 
 use super::*;
 
@@ -212,6 +214,11 @@ pub(super) static EIGHTH_GENERATION_GRAVITON_NETWORK_INSTANCE_TYPE_FACTS: &[Publ
     // the IOPS keep growing with the size — and the 600 Gigabit of that ceiling is carried on
     // TWO network cards, so the published column of ONE of them names the half it carries.
     PublishedInstanceTypeFacts::of("c8gn.48xlarge")
+        // Holding both sockets, it takes its cores one per socket from two cores on each — the
+        // published core counts the plain family carved out of the same host publishes for the
+        // size that holds it.
+        .cores_in_steps_of(TWO_SOCKET_CORE_STEP)
+        .cores_from(TWO_SOCKET_MINIMUM_CORES)
         .ebs(C8GN_HOST_MBPS, 480_000, C8GN_HOST_MBPS, 480_000)
         .dedicated_ebs_attachments(128)
         .ebs_cards(C8GN_WHOLE_HOST_EBS_CARDS)

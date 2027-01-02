@@ -489,16 +489,21 @@ async fn ebs_optimized_figures_are_the_published_row_of_the_type() {
     }
 
     let (router, _engine) = ec2_query::emulator();
-    let rows: [EbsRow; 5] = [
+    let rows: [EbsRow; 6] = [
         EbsRow {
             case: "a fractional dense NVMe size, whose figures are its own",
             instance_type: "i3en.3xlarge",
             ebs: (3_800.0, 15_000.0, 4_750.0, 20_000.0),
         },
         EbsRow {
-            case: "the size of that family twice its width",
+            case: "the size of that family twice its width, a quarter of its host",
             instance_type: "i3en.6xlarge",
-            ebs: (7_600.0, 30_000.0, 7_600.0, 30_000.0),
+            ebs: (4_750.0, 20_000.0, 4_750.0, 20_000.0),
+        },
+        EbsRow {
+            case: "the size of that family that holds half its host",
+            instance_type: "i3en.12xlarge",
+            ebs: (9_500.0, 40_000.0, 9_500.0, 40_000.0),
         },
         EbsRow {
             case: "the size whose share reaches its host's own figures",

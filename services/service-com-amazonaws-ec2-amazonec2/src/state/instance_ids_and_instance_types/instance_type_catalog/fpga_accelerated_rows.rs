@@ -85,9 +85,10 @@ pub(super) static FPGA_ACCELERATED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeF
         .network_bandwidth(100.0, 100.0)
         .interfaces(15)
         .ipv4_per_interface(50)
-        // The whole host takes its cores ALL at once, so the one count it can be configured
-        // with is its default — the counts the sizes that share the host publish are theirs.
-        .cores_all_at_once()
+        // The whole host publishes the core counts the "CPU cores and threads per CPU core per
+        // instance type" table carries for it, which the counts the sizes that SHARE the host
+        // publish do not describe.
+        .valid_cores(F2_WHOLE_HOST_VALID_CORES)
         .ena_queues(F2_WHOLE_HOST_ENA_QUEUES_PER_INTERFACE)
         .ipv4_per_secondary_interface(0)
         .efa(1)
@@ -115,6 +116,13 @@ const F2_SUSTAINED_GHZ: f64 = 3.4;
 /// The cores ONE compute complex of that processor carries on this family: the counts it
 /// publishes are every count up to a complex's cores and then the multiples of them.
 const F2_CORES_PER_COMPLEX: i32 = 3;
+
+/// The core counts the size that holds the WHOLE host publishes (`VCpuInfo$ValidCores`), as the
+/// "CPU cores and threads per CPU core per instance type" table carries them: the even counts up
+/// to a twelfth of its 96 cores, and then the multiples of that twelfth up to all of them. No
+/// step, floor or complex of the rows above describes that column, so the row carries it whole,
+/// in the order AWS writes it.
+const F2_WHOLE_HOST_VALID_CORES: &[i32] = &[4, 6, 8, 10, 12, 24, 36, 48, 60, 72, 84, 96];
 
 /// The ENA queues each interface of the family is given by default
 /// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the count the adapter its network card

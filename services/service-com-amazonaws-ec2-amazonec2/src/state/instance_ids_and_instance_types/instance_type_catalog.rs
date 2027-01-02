@@ -92,6 +92,7 @@ mod seventh_generation_graphics_rows;
 mod seventh_generation_graviton_general_purpose_rows;
 mod seventh_generation_graviton_memory_rows;
 mod seventh_generation_graviton_memory_storage_rows;
+mod seventh_generation_intel_flex_rows;
 mod sixth_generation_graviton_compute_rows;
 mod sixth_generation_graviton_memory_rows;
 mod sixth_generation_graviton_nvme_rows;
@@ -1614,7 +1615,8 @@ const EIGHT_SOCKET_MINIMUM_CORES: i32 = 16;
 /// store, and the general purpose family with local NVMe devices on that same hardware, and the
 /// sixth generation Intel memory optimized family with local NVMe devices, and the sixth
 /// generation Intel memory optimized family with no local store, whose rows carry the adapter of
-/// the host those two share.
+/// the host those two share, and the seventh generation Intel GENERAL PURPOSE family offered with
+/// a flexible share of the host its full-share sibling is carved out of.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -1690,6 +1692,7 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     newest_generation_graviton_storage_general_purpose_rows::NEWEST_GENERATION_GRAVITON_STORAGE_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS,
     sixth_generation_intel_memory_nvme_rows::SIXTH_GENERATION_INTEL_MEMORY_NVME_INSTANCE_TYPE_FACTS,
     sixth_generation_intel_memory_rows::SIXTH_GENERATION_INTEL_MEMORY_INSTANCE_TYPE_FACTS,
+    seventh_generation_intel_flex_rows::SEVENTH_GENERATION_INTEL_FLEX_INSTANCE_TYPE_FACTS,
 ];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

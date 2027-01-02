@@ -257,6 +257,13 @@ async fn an_sse_kms_object_is_replicated_only_where_the_rule_opts_in() {
             text(&replica)
         );
         if row.replicated {
+            let key_header = "x-amz-server-side-encryption-aws-kms-key-id";
+            let kms = matches!(row.encryption, Some("aws:kms" | "aws:kms:dsse"));
+            assert_eq!(
+                replica.header(key_header).as_deref(),
+                kms.then_some(REPLICA_KEY),
+                "case {case:?}: a replica must use the destination key only for KMS writes"
+            );
             assert_eq!(
                 replica.header(STATUS_HEADER).as_deref(),
                 Some(REPLICATION_STATUS_REPLICA),
@@ -273,6 +280,12 @@ async fn an_sse_kms_object_is_replicated_only_where_the_rule_opts_in() {
             source_read.status, 200,
             "case {case:?}: the source version must be readable, got {}",
             source_read.status
+        );
+        assert_ne!(
+            source_read
+                .header("x-amz-server-side-encryption-aws-kms-key-id")
+                .as_deref(),
+            Some(REPLICA_KEY)
         );
         let reported = source_read.header(STATUS_HEADER);
         assert_eq!(
@@ -672,5 +685,52 @@ async fn the_earlier_schema_replicates_the_delete_markers_a_caller_lays() {
             after.status,
             text(&after)
         );
+    }
+}
+
+/// The highest matching priority supplies the key even when XML declaration order changes.
+#[tokio::test]
+async fn the_winning_rule_supplies_the_replica_key() {
+    let source = "priority-kms-source";
+    let destination = "priority-kms-replica";
+    let key = "selected/report";
+    let header = "x-amz-server-side-encryption-aws-kms-key-id";
+    let (criteria, encryption) = kms_opt_in("Enabled");
+    let other = "arn:aws:kms:us-east-1:000000000000:key/87654321-12ab-34cd-56ef-1234567890ab";
+    let rule = |priority: u32, chosen: &str| {
+        let detail = encryption.replace(REPLICA_KEY, chosen);
+        format!(
+            "<Rule><ID>rule-{priority}</ID><Priority>{priority}</Priority><Filter/>\
+             <Status>Enabled</Status>{criteria}\
+             <DeleteMarkerReplication><Status>Disabled</Status></DeleteMarkerReplication>\
+             <Destination><Bucket>arn:aws:s3:::{destination}</Bucket>{detail}</Destination></Rule>"
+        )
+    };
+    let high = rule(7, REPLICA_KEY);
+    let low = rule(2, other);
+    for rules in [format!("{low}{high}"), format!("{high}{low}")] {
+        let router = router();
+        versioned_bucket(&router, source).await;
+        versioned_bucket(&router, destination).await;
+        let xml = format!(
+            "<ReplicationConfiguration><Role>{ROLE}</Role>{rules}</ReplicationConfiguration>"
+        );
+        let applied = send(&router, "PUT", &format!("/{source}?replication"), &[], &xml).await;
+        assert_eq!(applied.status, 200, "{}", text(&applied));
+        let write = put_object(
+            &router,
+            source,
+            key,
+            b"report",
+            &[(ENCRYPTION_HEADER, "aws:kms")],
+        )
+        .await;
+        assert_eq!(write.status, 200, "{}", text(&write));
+        let replica = get_object(&router, destination, key, "", &[]).await;
+        assert_eq!(replica.status, 200, "{}", text(&replica));
+        assert_eq!(replica.header(header).as_deref(), Some(REPLICA_KEY));
+        let original = get_object(&router, source, key, "", &[]).await;
+        assert_eq!(original.status, 200);
+        assert_ne!(original.header(header).as_deref(), Some(REPLICA_KEY));
     }
 }

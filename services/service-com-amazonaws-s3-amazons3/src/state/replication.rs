@@ -526,12 +526,39 @@ pub struct ReplicationTarget {
     /// By default, Amazon S3 uses the storage class of the source object to create the
     /// object replica", so `None` is "keep the source's class" rather than a default class.
     pub storage_class: Option<String>,
+    /// Destination key specified by this particular rule for KMS replicas.
+    pub replica_kms_key_id: Option<String>,
+    /// Use the related destination key for multi-Region KMS writes when requested.
+    pub prefer_source_mrk: bool,
     /// Whether the rule asks for its delete markers to be replicated
     /// ([`replicates_delete_markers`]).
     pub delete_markers: bool,
     /// `ReplicationRule$Priority`, as [`rule_priority`] reads it — what decides between two
     /// rules that would replicate the same object to the same destination.
     pub priority: i32,
+}
+
+impl ReplicationTarget {
+    /// Select only the key identifier reported by a KMS replica. A related multi-Region
+    /// key has the same key id in the destination Region. Leave a bare id unqualified.
+    fn replica_key(&self, source: Option<&str>, region: &str) -> Option<String> {
+        if self.prefer_source_mrk {
+            if let Some(id) = source {
+                if id.starts_with("mrk-") {
+                    return Some(id.to_string());
+                }
+                if let Some(arn) = ::service_common::arn::parse(id) {
+                    if arn.vendor == "kms" && arn.resource.starts_with("key/mrk-") {
+                        return Some(format!(
+                            "arn:{}:kms:{region}:{}:{}",
+                            arn.partition, arn.account, arn.resource
+                        ));
+                    }
+                }
+            }
+        }
+        self.replica_kms_key_id.clone()
+    }
 }
 
 /// The precedence `rule` takes where two rules would replicate one object to one
@@ -578,7 +605,18 @@ pub fn destinations(
         let Some(bucket) = destination_bucket(&rule.destination.bucket) else {
             continue;
         };
+        let encryption = rule.destination.encryption_configuration.as_ref();
         let target = ReplicationTarget {
+            replica_kms_key_id: encryption
+                .and_then(|cfg| cfg.replica_kms_key_id.as_ref())
+                .filter(|id| !id.trim().is_empty())
+                .cloned(),
+            prefer_source_mrk: encryption
+                .and_then(|cfg| cfg.use_source_multi_region_key.as_ref())
+                .is_some_and(|key| {
+                    key.status
+                        == super::replication_configuration::USE_SOURCE_MULTI_REGION_KEY_ENABLED
+                }),
             bucket: bucket.to_string(),
             storage_class: rule.destination.storage_class.clone(),
             delete_markers: replicates_delete_markers(rule),
@@ -599,12 +637,12 @@ pub fn destinations(
     targets
 }
 
-/// The REPLICA of `source_version`, stored under `storage_class` when the rule named one.
+/// The replica of `source_version` under the highest priority matching rule for this bucket.
 ///
 /// "The object in the destination bucket is a replica"
 /// (`HeadObjectOutput$ReplicationStatus`) — and a replica is byte-identical to its source,
-/// which is why nothing here is recomputed: the entity tag, the checksum, the encryption
-/// configuration, the metadata and the tag set are the source version's own. The storage
+/// so it keeps the entity tag and checksum. A winning rule can name a different KMS
+/// key for the replica. This models the returned key identifier only. The storage
 /// class is the rule's where it names one and the source's where it does not
 /// (`Destination$StorageClass`).
 ///
@@ -620,16 +658,30 @@ pub fn destinations(
 /// its annotations) are not copied: they belong to the version they were placed on.
 pub fn replica_of(
     source_version: &Object,
-    storage_class: Option<&str>,
+    target: &ReplicationTarget,
     at: std::time::SystemTime,
-    object_lock_enabled: bool,
+    destination: &super::Bucket,
     copy_tags: bool,
 ) -> Object {
+    let object_lock_enabled = destination.object_lock_enabled();
+    let mut encryption = source_version.encryption.clone();
+    if encryption.uses_kms() {
+        if let Some(key) = target.replica_key(encryption.kms_key_id.as_deref(), &destination.region)
+        {
+            encryption.kms_key_id = Some(key);
+        }
+    }
     Object {
+        encryption,
         replication: Some(ObjectReplication::replica(at)),
-        tags: if copy_tags { source_version.tags.clone() } else { Vec::new() },
-        storage_class: storage_class
-            .map(str::to_string)
+        tags: if copy_tags {
+            source_version.tags.clone()
+        } else {
+            Vec::new()
+        },
+        storage_class: target
+            .storage_class
+            .clone()
             .unwrap_or_else(|| source_version.storage_class.clone()),
         retention: object_lock_enabled
             .then(|| source_version.retention.clone())
@@ -680,4 +732,41 @@ pub fn apply_replicated_metadata(
     replica.event_hold = object_lock_enabled
         .then_some(source_version.event_hold)
         .flatten();
+}
+
+#[cfg(test)]
+mod replica_identifiers {
+    use super::ReplicationTarget;
+
+    #[test]
+    fn only_a_related_key_in_the_target_region_takes_precedence() {
+        let mut target = ReplicationTarget {
+            bucket: "replica".into(),
+            replica_kms_key_id: Some("default-destination".into()),
+            prefer_source_mrk: true,
+            storage_class: None,
+            delete_markers: false,
+            priority: 1,
+        };
+        let regional =
+            "arn:aws:kms:us-east-1:123456789012:key/mrk-1234567890abcdef1234567890abcdef";
+        assert_eq!(
+            target.replica_key(Some(regional), "us-west-2").as_deref(),
+            Some("arn:aws:kms:us-west-2:123456789012:key/mrk-1234567890abcdef1234567890abcdef"),
+        );
+        for key in [
+            None,
+            Some("arn:aws:kms:us-east-1:123456789012:alias/mrk-test"),
+        ] {
+            assert_eq!(
+                target.replica_key(key, "us-west-2"),
+                target.replica_kms_key_id
+            );
+        }
+        target.prefer_source_mrk = false;
+        assert_eq!(
+            target.replica_key(Some(regional), "us-west-2"),
+            target.replica_kms_key_id
+        );
+    }
 }

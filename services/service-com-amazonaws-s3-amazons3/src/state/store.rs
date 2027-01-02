@@ -1151,13 +1151,13 @@ impl ComAmazonawsS3Amazons3State {
             // bucket it does not hold, one whose versioning is not enabled, and the SOURCE
             // bucket itself (a bucket cannot be its own destination, which would replace
             // the very version being replicated with a replica of it).
-            let writable = self
+            let Some(destination) = self
                 .bucket(&target.bucket)
-                .is_some_and(Bucket::versioning_enabled);
-            if !writable || target.bucket == bucket {
+                .filter(|dest| dest.versioning_enabled() && target.bucket != bucket)
+            else {
                 every_copy_made = false;
                 continue;
-            }
+            };
             // The byte ceiling is consulted BEFORE the copy is made, so the bytes this one
             // call copies are bounded whatever the configuration asks for.
             if copied_bytes.saturating_add(body_bytes) > MAX_REPLICATION_BYTES_PER_WRITE {
@@ -1166,10 +1166,9 @@ impl ComAmazonawsS3Amazons3State {
             }
             let replica = replication::replica_of(
                 &source_version,
-                target.storage_class.as_deref(),
+                &target,
                 SystemTime::now(),
-                self.bucket(&target.bucket)
-                    .is_some_and(Bucket::object_lock_enabled),
+                destination,
                 access.may_copy_tags(&target.bucket),
             );
             let written = self.put_replica(

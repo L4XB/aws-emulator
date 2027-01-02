@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeWorkspaceImages
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeWorkspaceImages`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeWorkspaceImages::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: reports the WorkSpace images this account can see from persisted
+//! state — every one of them when the request names no filter, exactly the stored
+//! images its `ImageIds` name, and, under `ImageType`, the ones this account owns
+//! or has had shared with it — paginated over a stable creation order.
 //!
 //! ## Shape of an operation
 //!
@@ -70,6 +66,10 @@
 //! ## Errors
 //!
 //! * `AccessDeniedException` (HTTP 400) — The user is not authorized to access a resource.
+//! * `InvalidParameterValuesException` (HTTP 400) — widened in through `extra_errors` (see
+//!   below): the refusal of a `NextToken` or a `MaxResults` this service cannot serve.
+//! * `InternalServerException` (HTTP 400) — widened in through `extra_errors` (see below):
+//!   the state store being unreachable.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -85,10 +85,26 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-workspaces-workspacesse
 // here — hence the `DescribeWorkspaceImagesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.workspaces#DescribeWorkspaceImages")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.workspaces#DescribeWorkspaceImages",
+    extra_errors = ["InvalidParameterValuesException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum DescribeWorkspaceImagesErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    // Two shapes this SERVICE models that this operation does not list are widened in
+    // with `extra_errors`, because each carries a failure this handler can hit and has
+    // no other shape to travel in:
+    //
+    // * `InvalidParameterValuesException` ("One or more parameter values are not
+    //   valid.") — a request value this operation's own rules reject, which here is a
+    //   `NextToken` this service never minted. Every other paginated reader of this
+    //   service refuses the same condition with the same shape, so one condition is
+    //   reported one way across the service.
+    // * `InternalServerException` ("Unexpected server error occured.") — the engine not
+    //   being the in-memory engine this service's store lives in.
+    InvalidParameterValuesException(InvalidParameterValuesException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -142,18 +158,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeWorkspaceImages` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeWorkspaceImagesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeWorkspaceImages"))
+        let _ = ctx;
+
+        // The token names the last image the previous page reported, by the creation
+        // sequence that record carries; this page resumes strictly after it, so an
+        // image created between two pages shifts nothing.
+        let after_seq = match input.next_token.as_deref() {
+            Some(token) => crate::state::decode_page_token(token).ok_or_else(|| {
+                invalid_parameters("The NextToken value is not valid.".to_string())
+            })?,
+            None => 0,
+        };
+        // `MaxResults` is `range 1..25`, so request validation refuses anything
+        // outside that; a value that still does not convert is refused here rather
+        // than silently answered with a default-sized page.
+        let max_results = match input.max_results {
+            Some(max_results) => usize::try_from(max_results).map_err(|_| {
+                invalid_parameters(format!(
+                    "The MaxResults value {max_results} is not valid; MaxResults must be between 1 and 25."
+                ))
+            })?,
+            None => crate::state::DESCRIBE_IMAGE_PAGE_SIZE,
+        };
+
+        // `ImageIds` is at most 25 long (the model's `WorkspaceImageIdList` is
+        // `len 1..25`), and is indexed ONCE here so the filter below costs one hash
+        // lookup per stored image rather than a scan of the request's list.
+        let wanted: Option<::std::collections::HashSet<&str>> = input
+            .image_ids
+            .as_ref()
+            .map(|ids| ids.iter().map(String::as_str).collect());
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeWorkspaceImagesErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the WorkSpaces state store is unavailable".to_string()),
+            })
+        })?;
+        let mut state = state.lock();
+        // Reporting only: this materialises the transition the clock already owes —
+        // an image finishing its build (PENDING -> AVAILABLE) — which was due at this
+        // instant whether or not anybody called. Nothing else here writes, so a later
+        // caller sees what this one saw.
+        state.settle();
+
+        // "Retrieves a list that describes one or more specified images, if the image
+        // identifiers are provided. Otherwise, all images in the account are
+        // described": `ImageIds` names images outright, and an id that names no
+        // stored image reports none. `ImageType` ("The type (owned or shared) of the
+        // image") splits the account's images by owner — `OWNED` is the ones this
+        // account owns, `SHARED` the ones another account shared with it — and an
+        // absent `ImageType` reports both.
+        let account = ::engine::emulator_account_id();
+        let matched: Vec<&crate::state::WorkspaceImageRecord> = state
+            .ordered_images()
+            .into_iter()
+            .filter(|record| {
+                wanted
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(record.image_id.as_str()))
+                    && input.image_type.as_deref().is_none_or(|image_type| {
+                        record.is_owned_by(account)
+                            == (image_type == crate::state::IMAGE_TYPE_OWNED)
+                    })
+                    && record.seq > after_seq
+            })
+            .collect();
+
+        // Report a token only when a matching image is left beyond this page.
+        let mut remaining = matched.into_iter();
+        let page_records: Vec<&crate::state::WorkspaceImageRecord> =
+            remaining.by_ref().take(max_results).collect();
+        let more_to_come = remaining.next().is_some();
+        let next_token = page_records
+            .last()
+            .filter(|_| more_to_come)
+            .map(|record| crate::state::encode_page_token(record.seq));
+        let page: Vec<WorkspaceImage> = page_records
+            .iter()
+            .map(|record| record.to_workspace_image())
+            .collect();
+
+        Ok(DescribeWorkspaceImagesOutput {
+            images: Some(page),
+            next_token,
+        })
     }
+}
+
+/// A refusal of a request value this operation's own rules reject, as the modelled
+/// `InvalidParameterValuesException` ("One or more parameter values are not valid").
+fn invalid_parameters(message: String) -> DescribeWorkspaceImagesError {
+    DescribeWorkspaceImagesErrorModeled::InvalidParameterValuesException(
+        InvalidParameterValuesException {
+            message: Some(message),
+        },
+    )
+    .into()
 }

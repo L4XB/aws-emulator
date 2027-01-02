@@ -15,12 +15,14 @@
 //! `CreateTagsRequest$ResourceId` doc — "The supported resource types are
 //! WorkSpaces, registered directories, images, custom bundles, IP access control
 //! groups, and connection aliases". Of those, this emulator persists WorkSpaces,
-//! registered directories, IP access control groups and connection aliases; it
-//! holds no image record and no CUSTOM bundle (the bundles in the store are the
-//! Amazon-provided catalog, owned by AWS rather than by this account, and
-//! `CreateWorkspaceBundle` — which is what mints a custom one — is still a
-//! scaffold stub), so no id of those kinds names a tag set here and such a
-//! request is refused as a resource that could not be found.
+//! registered directories, IP access control groups and connection aliases with a
+//! tag set each; it holds no tag set for an image (the image store beside this
+//! module holds no tags, because `CreateWorkspaceImage` — which is what writes an
+//! image's creation-time tags — is still a scaffold stub) and no CUSTOM bundle
+//! (the bundles in the store are the Amazon-provided catalog, owned by AWS rather
+//! than by this account, and `CreateWorkspaceBundle` — which is what mints a
+//! custom one — is still a scaffold stub), so no id of those kinds names a tag set
+//! here and such a request is refused as a resource that could not be found.
 
 use super::*;
 

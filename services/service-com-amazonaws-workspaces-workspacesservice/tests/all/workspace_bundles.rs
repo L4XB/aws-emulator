@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `DescribeWorkspaceBundles`, end to end over the awsJson1_1 wire.
+//! `DescribeWorkspaceBundles` and `DescribeWorkspaceImages`, end to end over the
+//! awsJson1_1 wire.
+//!
+//! The two catalogs a WorkSpace is built from live here together: a bundle names the
+//! `ImageId` it was built from, and both are reported by a paginated describe over the
+//! same stable creation order, so one suite states the contract both of them keep.
 //!
 //! Every case drives a real `MultiServiceRouter` with this service mounted on one shared
 //! engine, so each assertion is about what a client would see.
@@ -21,20 +26,42 @@
 //!   matching bundle exactly once.
 //! * Combining `BundleIds` with `Owner`, or sending a `NextToken` this service never
 //!   minted, is refused with `InvalidParameterValuesException` (HTTP 400).
+//!
+//! And, over the SET of images the store holds:
+//!
+//! * An image is reported from persisted state, with every member the model's
+//!   `WorkspaceImage` declares that this emulator has state for, and the same values on
+//!   every read.
+//! * `ImageIds` names images outright and reports only the ones the store holds; an
+//!   identifier that names none reports none.
+//! * `ImageType` splits the account's images by owner: `OWNED` reports the ones this
+//!   account owns, `SHARED` the ones another account shared with it, and an absent
+//!   `ImageType` reports both.
+//! * The same paging contract, sized by `MaxResults`, and the same refusal of a
+//!   `NextToken` this service never minted.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_workspaces_workspacesservice::ops::types::{
-    BUNDLE_TYPE_VALUES, COMPUTE_VALUES, WORKSPACE_BUNDLE_STATE_VALUES,
+    BUNDLE_TYPE_VALUES, COMPUTE_VALUES, OPERATING_SYSTEM_TYPE_VALUES,
+    WORKSPACE_BUNDLE_STATE_VALUES, WORKSPACE_IMAGE_REQUIRED_TENANCY_VALUES,
+    WORKSPACE_IMAGE_STATE_VALUES,
 };
 use service_com_amazonaws_workspaces_workspacesservice::state::{
-    service_state, NewBundle, AMAZON_BUNDLE_OWNER, DESCRIBE_BUNDLE_PAGE_SIZE,
+    service_state, NewBundle, NewImage, WorkspaceImageLifecycleState, AMAZON_BUNDLE_OWNER,
+    DESCRIBE_BUNDLE_PAGE_SIZE, DESCRIBE_IMAGE_PAGE_SIZE, IMAGE_TENANCY_DEFAULT, IMAGE_TYPE_OWNED,
+    IMAGE_TYPE_SHARED,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::workspace_lifecycle::{call, emulator_with_engine};
+use crate::account_links::error_code;
+use crate::workspace_lifecycle::{call, emulator_with_engine, settle};
+
+/// An account that is not this emulator's own, for an image SHARED with it. Matches the
+/// model's `AwsAccount` pattern `^\d{12}$`.
+const OTHER_ACCOUNT: &str = "210987654321";
 
 /// Persist `count` bundles owned by this account and return their minted ids, in
 /// creation order.
@@ -500,5 +527,458 @@ async fn combined_filters_and_unminted_tokens_are_refused() {
     assert_eq!(
         status, 200,
         "case {resumed:?}: a minted token must be accepted, body {body:?}"
+    );
+}
+
+/// Persist `images` through the same store the handler reads, and return the minted ids
+/// in creation order.
+///
+/// `CreateWorkspaceImage` — the operation that mints an image — is still a scaffold stub,
+/// so a case reaches the store's own writer, exactly as [`seed_account_bundles`] does for
+/// bundles. Each returned record is asserted to start PENDING, which is the state the
+/// writer reports and no clock reading decides.
+fn seed_images(engine: &Arc<engine::InMemoryEngine>, images: &[NewImage]) -> Vec<String> {
+    let state = service_state(&**engine).expect("the WorkSpaces state store");
+    let mut state = state.lock();
+    images
+        .iter()
+        .map(|request| match state.create_image(request) {
+            Ok(record) => {
+                assert_eq!(
+                    record.state,
+                    WorkspaceImageLifecycleState::Pending,
+                    "case {:?}: an image being built starts PENDING, got {:?}",
+                    request.name,
+                    record.state
+                );
+                record.image_id
+            }
+            Err(failure) => panic!(
+                "case {:?}: create_image must persist an image, got {failure:?}",
+                request.name
+            ),
+        })
+        .collect()
+}
+
+/// One image request, named and described after `index`, of the operating system type
+/// `os` and owned by `owner` (`None` for this account).
+fn image_request(index: usize, os: &str, owner: Option<&str>) -> NewImage {
+    NewImage {
+        name: format!("image-{index}"),
+        description: format!("image {index} for the describe cases"),
+        operating_system_type: os.to_string(),
+        owner_account_id: owner.map(str::to_string),
+    }
+}
+
+/// Walk every page of `DescribeWorkspaceImages` for `request` and return the images
+/// reported, asserting the paging contract on the way: a page is never longer than the
+/// page size in force, a page that carries a `NextToken` is full, and the walk
+/// terminates.
+async fn walk_images(router: &MultiServiceRouter, request: &Value, page_size: usize) -> Vec<Value> {
+    let mut reported: Vec<Value> = Vec::new();
+    let mut page_request = request.clone();
+    let mut pages = 0usize;
+    loop {
+        let (status, body) = call(router, "DescribeWorkspaceImages", &page_request).await;
+        assert_eq!(
+            status, 200,
+            "case {request:?}: DescribeWorkspaceImages must answer 200, body {body:?}"
+        );
+        let page = body["Images"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {request:?}: Images must be a list, got {body:?}"))
+            .clone();
+        assert!(
+            page.len() <= page_size,
+            "case {request:?}: a page holds at most {page_size} images, got {}",
+            page.len()
+        );
+        pages += 1;
+        assert!(
+            pages <= 64,
+            "case {request:?}: paging must terminate, walked {} images",
+            reported.len()
+        );
+        let token = body["NextToken"].as_str().map(str::to_string);
+        if token.is_some() {
+            assert_eq!(
+                page.len(),
+                page_size,
+                "case {request:?}: a page that carries a NextToken is full, got {}",
+                page.len()
+            );
+        }
+        reported.extend(page);
+        match token {
+            Some(token) => page_request["NextToken"] = json!(token),
+            None => break,
+        }
+    }
+    reported
+}
+
+/// The `ImageId` a reported image carries.
+fn image_id(image: &Value) -> String {
+    image["ImageId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("every image carries an ImageId, got {image:?}"))
+        .to_string()
+}
+
+#[tokio::test]
+async fn images_are_reported_from_persisted_state() {
+    let (router, engine) = emulator_with_engine();
+    let account = engine::emulator_account_id();
+
+    // Nothing has created an image yet, so this account can see none — the Amazon
+    // bundle catalog names the images its bundles were built from, but those are AWS's
+    // own and are no images OF this account.
+    let (status, body) = call(&router, "DescribeWorkspaceImages", &json!({})).await;
+    assert_eq!(status, 200, "an empty request must answer 200, body {body:?}");
+    assert_eq!(
+        body["Images"].as_array().map(Vec::len),
+        Some(0),
+        "an account sees no image until one exists, body {body:?}"
+    );
+    assert!(
+        body["NextToken"].is_null(),
+        "a single short page carries no NextToken, body {body:?}"
+    );
+
+    // Each row is one image, and the rows differ in operating system type (both values
+    // of the model's `OperatingSystemType` enum) and in owner (this account, and another
+    // account that shared one with it).
+    let requests: Vec<NewImage> = vec![
+        image_request(0, OPERATING_SYSTEM_TYPE_VALUES[0], None),
+        image_request(1, OPERATING_SYSTEM_TYPE_VALUES[1], None),
+        image_request(2, OPERATING_SYSTEM_TYPE_VALUES[1], Some(OTHER_ACCOUNT)),
+    ];
+    let created = seed_images(&engine, &requests);
+    settle(&engine);
+
+    let reported = walk_images(&router, &json!({}), DESCRIBE_IMAGE_PAGE_SIZE).await;
+    assert_eq!(
+        reported.iter().map(image_id).collect::<Vec<String>>(),
+        created,
+        "every stored image is reported, in creation order"
+    );
+
+    for (request, image) in requests.iter().zip(reported.iter()) {
+        let case = image_id(image);
+        assert!(
+            matches_id(&case, "wsi-", 9, 63),
+            "case {case:?}: ImageId must match ^wsi-[0-9a-z]{{9,63}}$"
+        );
+        assert_eq!(
+            image["Name"].as_str(),
+            Some(request.name.as_str()),
+            "case {case:?}: the persisted Name is reported, got {image:?}"
+        );
+        assert_eq!(
+            image["Description"].as_str(),
+            Some(request.description.as_str()),
+            "case {case:?}: the persisted Description is reported, got {image:?}"
+        );
+        assert_eq!(
+            image["OperatingSystem"]["Type"].as_str(),
+            Some(request.operating_system_type.as_str()),
+            "case {case:?}: the persisted operating system is reported, got {image:?}"
+        );
+        assert_eq!(
+            image["OwnerAccountId"].as_str(),
+            Some(request.owner_account_id.as_deref().unwrap_or(account)),
+            "case {case:?}: the owning account is reported, got {image:?}"
+        );
+        // The clock owed every seeded image its build completing, and the settle above
+        // made that due, so each is reported AVAILABLE.
+        let state = image["State"].as_str().unwrap_or_default();
+        assert_eq!(
+            state, "AVAILABLE",
+            "case {case:?}: a built image is AVAILABLE, got {image:?}"
+        );
+        assert!(
+            WORKSPACE_IMAGE_STATE_VALUES.contains(&state),
+            "case {case:?}: State must be a modelled WorkspaceImageState, got {state:?}"
+        );
+        let tenancy = image["RequiredTenancy"].as_str().unwrap_or_default();
+        assert!(
+            WORKSPACE_IMAGE_REQUIRED_TENANCY_VALUES.contains(&tenancy),
+            "case {case:?}: RequiredTenancy must be a modelled value, got {tenancy:?}"
+        );
+        assert_eq!(
+            tenancy, IMAGE_TENANCY_DEFAULT,
+            "case {case:?}: without BYOL an image requires no dedicated hardware, got {tenancy:?}"
+        );
+        let created_at = image["Created"].as_f64().unwrap_or_else(|| {
+            panic!("case {case:?}: an image carries a Created timestamp, got {image:?}")
+        });
+        assert!(
+            created_at > 0.0,
+            "case {case:?}: Created must be an instant after the epoch, got {created_at}"
+        );
+    }
+
+    // Describing is a report: a second walk answers exactly the same images.
+    let again = walk_images(&router, &json!({}), DESCRIBE_IMAGE_PAGE_SIZE).await;
+    assert_eq!(
+        again, reported,
+        "two reads of the image list must report identical images"
+    );
+}
+
+#[tokio::test]
+async fn image_ids_report_exactly_the_stored_images_named() {
+    let (router, engine) = emulator_with_engine();
+    let requests: Vec<NewImage> = (0..4)
+        .map(|index| {
+            image_request(
+                index,
+                OPERATING_SYSTEM_TYPE_VALUES[index % OPERATING_SYSTEM_TYPE_VALUES.len()],
+                // The last row is an image another account shared with this one, so
+                // `ImageIds` is shown to name images whatever their owner.
+                (index == 3).then_some(OTHER_ACCOUNT),
+            )
+        })
+        .collect();
+    let created = seed_images(&engine, &requests);
+    settle(&engine);
+
+    // An id that matches the model's `WorkspaceImageId` pattern but names nothing stored.
+    let unknown = "wsi-nosuchimage";
+
+    // Each row is the `ImageIds` a request names and the ids it must report; the rows
+    // differ in count, in ordering, in the owner of the images named and in whether an
+    // id names a stored image at all.
+    let cases: Vec<(Vec<String>, Vec<String>)> = vec![
+        (vec![created[0].clone()], vec![created[0].clone()]),
+        (
+            vec![created[0].clone(), created[2].clone()],
+            vec![created[0].clone(), created[2].clone()],
+        ),
+        // Reversing the request order changes nothing about which images exist.
+        (
+            vec![created[2].clone(), created[0].clone()],
+            vec![created[0].clone(), created[2].clone()],
+        ),
+        (
+            vec![unknown.to_string(), created[1].clone()],
+            vec![created[1].clone()],
+        ),
+        (vec![unknown.to_string()], Vec::new()),
+        // An image shared with this account is named like any other.
+        (vec![created[3].clone()], vec![created[3].clone()]),
+        (created.clone(), created.clone()),
+    ];
+
+    for (requested, expected) in cases {
+        let request = json!({ "ImageIds": requested });
+        let reported: Vec<String> = walk_images(&router, &request, DESCRIBE_IMAGE_PAGE_SIZE)
+            .await
+            .iter()
+            .map(image_id)
+            .collect();
+        assert_eq!(
+            reported, expected,
+            "case {requested:?}: expected {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn image_type_splits_owned_from_shared() {
+    let (router, engine) = emulator_with_engine();
+    let requests: Vec<NewImage> = vec![
+        image_request(0, OPERATING_SYSTEM_TYPE_VALUES[0], None),
+        image_request(1, OPERATING_SYSTEM_TYPE_VALUES[1], Some(OTHER_ACCOUNT)),
+        image_request(2, OPERATING_SYSTEM_TYPE_VALUES[0], None),
+        // A second sharing account, so `SHARED` is not "that one other account" but
+        // "every account that is not this one".
+        image_request(3, OPERATING_SYSTEM_TYPE_VALUES[1], Some("123456789012")),
+    ];
+    let created = seed_images(&engine, &requests);
+    settle(&engine);
+
+    let owned = vec![created[0].clone(), created[2].clone()];
+    let shared = vec![created[1].clone(), created[3].clone()];
+    // Each row is an `ImageType` filter and the ids it must report.
+    let cases: Vec<(Value, Vec<String>)> = vec![
+        (json!({}), created.clone()),
+        (json!({ "ImageType": IMAGE_TYPE_OWNED }), owned.clone()),
+        (json!({ "ImageType": IMAGE_TYPE_SHARED }), shared),
+        // Both filters together select the named images of that type only.
+        (
+            json!({ "ImageType": IMAGE_TYPE_OWNED, "ImageIds": created.clone() }),
+            owned,
+        ),
+        (
+            json!({ "ImageType": IMAGE_TYPE_SHARED, "ImageIds": vec![created[1].clone()] }),
+            vec![created[1].clone()],
+        ),
+        (
+            json!({ "ImageType": IMAGE_TYPE_SHARED, "ImageIds": vec![created[0].clone()] }),
+            Vec::new(),
+        ),
+    ];
+
+    for (request, expected) in cases {
+        let reported: Vec<String> = walk_images(&router, &request, DESCRIBE_IMAGE_PAGE_SIZE)
+            .await
+            .iter()
+            .map(image_id)
+            .collect();
+        assert_eq!(
+            reported, expected,
+            "case {request:?}: expected {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn paging_walks_every_matching_image_exactly_once() {
+    // Each row is a number of stored images, spanning both sides of a page boundary of
+    // two, and gets its own emulator so the store holds exactly that many.
+    let page_size = 2usize;
+    for count in [0usize, 1, 2, 3, 5] {
+        let (router, engine) = emulator_with_engine();
+        let requests: Vec<NewImage> = (0..count)
+            .map(|index| {
+                image_request(
+                    index,
+                    OPERATING_SYSTEM_TYPE_VALUES[index % OPERATING_SYSTEM_TYPE_VALUES.len()],
+                    None,
+                )
+            })
+            .collect();
+        let created = seed_images(&engine, &requests);
+        settle(&engine);
+
+        let request = json!({ "MaxResults": page_size });
+        let walked: Vec<String> = walk_images(&router, &request, page_size)
+            .await
+            .iter()
+            .map(image_id)
+            .collect();
+        assert_eq!(
+            walked, created,
+            "case count={count}: paging must walk every image once, in creation order"
+        );
+        let unique: BTreeSet<&String> = walked.iter().collect();
+        assert_eq!(
+            unique.len(),
+            walked.len(),
+            "case count={count}: a walk reports no image twice, got {walked:?}"
+        );
+
+        // The shape of the first page: full plus a NextToken whenever an image is left
+        // beyond it, and no token once the walk is done.
+        let (status, first) = call(&router, "DescribeWorkspaceImages", &request).await;
+        assert_eq!(status, 200, "case count={count}: must answer 200, body {first:?}");
+        assert_eq!(
+            first["Images"].as_array().map(Vec::len),
+            Some(count.min(page_size)),
+            "case count={count}: the first page holds {} images, body {first:?}",
+            count.min(page_size)
+        );
+        assert_eq!(
+            first["NextToken"].is_string(),
+            count > page_size,
+            "case count={count}: a NextToken is reported exactly when an image is left, \
+             body {first:?}"
+        );
+    }
+
+    // Without `MaxResults` the page is the service's default size, so a store one image
+    // past it pages too.
+    let (router, engine) = emulator_with_engine();
+    let requests: Vec<NewImage> = (0..DESCRIBE_IMAGE_PAGE_SIZE + 1)
+        .map(|index| image_request(index, OPERATING_SYSTEM_TYPE_VALUES[0], None))
+        .collect();
+    let created = seed_images(&engine, &requests);
+    settle(&engine);
+    let (status, first) = call(&router, "DescribeWorkspaceImages", &json!({})).await;
+    assert_eq!(status, 200, "case default page: must answer 200, body {first:?}");
+    assert_eq!(
+        first["Images"].as_array().map(Vec::len),
+        Some(DESCRIBE_IMAGE_PAGE_SIZE),
+        "case default page: the first page holds {DESCRIBE_IMAGE_PAGE_SIZE} images, body {first:?}"
+    );
+    let walked: Vec<String> = walk_images(&router, &json!({}), DESCRIBE_IMAGE_PAGE_SIZE)
+        .await
+        .iter()
+        .map(image_id)
+        .collect();
+    assert_eq!(
+        walked, created,
+        "case default page: the walk reports every stored image once"
+    );
+}
+
+#[tokio::test]
+async fn image_tokens_and_page_sizes_outside_the_modelled_range_are_refused() {
+    let (router, engine) = emulator_with_engine();
+    seed_images(
+        &engine,
+        &[image_request(0, OPERATING_SYSTEM_TYPE_VALUES[0], None)],
+    );
+    settle(&engine);
+
+    // A `NextToken` this service never minted names no page. The service mints a
+    // fixed-width lower-case hex token, so neither a shorter one, nor an upper-case
+    // spelling, nor a longer one is one of them.
+    for token in ["not-a-token", "0000000000000001FF", "000000000000000F", "1"] {
+        let request = json!({ "NextToken": token });
+        let (status, body) = call(&router, "DescribeWorkspaceImages", &request).await;
+        assert_eq!(
+            status, 400,
+            "case {token:?}: an unminted NextToken must be refused, body {body:?}"
+        );
+        assert!(
+            error_code(&body).ends_with("InvalidParameterValuesException"),
+            "case {token:?}: expected InvalidParameterValuesException, got {body:?}"
+        );
+    }
+
+    // `MaxResults` is `range 1..25`: each published bound is served, and a value one
+    // past either of them is refused.
+    for max_results in [1, 25] {
+        let request = json!({ "MaxResults": max_results });
+        let (status, body) = call(&router, "DescribeWorkspaceImages", &request).await;
+        assert_eq!(
+            status, 200,
+            "case MaxResults={max_results}: a published bound must be served, body {body:?}"
+        );
+    }
+    for max_results in [0, 26] {
+        let request = json!({ "MaxResults": max_results });
+        let (status, body) = call(&router, "DescribeWorkspaceImages", &request).await;
+        assert_eq!(
+            status, 400,
+            "case MaxResults={max_results}: a value outside 1..25 must be refused, body {body:?}"
+        );
+    }
+
+    // A token this service DID mint is accepted, so the refusals above are about the
+    // token's provenance and not about sending one at all.
+    seed_images(
+        &engine,
+        &[image_request(1, OPERATING_SYSTEM_TYPE_VALUES[1], None)],
+    );
+    settle(&engine);
+    let (_, first) = call(&router, "DescribeWorkspaceImages", &json!({ "MaxResults": 1 })).await;
+    let token = first["NextToken"].as_str().unwrap_or_else(|| {
+        panic!("a first page of one of two images carries a NextToken, got {first:?}")
+    });
+    let resumed = json!({ "MaxResults": 1, "NextToken": token });
+    let (status, body) = call(&router, "DescribeWorkspaceImages", &resumed).await;
+    assert_eq!(
+        status, 200,
+        "case {resumed:?}: a minted token must be accepted, body {body:?}"
+    );
+    assert_eq!(
+        body["Images"].as_array().map(Vec::len),
+        Some(1),
+        "case {resumed:?}: the resumed page reports the image left, body {body:?}"
     );
 }

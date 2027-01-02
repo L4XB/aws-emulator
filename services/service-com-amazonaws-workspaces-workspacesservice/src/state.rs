@@ -48,14 +48,26 @@
 //! kind-agnostic `ResourceId`: the role lives on the record of the resource it was
 //! set on, so a WorkSpace keeps its own role when its directory's default changes.
 //!
+//! The WorkSpace IMAGES this account can see live in the `images` submodule: one
+//! record per image, the creation order `DescribeWorkspaceImages` paginates over,
+//! and the owner that decides whether an image is `OWNED` by this account or
+//! `SHARED` with it. Unlike the bundle catalog that store starts empty — an image
+//! exists in an account only once something created or shared one.
+//!
 //! The tag set each of those resources carries is reached through the `tags`
 //! submodule: `CreateTags`, `DescribeTags` and `DeleteTags` address a resource by
 //! its `ResourceId` whatever its kind, so resolving an id to ONE tag set — the
 //! very list the create that minted the resource wrote — belongs beside the
 //! records rather than in any one handler.
 
+mod images;
 mod tags;
 
+pub use images::{
+    NewImage, WorkspaceImageLifecycleState, WorkspaceImageRecord, DESCRIBE_IMAGE_PAGE_SIZE,
+    IMAGE_TENANCY_DEDICATED, IMAGE_TENANCY_DEFAULT, IMAGE_TYPE_OWNED, IMAGE_TYPE_SHARED,
+    MAX_STORED_IMAGES,
+};
 pub use tags::{
     message_tag_resource_not_found, TagRefusal, MESSAGE_TAG_IP_GROUP_NOT_FOUND,
     MESSAGE_TAG_RESOURCE_NOT_FOUND,
@@ -67,8 +79,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::ops::types::{
     AccountLink, ComputeType, ConflictException, ConnectionAlias, ConnectionAliasAssociation,
-    IamProperties, IpRuleItem, ResourceNotFoundException, RootStorage, Tag, UserStorage, Workspace,
-    WorkspaceBundle, WorkspaceProperties, WorkspaceRequest, WorkspacesIpGroup, COMPUTE_VALUES,
+    IamProperties, IpRuleItem, OperatingSystem, ResourceNotFoundException, RootStorage, Tag,
+    UserStorage, Workspace, WorkspaceBundle, WorkspaceImage, WorkspaceProperties, WorkspaceRequest,
+    WorkspacesIpGroup, COMPUTE_VALUES,
 };
 
 /// The `ResourceNotFoundException` this service answers a request naming a
@@ -1636,6 +1649,17 @@ pub struct ComAmazonawsWorkspacesWorkspacesserviceState {
     /// Monotonic counter behind both a minted `wsd-` `DirectoryId` and the
     /// registration order [`Self::ordered_directories`] reports.
     next_directory_seq: u64,
+    /// Every image VISIBLE to this account by sequence number: the stable order
+    /// [`Self::ordered_images`] reports and `DescribeWorkspaceImages` paginates
+    /// over. Never larger than [`MAX_STORED_IMAGES`]. See the `images` submodule.
+    images: BTreeMap<u64, WorkspaceImageRecord>,
+    /// Which sequence number each `ImageId` names, so looking an image up by id
+    /// costs one lookup rather than a scan. Kept in step with `images` by
+    /// [`Self::create_image`].
+    image_ids: HashMap<String, u64>,
+    /// Monotonic counter behind both the minted `ImageId` and the order
+    /// [`Self::ordered_images`] reports.
+    next_image_seq: u64,
 }
 
 impl Default for ComAmazonawsWorkspacesWorkspacesserviceState {
@@ -1677,6 +1701,9 @@ impl Default for ComAmazonawsWorkspacesWorkspacesserviceState {
             next_bundle_seq: 0,
             directories: HashMap::new(),
             next_directory_seq: 0,
+            images: BTreeMap::new(),
+            image_ids: HashMap::new(),
+            next_image_seq: 0,
         };
         state.seed_amazon_bundle_catalog(SystemTime::now());
         state
@@ -1685,9 +1712,9 @@ impl Default for ComAmazonawsWorkspacesWorkspacesserviceState {
 
 impl ComAmazonawsWorkspacesWorkspacesserviceState {
     /// Materialise every lifecycle transition the clock already owes — of a
-    /// WorkSpace, of a connection alias and of a directory registration alike —
-    /// and drop the WorkSpaces whose termination and the connection aliases
-    /// whose deletion have completed.
+    /// WorkSpace, of an image, of a connection alias and of a directory
+    /// registration alike — and drop the WorkSpaces whose termination and the
+    /// connection aliases whose deletion have completed.
     ///
     /// Due at the same instant whether or not anybody called, so a reporting
     /// operation may run it.
@@ -1715,6 +1742,8 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
         for workspace_id in completed {
             self.remove_record(&workspace_id);
         }
+
+        self.settle_images_at(now);
 
         for record in self.connection_aliases.values_mut() {
             record.settle(now);

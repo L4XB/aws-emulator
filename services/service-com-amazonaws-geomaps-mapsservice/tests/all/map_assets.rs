@@ -915,6 +915,7 @@ async fn tiles_are_served_from_the_tileset_record_and_are_stable() {
                     catalog.pricing_bucket(record.pricing_bucket.as_ref()),
                     record.min_zoom,
                     record.max_zoom,
+                    record.tile_size,
                 )
             })
             .collect()
@@ -925,7 +926,9 @@ async fn tiles_are_served_from_the_tileset_record_and_are_stable() {
         tilesets.len()
     );
 
-    for (id, format, content_type, cache_control, pricing_bucket, min_zoom, max_zoom) in tilesets {
+    for (id, format, content_type, cache_control, pricing_bucket, min_zoom, max_zoom, tile_size) in
+        tilesets
+    {
         // Rows: the lowest zoom, a middle zoom, and the highest the record has.
         for (z, x, y) in [
             (min_zoom, 0, 0),
@@ -992,16 +995,16 @@ async fn tiles_are_served_from_the_tileset_record_and_are_stable() {
                     let (width, height, _) = decode_jpeg(&case, first.body());
                     assert_eq!(
                         (width, height),
-                        (256, 256),
-                        "case {case:?}: a raster tile is 256x256"
+                        (tile_size, tile_size),
+                        "case {case:?}: a raster tile is the square its tileset publishes"
                     );
                 }
                 TileFormat::RasterDemPng => {
                     let (width, height, _) = decode_png(&case, first.body());
                     assert_eq!(
                         (width, height),
-                        (256, 256),
-                        "case {case:?}: a terrain tile is 256x256"
+                        (tile_size, tile_size),
+                        "case {case:?}: a terrain tile is the square its tileset publishes"
                     );
                 }
             }

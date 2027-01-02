@@ -29,7 +29,7 @@ use super::style_layers::{
 use crate::service::validation;
 use super::{
     boundaries, labels, ColorSchemeKind, ComAmazonawsGeomapsMapsserviceState, FontRecord, Hsla,
-    IconShape, MapStyleKind, PaintValue, Palette, Rgba, SpriteSheetRecord,
+    IconShape, MapStyleKind, PaintValue, Palette, RasterLayerSpec, Rgba, SpriteSheetRecord,
     StyleRecord, TileFormat, TilesetRecord, VariantKind, ADMIN_LAYER, BUILDING_LAYER,
     CONTOUR_LAYER, GROUND_LAYER, HILLSHADE_LAYER, LOGISTICS_LAYER, POI_LAYER, ROAD_LAYER,
     TRAFFIC_FLOW_LAYER, TRAFFIC_INCIDENT_LAYER, TRANSIT_LAYER, WATER_LAYER,
@@ -645,11 +645,15 @@ pub fn style_descriptor(
             TileFormat::VectorMvt => {
                 available.push((source.name.clone(), tile_layers));
             }
-            TileFormat::RasterJpeg | TileFormat::RasterDemPng => layers.push(serde_json::json!({
-                "id": format!("{}-imagery", source.name),
-                "type": "raster",
-                "source": source.name,
-            })),
+            TileFormat::RasterJpeg | TileFormat::RasterDemPng => {
+                // A raster source's pixels ARE the picture, so it is drawn by
+                // the one published raster layer that reads it rather than by
+                // the basemap layer catalogue. A source the catalog publishes
+                // no layer for is declared and left undrawn.
+                if let Some(layer) = &source.raster_layer {
+                    layers.push(raster_layer_object(layer, &source.name));
+                }
+            }
         }
     }
 
@@ -813,12 +817,38 @@ fn source_entry(tileset: &TilesetRecord, url: &str) -> serde_json::Value {
     entry.insert("minzoom".to_string(), tileset.min_zoom.into());
     entry.insert("maxzoom".to_string(), tileset.max_zoom.into());
     if tileset.format != TileFormat::VectorMvt {
-        entry.insert("tileSize".to_string(), TILE_SIZE.into());
+        // The side the tileset's tiles are rendered at, so the size declared
+        // here is the size of the image a client fetches from the template
+        // above.
+        entry.insert("tileSize".to_string(), tileset.tile_size.into());
     }
     if tileset.format == TileFormat::RasterDemPng {
         entry.insert("encoding".to_string(), "terrarium".into());
     }
     serde_json::Value::Object(entry)
+}
+
+/// The published raster layer that draws one raster source: the layer id the
+/// catalog publishes for it, the raster type it is drawn as and the source it
+/// reads, with the published paint block where the catalog carries one.
+///
+/// The paint figures are written as the published document states them — a
+/// whole one as `1`, not `1.0` ([`number_literal`]) — because a client reads
+/// them as the style specification's own numbers.
+fn raster_layer_object(layer: &RasterLayerSpec, source: &str) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    object.insert("id".to_string(), layer.id.clone().into());
+    object.insert("type".to_string(), "raster".into());
+    object.insert("source".to_string(), source.to_string().into());
+    if !layer.paint.is_empty() {
+        let paint: serde_json::Map<String, serde_json::Value> = layer
+            .paint
+            .iter()
+            .map(|(property, value)| ((*property).to_string(), number_literal(*value)))
+            .collect();
+        object.insert("paint".to_string(), paint.into());
+    }
+    serde_json::Value::Object(object)
 }
 
 /// The layer list of a published style, projected through the request's knobs.
@@ -1530,12 +1560,21 @@ impl TileCoord {
         1_u64 << zoom.min(31)
     }
 
+    /// Normalized Web Mercator position of a pixel inside this tile, on a grid
+    /// of `grid` pixels to the side: the side the tileset's own tiles are
+    /// rendered at, which is not always the side the zoom levels are defined in
+    /// ([`TILE_SIZE`]) — a tileset published at a larger tile samples the same
+    /// ground more finely.
+    fn pixel_position_on(self, grid: u32, column: u32, row: u32) -> Position {
+        let axis = (Self::axis_tiles(self.z) * u64::from(grid)) as f64;
+        let nx = (f64::from(self.x) * f64::from(grid) + f64::from(column)) / axis;
+        let ny = (f64::from(self.y) * f64::from(grid) + f64::from(row)) / axis;
+        (inv_merc_x(nx), inv_merc_y(ny))
+    }
+
     /// Normalized Web Mercator position of a pixel inside this tile.
     fn pixel_position(self, column: u32, row: u32) -> Position {
-        let axis = (Self::axis_tiles(self.z) * u64::from(TILE_SIZE)) as f64;
-        let nx = (f64::from(self.x) * f64::from(TILE_SIZE) + f64::from(column)) / axis;
-        let ny = (f64::from(self.y) * f64::from(TILE_SIZE) + f64::from(row)) / axis;
-        (inv_merc_x(nx), inv_merc_y(ny))
+        self.pixel_position_on(TILE_SIZE, column, row)
     }
 
     /// The ground this tile covers, which is what decides which of the world's
@@ -1566,7 +1605,7 @@ pub fn tile_bytes(tileset: &TilesetRecord, coord: TileCoord, additional: &[Strin
     match tileset.format {
         TileFormat::VectorMvt => vector_tile_bytes(tileset, coord, additional),
         TileFormat::RasterJpeg => raster_tile_bytes(tileset, coord),
-        TileFormat::RasterDemPng => dem_tile_bytes(coord),
+        TileFormat::RasterDemPng => dem_tile_bytes(tileset.tile_size, coord),
     }
 }
 
@@ -1770,16 +1809,17 @@ const FEATURE_SLOTS_PER_LAYER: u64 = 1024;
 /// A raster tile: the terrain field sampled over the tile's own pixel grid, so
 /// the imagery really is a picture of this tile's ground.
 fn raster_tile_bytes(tileset: &TilesetRecord, coord: TileCoord) -> Vec<u8> {
-    let mut canvas = Canvas::new(TILE_SIZE, TILE_SIZE, tileset.palette.land.rgba());
-    for row in 0..TILE_SIZE {
-        for column in 0..TILE_SIZE {
-            let (lon, lat) = coord.pixel_position(column, row);
+    let side = tileset.tile_size.max(1);
+    let mut canvas = Canvas::new(side, side, tileset.palette.land.rgba());
+    for row in 0..side {
+        for column in 0..side {
+            let (lon, lat) = coord.pixel_position_on(side, column, row);
             let color = terrain_color(&tileset.palette, elevation_at(lon, lat));
             canvas.put(i64::from(column), i64::from(row), color);
         }
     }
     // A one-pixel edge, which is what makes a tile seam visible at all.
-    let last = i64::from(TILE_SIZE) - 1;
+    let last = i64::from(side) - 1;
     canvas.hline(0, 0, last, tileset.palette.graticule.rgba());
     canvas.hline(last, 0, last, tileset.palette.graticule.rgba());
     canvas.vline(0, 0, last, tileset.palette.graticule.rgba());
@@ -1788,12 +1828,13 @@ fn raster_tile_bytes(tileset: &TilesetRecord, coord: TileCoord) -> Vec<u8> {
 }
 
 /// A terrain tile: every pixel is the elevation at that pixel's position, in
-/// the Terrarium encoding.
-fn dem_tile_bytes(coord: TileCoord) -> Vec<u8> {
-    let mut canvas = Canvas::new(TILE_SIZE, TILE_SIZE, [0, 0, 0, 0xff]);
-    for row in 0..TILE_SIZE {
-        for column in 0..TILE_SIZE {
-            let (lon, lat) = coord.pixel_position(column, row);
+/// the Terrarium encoding, over the grid the tileset publishes its tiles at.
+fn dem_tile_bytes(side: u32, coord: TileCoord) -> Vec<u8> {
+    let side = side.max(1);
+    let mut canvas = Canvas::new(side, side, [0, 0, 0, 0xff]);
+    for row in 0..side {
+        for column in 0..side {
+            let (lon, lat) = coord.pixel_position_on(side, column, row);
             canvas.put(
                 i64::from(column),
                 i64::from(row),

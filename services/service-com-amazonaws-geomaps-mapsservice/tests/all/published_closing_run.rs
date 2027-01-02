@@ -57,9 +57,11 @@ const PUBLISHED_TAIL: &[PublishedEntry] = &[
 
 /// The run the break carries onto the row below, with the `x` the published
 /// index reports for each: the four United States/European pairs the row opens
-/// with, the kite plate and the plates listed after it.
+/// with, the kite plate and the plates listed after it. The row opens on the
+/// United States weight-per-axle placard, which the index reports 36 tall like
+/// the European sign of the same regulation that closes the row above.
 const PUBLISHED_NEXT_ROW: &[PublishedEntry] = &[
-    ("shield-hgv-weight_per_axle_restriction_usa", 34, 34, 0),
+    ("shield-hgv-weight_per_axle_restriction_usa", 34, 36, 0),
     ("shield-hgv-weight_restriction", 30, 30, 34),
     ("shield-hgv-weight_restriction_usa", 34, 34, 64),
     ("shield-hgv-width_restriction", 30, 30, 98),

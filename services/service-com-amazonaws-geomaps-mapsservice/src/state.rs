@@ -398,12 +398,27 @@ impl ClassTint {
 /// template a client follows to `GetTile` for it.
 #[derive(Debug, Clone)]
 pub struct StyleSource {
-    /// The source name inside the style document (`aws`, `satellite`, ...).
+    /// The source name inside the style document (`aws`, `awsImagery`, ...).
     pub name: String,
     /// The `Tileset` path label `GetTile` takes.
     pub tileset: String,
     /// The `{z}/{x}/{y}` template a client expands to reach `GetTile`.
     pub tile_url_template: String,
+    /// The ONE published layer that draws this source, for a source whose
+    /// pixels are the picture itself rather than geometry a layer catalogue
+    /// styles: a raster source is drawn by a raster layer of its own, and that
+    /// layer's id and paint block are published with it. A vector source
+    /// carries `None` — the layers that read it are [`StyleRecord::layers`].
+    pub raster_layer: Option<RasterLayerSpec>,
+}
+
+/// The published raster layer that draws one raster source: the layer id the
+/// document declares and the paint properties it is drawn with, each property
+/// under the name the style specification gives it.
+#[derive(Debug, Clone)]
+pub struct RasterLayerSpec {
+    pub id: String,
+    pub paint: &'static [(&'static str, f64)],
 }
 
 /// The directional light a style's 3D layers are lit by, as the MapLibre
@@ -543,6 +558,13 @@ pub struct TilesetRecord {
     /// the catalog states which layers these are rather than leaving it to a
     /// layer name's spelling.
     pub incident_layers: Vec<String>,
+    /// The side, in pixels, of one tile of this tileset: the size a raster tile
+    /// of it is rendered at and the size a style document declares for a source
+    /// that reads it, so the declared size and the image can never disagree. A
+    /// vector tile carries geometry rather than pixels, so a style document
+    /// declares the size for a raster source alone — a vector tileset still
+    /// carries the grid its geometry is measured on.
+    pub tile_size: u32,
     /// Colours a raster tile from this tileset is drawn with.
     pub palette: Palette,
     /// The bucket `GetTile` reports; `None` falls back to
@@ -1174,6 +1196,7 @@ fn seed_tilesets() -> Vec<TilesetRecord> {
                 ADMIN_LAYER.to_string(),
             ],
             incident_layers: Vec::new(),
+            tile_size: assets::TILE_SIZE,
             palette: basemap_palette.clone(),
             pricing_bucket: Some(PRICING_BUCKET_TILES.to_string()),
             cache_control: "max-age=86400".to_string(),
@@ -1190,6 +1213,7 @@ fn seed_tilesets() -> Vec<TilesetRecord> {
                 TRAFFIC_INCIDENT_LAYER.to_string(),
             ],
             incident_layers: vec![TRAFFIC_INCIDENT_LAYER.to_string()],
+            tile_size: assets::TILE_SIZE,
             palette: basemap_palette,
             pricing_bucket: Some(PRICING_BUCKET_TILES.to_string()),
             cache_control: "max-age=60".to_string(),
@@ -1203,6 +1227,7 @@ fn seed_tilesets() -> Vec<TilesetRecord> {
             max_zoom: 19,
             layers: Vec::new(),
             incident_layers: Vec::new(),
+            tile_size: IMAGERY_TILE_SIZE,
             palette: satellite_palette,
             pricing_bucket: Some(PRICING_BUCKET_TILES.to_string()),
             cache_control: "max-age=86400".to_string(),
@@ -1218,6 +1243,7 @@ fn seed_tilesets() -> Vec<TilesetRecord> {
             incident_layers: Vec::new(),
             // A DEM tile's pixels are elevation, not colour; the palette is
             // carried for uniformity and is unused by the Terrarium encoding.
+            tile_size: assets::TILE_SIZE,
             palette: palette(MapStyleKind::Monochrome, ColorSchemeKind::Light),
             pricing_bucket: Some(PRICING_BUCKET_TILES.to_string()),
             cache_control: "max-age=86400".to_string(),
@@ -1230,7 +1256,7 @@ fn seed_style(style: MapStyleKind, scheme: ColorSchemeKind) -> StyleRecord {
     let variant = VariantKind::Default;
     let mut sources = Vec::new();
     if matches!(style, MapStyleKind::Hybrid | MapStyleKind::Satellite) {
-        sources.push(style_source(SATELLITE_SOURCE, "raster.satellite"));
+        sources.push(imagery_style_source(SATELLITE_SOURCE, "raster.satellite"));
     }
     if !matches!(style, MapStyleKind::Satellite) {
         sources.push(style_source(BASEMAP_SOURCE, "vector.basemap"));
@@ -1398,10 +1424,37 @@ pub fn attribution() -> String {
 /// The highest zoom the vector tilesets have tiles for.
 pub const VECTOR_MAX_ZOOM: u32 = 17;
 
+/// The side, in pixels, of one tile of the published imagery tileset: the size
+/// its tiles are rendered at, which is the `tileSize` the published style
+/// declares for the source that reads it. Photographic imagery is published at
+/// twice the side the base Web Mercator grid is defined in
+/// ([`assets::TILE_SIZE`]), which is the unit the zoom levels stay measured in.
+pub const IMAGERY_TILE_SIZE: u32 = 512;
+
 /// The style-document source name of the vector basemap, and of the satellite
 /// imagery. The basemap is the source a client reads the map itself from.
+///
+/// Both names are published content of the style document — a style layer names
+/// the source it reads, so a renderer resolves the layer only under the name the
+/// published document declares — and are read from the documents the Maps style
+/// endpoint serves rather than from the tileset the source happens to read.
 pub const BASEMAP_SOURCE: &str = "aws";
-pub const SATELLITE_SOURCE: &str = "satellite";
+pub const SATELLITE_SOURCE: &str = "awsImagery";
+
+/// The published style layer that draws the imagery source: its id, and the
+/// raster paint the published document tunes the photography with.
+///
+/// The layer is published content like the source it reads — a client switches
+/// the imagery basemap on by this layer's id, and the paint block is the
+/// brightness, contrast and saturation the published style renders the
+/// photography at — so neither is derived from the source's name.
+pub const SATELLITE_LAYER: &str = "satellite";
+pub const SATELLITE_LAYER_PAINT: &[(&str, f64)] = &[
+    ("raster-brightness-max", 1.0),
+    ("raster-brightness-min", 0.1),
+    ("raster-contrast", 0.05),
+    ("raster-saturation", 0.15),
+];
 
 /// The basemap layer that carries the ground. A style paints it as the
 /// document's `background` layer, which is what lies under everything else.
@@ -1477,6 +1530,19 @@ fn style_source(name: &str, tileset: &str) -> StyleSource {
         name: name.to_string(),
         tileset: tileset.to_string(),
         tile_url_template: assets::tile_url_template(tileset),
+        raster_layer: None,
+    }
+}
+
+/// A source whose tiles ARE the picture, with the published raster layer that
+/// draws it: the imagery source and the `satellite` layer over it.
+fn imagery_style_source(name: &str, tileset: &str) -> StyleSource {
+    StyleSource {
+        raster_layer: Some(RasterLayerSpec {
+            id: SATELLITE_LAYER.to_string(),
+            paint: SATELLITE_LAYER_PAINT,
+        }),
+        ..style_source(name, tileset)
     }
 }
 
@@ -1864,8 +1930,9 @@ const RESTRICTION_SHIELD_BOXES: &[RestrictionShieldBox] = &[
     // published offsets state — the Korean-expressway United States length
     // placard taller and wider still, the United States trailer sign is drawn at
     // the 30 square its European sign uses rather than at the 34 the other
-    // United States placards use, and the weight-per-axle sign is the one
-    // 30-wide sign of the family the index reports taller than that square.
+    // United States placards use, and both weight-per-axle signs are reported
+    // taller than the square their width belongs to: the European one 30 wide
+    // and the United States one 34, each of them 36 tall.
     (Some(ColorSchemeKind::Light), "shield-hgv-length_restriction", 30, 34),
     (Some(ColorSchemeKind::Dark), "shield-hgv-length_restriction", 31, 34),
     (None, "shield-hgv-length_restriction_kpra_usa", 34, 35),
@@ -1874,7 +1941,7 @@ const RESTRICTION_SHIELD_BOXES: &[RestrictionShieldBox] = &[
     (None, "shield-hgv-trailer_restriction", 30, 30),
     (None, "shield-hgv-trailer_restriction_usa", 30, 30),
     (None, "shield-hgv-weight_per_axle_restriction", 30, 36),
-    (None, "shield-hgv-weight_per_axle_restriction_usa", 34, 34),
+    (None, "shield-hgv-weight_per_axle_restriction_usa", 34, 36),
     (None, "shield-hgv-weight_restriction", 30, 30),
     (None, "shield-hgv-weight_restriction_usa", 34, 34),
     (None, "shield-hgv-width_restriction", 30, 30),

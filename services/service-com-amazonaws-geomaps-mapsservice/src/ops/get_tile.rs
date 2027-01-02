@@ -183,61 +183,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let catalog = state.lock();
-        // `Tileset` names one of a closed set this service publishes. A name
-        // outside it is a field validation failure, not a missing resource: no
-        // amount of waiting makes an unlisted tileset appear, and the refusal is
-        // what tells the caller which names exist.
-        let Some(tileset) = catalog.tilesets.get(&input.tileset) else {
-            let published: Vec<String> = catalog.tilesets.keys().cloned().collect();
-            return Err(refuse(validation::field_validation_failed(
-                "Tileset",
-                validation::one_of("Tileset", &published),
-            )));
+        // Everything the catalog decides is read inside this block, so the
+        // service's one shared lock is released before the render below: a
+        // guard may not be held across an await, and the render runs on another
+        // thread.
+        let (record, pricing_bucket, coord, additional) = {
+            let catalog = state.lock();
+            // `Tileset` names one of a closed set this service publishes. A name
+            // outside it is a field validation failure, not a missing resource: no
+            // amount of waiting makes an unlisted tileset appear, and the refusal is
+            // what tells the caller which names exist.
+            let Some(tileset) = catalog.tilesets.get(&input.tileset) else {
+                let published: Vec<String> = catalog.tilesets.keys().cloned().collect();
+                return Err(refuse(validation::field_validation_failed(
+                    "Tileset",
+                    validation::one_of("Tileset", &published),
+                )));
+            };
+
+            let z = parse_coordinate("Z", &input.z).map_err(refuse)?;
+            let x = parse_coordinate("X", &input.x).map_err(refuse)?;
+            let y = parse_coordinate("Y", &input.y).map_err(refuse)?;
+            if z < tileset.min_zoom || z > tileset.max_zoom {
+                // The zoom the request addressed is outside the pyramid the
+                // addressed tileset serves. The sentence names the MEMBER and the
+                // interval its value had to land in — the tileset is what narrowed
+                // the interval, not what the caller got wrong.
+                return Err(refuse(validation::field_validation_failed(
+                    "Z",
+                    validation::between("Z", tileset.min_zoom, tileset.max_zoom),
+                )));
+            }
+            // A zoom level is a 2^z by 2^z grid of tiles, so the highest tile a
+            // coordinate may address on either axis is one less than that.
+            let axis = TileCoord::axis_tiles(z);
+            for (name, value) in [("X", x), ("Y", y)] {
+                if u64::from(value) >= axis {
+                    return Err(refuse(validation::field_validation_failed(
+                        name,
+                        validation::tile_axis_out_of_range(name, axis.saturating_sub(1)),
+                    )));
+                }
+            }
+
+            let additional = input.additional_features.clone().unwrap_or_default();
+            for feature in &additional {
+                if assets::additional_feature_layer(feature).is_none() {
+                    return Err(refuse(validation::field_validation_failed(
+                        "AdditionalFeatures",
+                        validation::enumerated_value("AdditionalFeatures", "TileAdditionalFeature"),
+                    )));
+                }
+            }
+
+            // The record is read out and the guard released: the catalog lock is
+            // this service's one shared lock, so it is held only for the read.
+            let record = tileset.clone();
+            let pricing_bucket = catalog.pricing_bucket(record.pricing_bucket.as_ref());
+            (record, pricing_bucket, TileCoord { z, x, y }, additional)
         };
 
-        let z = parse_coordinate("Z", &input.z).map_err(refuse)?;
-        let x = parse_coordinate("X", &input.x).map_err(refuse)?;
-        let y = parse_coordinate("Y", &input.y).map_err(refuse)?;
-        if z < tileset.min_zoom || z > tileset.max_zoom {
-            // The zoom the request addressed is outside the pyramid the
-            // addressed tileset serves. The sentence names the MEMBER and the
-            // interval its value had to land in — the tileset is what narrowed
-            // the interval, not what the caller got wrong.
-            return Err(refuse(validation::field_validation_failed(
-                "Z",
-                validation::between("Z", tileset.min_zoom, tileset.max_zoom),
-            )));
-        }
-        // A zoom level is a 2^z by 2^z grid of tiles, so the highest tile a
-        // coordinate may address on either axis is one less than that.
-        let axis = TileCoord::axis_tiles(z);
-        for (name, value) in [("X", x), ("Y", y)] {
-            if u64::from(value) >= axis {
-                return Err(refuse(validation::field_validation_failed(
-                    name,
-                    validation::tile_axis_out_of_range(name, axis.saturating_sub(1)),
-                )));
+        // Building a tile is a pixel (or feature) write per cell of the
+        // tileset's own grid with no await point in it — the imagery tileset's
+        // grid is the widest — so it runs on the blocking pool rather than
+        // occupying an async worker for the whole render, exactly as the static
+        // map's renderer does.
+        let rendered = record.clone();
+        let body = match tokio::task::spawn_blocking(move || {
+            assets::tile_bytes(&rendered, coord, &additional)
+        })
+        .await
+        {
+            Ok(body) => body,
+            Err(error) => {
+                return Err(GetTileErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: format!("rendering the tile failed: {error}"),
+                    },
+                )
+                .into())
             }
-        }
-
-        let additional = input.additional_features.clone().unwrap_or_default();
-        for feature in &additional {
-            if assets::additional_feature_layer(feature).is_none() {
-                return Err(refuse(validation::field_validation_failed(
-                    "AdditionalFeatures",
-                    validation::enumerated_value("AdditionalFeatures", "TileAdditionalFeature"),
-                )));
-            }
-        }
-
-        // Render outside the critical section: the catalog lock is this
-        // service's one shared lock, so it is held only to read the record.
-        let record = tileset.clone();
-        let pricing_bucket = catalog.pricing_bucket(record.pricing_bucket.as_ref());
-        drop(catalog);
-
-        let body = assets::tile_bytes(&record, TileCoord { z, x, y }, &additional);
+        };
         Ok(GetTileOutput {
             pricing_bucket,
             content_type: Some(record.content_type.clone()),

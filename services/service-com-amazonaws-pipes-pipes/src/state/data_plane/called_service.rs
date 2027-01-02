@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn a_refusal_is_attributed_to_the_service_that_answered_it() {
         // (case, the called service, its namespace, its name in a sentence, the SDK's name)
-        let rows: [(&str, Called, &str, &str, &str); 8] = [
+        let rows = [
             ("step functions", STATES, "states", "States", "Sfn"),
             ("lambda", LAMBDA, "lambda", "Lambda", "Lambda"),
             ("amazon sqs", SQS, "sqs", "Sqs", "Sqs"),

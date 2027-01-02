@@ -4,27 +4,25 @@
 //! the expression INSIDE it, end to end over the wire (the same `MultiServiceRouter` the
 //! emulator boots, through the harness in `canary_lifecycle`).
 //!
-//! `pattern_requirement_wording.rs` owns the rule itself — a refusal names the expression
-//! this service's request validator publishes, the declared one with the model's whole-value
-//! pair dropped — and pins it over both modelled error families, every binding and values
-//! that break the declared expression at its ENDS. This suite extends it along two axes that
-//! one does not reach:
+//! `pattern_requirement_wording.rs` owns the rule itself — a refusal names the expression the
+//! model declares, character for character, with the whole-value pair it wrote around it —
+//! and pins it over both modelled error families, every binding and values that break the
+//! declared expression at its ENDS. This suite extends it along two axes that one does not
+//! reach:
 //!
 //! 1. **The whole family.** All three tagging operations — `TagResource`, `UntagResource` and
 //!    the reader `ListTagsForResource`, the three the model declares the
 //!    `BadRequestException` family for and no `ValidationException`
-//!    (`smithy_query(query="digest")`) — state the published expression for the same member.
+//!    (`smithy_query(query="digest")`) — state the declared expression for the same member.
 //! 2. **A value that misses the expression inside it.** An ARN that is well formed and fails
 //!    on one INNER part of `ResourceArn`'s expression — another service's namespace, a
 //!    resource type its `(canary|group)` alternation does not admit, an account that is not
 //!    twelve digits, a Region in the wrong shape, a name segment outside the charset of its
-//!    last run — is refused with the same published expression, so the rendering does not
-//!    depend on where in the value the match failed.
+//!    last run — is refused with the same expression, so the rendering does not depend on
+//!    where in the value the match failed.
 //!
 //! The expression is read out of the model this crate ships
-//! (`canary_lifecycle::declared_pattern`) and the published form comes from
-//! `service_common::validation::unanchored`, this tree's one rendering of that drop, so
-//! nothing here restates either the model's rule or the drop.
+//! (`canary_lifecycle::declared_pattern`), so nothing here restates the model's rule.
 
 use serde_json::json;
 
@@ -84,18 +82,17 @@ fn request(operation: &str, arn: &str) -> (&'static str, String, Option<serde_js
 }
 
 #[tokio::test]
-async fn every_tagging_operation_states_the_published_expression_for_a_value_failing_inside_it() {
+async fn every_tagging_operation_states_the_declared_expression_for_a_value_failing_inside_it() {
     let aws = Synthetics::new(REGION);
 
     let declared = declared_pattern("ResourceArn");
     // The rows prove something only if the model's own expression carries the whole-value
-    // pair: that pair is what the published rendering drops.
+    // pair: that pair is what the requirement has to keep.
     assert!(
         declared.starts_with('^') && declared.ends_with('$'),
         "case ResourceArn: the modelled pattern {declared:?} is not anchored, so this suite \
          asserts nothing"
     );
-    let published = service_common::validation::unanchored(&declared);
 
     for (operation, modelled_method) in TAGGING_OPERATIONS {
         for (missed, arn) in arns_failing_inside() {
@@ -117,7 +114,7 @@ async fn every_tagging_operation_states_the_published_expression_for_a_value_fai
                 "case {case}: expected x-amzn-errortype: ValidationException, got {:?}",
                 answer.error_code
             );
-            let expected = one_violation(&arn, "resourceArn", &pattern_requirement(&published));
+            let expected = one_violation(&arn, "resourceArn", &pattern_requirement(&declared));
             assert_eq!(
                 answer.at("Message").as_str(),
                 Some(expected.as_str()),

@@ -79,16 +79,20 @@
 //!
 //! Four parts of that rendering are not the framework's own text, and each is a rule of the
 //! validator every request of this service passes through rather than a property of one
-//! member or one operation. None of them is spelled here: each is a call into this tree's
-//! one home for it.
+//! member or one operation. Three of them are a call into this tree's one home for that
+//! rendering; the fourth — which expression a `@pattern` requirement quotes — is a choice
+//! about what this service ADVERTISES, so it is stated here, once, as
+//! [`declared_expression`], and nothing about any constraint is restated beside it.
 //!
-//! 1. **A `@pattern` requirement names the expression the validator PUBLISHES** — the
-//!    declared one with the model's whole-value `^` / `$` pair dropped, since a Smithy
-//!    `@pattern` is a find and that pair is the model's wrapping rather than part of the
-//!    grammar a value has to satisfy. The drop is
-//!    [`service_common::validation::unanchored`]. Nothing about ENFORCEMENT changes: the
-//!    walk always evaluates the declared, anchored expression, so the set of values this
-//!    service accepts is exactly the model's.
+//! 1. **A `@pattern` requirement names the expression the MODEL declares** — character for
+//!    character, the whole-value `^` / `$` pair included, because the requirement a refusal
+//!    states is the constraint the request was held to, and that constraint is the
+//!    `@pattern` trait as written. The rendering is [`declared_expression`]. A client that
+//!    lifts the expression out of the message therefore re-derives the very check this
+//!    service ran: quoting it without the pair would advertise a FIND where a whole-value
+//!    match was enforced, a rule strictly weaker than the one the refusal came from — so a
+//!    client re-testing the refused value against the quoted expression would find it
+//!    valid.
 //! 2. **A clause quotes the whole value the caller submitted**, where the framework's walk
 //!    stores a byte-bounded elision of it with a `... [<n> bytes]` marker no service emits.
 //!    The restoration, and the bounds it holds itself to, are
@@ -104,9 +108,9 @@
 //!    and the set is read off the operation's input schema
 //!    ([`service_common::validation_message::element_constraint_set`]) — the refusal carries
 //!    only what failed, so a set read off the violations would be missing what the value
-//!    satisfied. The expressions inside that set are the MODEL's own, anchors included:
-//!    rule 1 is how the validator publishes a member's own requirement, while the nested set
-//!    states each element constraint as declared.
+//!    satisfied. The expressions inside that set are the MODEL's own, anchors included —
+//!    the same rendering rule 1 states, so a member's own requirement and an element's
+//!    inside a nested set quote one expression.
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -116,8 +120,8 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse}
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::Violation;
 use service_common::validation::{
-    modelled_instant, refusing_violations_with_rendered_collections_over, unanchored,
-    PrintedStructures, SubmittedEcho,
+    modelled_instant, refusing_violations_with_rendered_collections_over, PrintedStructures,
+    SubmittedEcho,
 };
 use service_common::validation_message::{
     aws_validation_refusal_over_collections_stating_quoting, element_constraint_set,
@@ -147,6 +151,18 @@ const VALIDATION_EXCEPTION_CODE: &str = "ValidationException";
 /// the model admits. A constant of the model, never one the request chooses — and the bytes
 /// such a walk may hold are bounded by `service_common::validation` either way.
 const MAX_RECORDED_POSITIONS: usize = 2048;
+
+/// The expression a `@pattern` requirement names: the one the MODEL declares, character for
+/// character, whatever it holds and whatever pair of anchors the model wrote around it.
+///
+/// The rendering this service's refusals take (the module header's rule 1). It is the
+/// identity on the trait's text, written out as a named function rather than inlined at the
+/// call so the rule has one home and one name: the alternative renderings the tree offers
+/// beside it ([`service_common::validation`] holds a family of anchor drops) are choices
+/// about what a service ADVERTISES, and this service advertises the constraint it enforces.
+fn declared_expression(regex: &str) -> String {
+    regex.to_string()
+}
 
 /// The `com-amazonaws-synthetics-synthetics` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -384,8 +400,8 @@ fn stated_message(
     aws_validation_refusal_over_collections_stating_quoting(
         &Refusal::Invalid(quoted),
         &schemas,
-        // A member's own requirement names the expression this validator publishes.
-        unanchored,
+        // A member's own requirement names the expression the model declares.
+        declared_expression,
         // A clause stated at a collection member quotes the collection the request sent.
         |collection| collections.get(collection).cloned(),
         // The set nested in such a clause states each element constraint as the MODEL
@@ -526,27 +542,30 @@ mod tests {
         }
     }
 
-    /// A MEMBER's own `@pattern` requirement names the expression this validator publishes:
-    /// the declared one with the model's whole-value pair dropped.
+    /// A MEMBER's own `@pattern` requirement names the expression the MODEL declares,
+    /// character for character.
     ///
-    /// The rows are the forms a declared expression takes — with the pair, with a dollar the
-    /// expression escapes before it, with one end anchored only, and with neither — because
-    /// the DROP itself is [`service_common::validation::unanchored`]'s, which has its own
-    /// table beside it; these rows pin that this validator reaches it for every expression
-    /// and whatever member broke it.
+    /// The rows are the forms a declared expression takes — with the whole-value pair, with
+    /// a dollar the expression escapes before it, with one end anchored only, with neither,
+    /// and with an alternation whose branches carry anchors of their own — the forms a
+    /// rendering that reached into the text would each treat differently; here every one of
+    /// them is quoted as written, whatever member broke it.
     #[test]
-    fn a_member_requirement_names_the_expression_this_validator_publishes() {
-        let cases: [(&str, &str, &str); 4] = [
-            ("the whole-value pair", r"^[0-9a-z_\-]+$", r"[0-9a-z_\-]+"),
-            // An escaped dollar is a literal dollar the value has to contain, so the pair
-            // is the one that follows it.
-            ("an escaped dollar, then the pair", r"^price\$$", r"price\$"),
-            // One end only is a different expression, not an anchored spelling of this one,
-            // so the shared rule leaves it alone.
+    fn a_member_requirement_names_the_expression_the_model_declares() {
+        let cases: [(&str, &str, &str); 5] = [
+            (
+                "the whole-value pair",
+                r"^[0-9a-z_\-]+$",
+                r"^[0-9a-z_\-]+$",
+            ),
+            // An escaped dollar is a literal dollar the value has to contain, and the pair
+            // that follows it stays as well.
+            ("an escaped dollar, then the pair", r"^price\$$", r"^price\$$"),
             ("anchored at the start only", r"^arn:aws:", r"^arn:aws:"),
             ("anchored at neither end", r"[a-z]+", r"[a-z]+"),
+            ("branches anchored of their own", "(^a$)|(^b$)", "(^a$)|(^b$)"),
         ];
-        for (case, declared, published) in cases {
+        for (case, declared, quoted) in cases {
             let message = stated(
                 vec![violation(
                     "name",
@@ -557,7 +576,7 @@ mod tests {
             );
             let expected = format!(
                 "1 validation error detected: Value 'BAD NAME' at 'name' failed to satisfy \
-                 constraint: Member must satisfy regular expression pattern: {published}"
+                 constraint: Member must satisfy regular expression pattern: {quoted}"
             );
             assert_eq!(
                 message, expected,
@@ -568,8 +587,8 @@ mod tests {
 
     /// A constraint broken by one of a LIST's elements is stated at the list member, quoting
     /// the collection the request carried and nesting the element shape's whole declared set
-    /// — whose expressions stay as the MODEL writes them, where a member's own requirement
-    /// drops the pair.
+    /// — whose expressions stay as the MODEL writes them, exactly as a member's own
+    /// requirement does.
     ///
     /// Two offending elements of one list, and two constraints of one element, are therefore
     /// one validation error about one member, which the second row pins.
@@ -622,10 +641,11 @@ mod tests {
         }
     }
 
-    /// A member's own requirement names the published expression, and nothing of the message
-    /// states the declared one: the two renderings are not interchangeable.
+    /// A member's own requirement ENDS with the declared expression, so the anchors the
+    /// model writes reach the client: the clause states the whole-value grammar the value
+    /// was held to rather than the find inside it.
     #[test]
-    fn a_member_requirement_states_no_declared_expression() {
+    fn a_member_requirement_keeps_the_anchors_the_model_declares() {
         let message = stated(
             vec![violation(
                 "name",
@@ -634,12 +654,10 @@ mod tests {
             )],
             &HashMap::new(),
         );
+        let tail = format!("pattern: {UPDATE_CANARY_NAME_PATTERN}");
         assert!(
-            message.contains(&service_common::validation::unanchored(
-                UPDATE_CANARY_NAME_PATTERN
-            )) && !message.contains(UPDATE_CANARY_NAME_PATTERN),
-            "case update-canary-name: expected the published expression and not the declared \
-             one, got {message:?}"
+            message.ends_with(&tail),
+            "case update-canary-name: expected the clause to end {tail:?}, got {message:?}"
         );
     }
 

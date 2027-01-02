@@ -15,14 +15,13 @@
 //!    modelled maximum are served, and only a value past the service's own ceiling of 1000
 //!    is refused — naming the member `maxResults` and that ceiling.
 //!
-//! 3. **A `@pattern` requirement, as this service's request validator PUBLISHES it.** The
-//!    recorded service quotes the expression with the model's whole-value `^` / `$` pair
-//!    dropped, because a Smithy `@pattern` is a find and that pair is the model's wrapping
-//!    rather than part of the grammar a value has to satisfy. What the service ACCEPTS is
-//!    unchanged: the total match is still enforced. The rule belongs to the validator in
-//!    front of every operation rather than to any one of them, so the rows below span both
-//!    modelled error families, several operations, and body, URI-label and query-string
-//!    members — with a URI label from each family.
+//! 3. **A `@pattern` requirement, as this service's request validator STATES it.** The
+//!    recorded service quotes the expression the model declares, character for character,
+//!    with the whole-value `^` / `$` pair it wrote around it — the constraint the request
+//!    was held to. What the service ACCEPTS is that same total match. The rule belongs to
+//!    the validator in front of every operation rather than to any one of them, so the rows
+//!    below span both modelled error families, several operations, and body, URI-label and
+//!    query-string members — with a URI label from each family.
 //!
 //! Every modelled constraint quoted here is read with
 //! `smithy_query(query="operation",operation="…",model_path="services/service-com-amazonaws-synthetics-synthetics/smithy-model/com-amazonaws-synthetics-synthetics.json")`.
@@ -247,13 +246,12 @@ struct PatternCase {
     shape: &'static str,
 }
 
-/// A `@pattern` requirement names the expression this service's request validator publishes:
-/// the declared one with the model's whole-value pair dropped
-/// ([`service_common::validation::unanchored`]). The rows span both modelled error families,
+/// A `@pattern` requirement names the expression the MODEL declares: character for
+/// character, the whole-value pair included. The rows span both modelled error families,
 /// several operations and every binding — including a URI label from each family, so the
 /// rendering is neither the operation's nor the binding's.
 #[tokio::test]
-async fn a_reported_pattern_is_the_expression_this_validator_publishes() {
+async fn a_reported_pattern_is_the_expression_the_model_declares() {
     let aws = Synthetics::new("us-east-1");
 
     let cases = vec![
@@ -382,13 +380,12 @@ async fn a_reported_pattern_is_the_expression_this_validator_publishes() {
     {
         let declared = declared_pattern(shape);
         // The row proves something only if the model's own expression CARRIES the
-        // whole-value pair: that pair is what the published rendering drops.
+        // whole-value pair: that pair is what the requirement has to keep.
         assert!(
             declared.starts_with('^') && declared.ends_with('$'),
             "case {case}: the modelled pattern {declared:?} is not anchored, so this row \
              asserts nothing"
         );
-        let stated = service_common::validation::unanchored(&declared);
 
         let answer = aws.call(method, &path, body).await;
         assert_eq!(
@@ -402,7 +399,7 @@ async fn a_reported_pattern_is_the_expression_this_validator_publishes() {
             "case {case}: expected x-amzn-errortype: ValidationException, got {:?}",
             answer.error_code
         );
-        let expected = one_violation(value, member_path, &pattern_requirement(&stated));
+        let expected = one_violation(value, member_path, &pattern_requirement(&declared));
         assert_eq!(
             answer.at("Message").as_str(),
             Some(expected.as_str()),

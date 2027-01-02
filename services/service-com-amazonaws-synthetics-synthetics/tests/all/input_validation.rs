@@ -29,8 +29,8 @@
 //!    element shape's WHOLE declared constraint set nested inside
 //!    `Member must satisfy constraint: [ … ]` — so two offending elements of one list, and
 //!    two constraints of one element, are one validation error about one member — and the
-//!    expressions inside that set are the model's own, where a MEMBER's own `@pattern`
-//!    requirement states the one this validator publishes
+//!    expressions inside that set are the model's own, exactly as a MEMBER's own `@pattern`
+//!    requirement states the model's own
 //!    (`tests/all/pattern_requirement_wording.rs` owns that half).
 //!
 //! Every constraint quoted below is the model's own, read with
@@ -46,8 +46,7 @@ use super::canary_lifecycle::{
 use crate::group_membership::CANARY_NOT_FOUND;
 
 /// `CanaryName`'s `@pattern` (`CreateCanary$Name`, `GetCanary$Name`), as the model
-/// DECLARES it. Every refusal below quotes the expression this service's request validator
-/// PUBLISHES instead — the declared one with the whole-value `^` / `$` pair dropped — see
+/// DECLARES it — which is also what every refusal below quotes, anchors included; see
 /// `tests/all/pattern_requirement_wording.rs`, which owns that rule.
 const CANARY_NAME_PATTERN: &str = r"^[0-9a-z_\-]+$";
 
@@ -84,11 +83,9 @@ fn envelope(clauses: &[String]) -> String {
 }
 
 /// The requirement clause this service's request validator states for a member's own
-/// `@pattern`: the expression it PUBLISHES, which is the declared one with the model's
-/// whole-value pair dropped (`service_common::validation::unanchored`, the tree's one
-/// reading of that rule).
+/// `@pattern`: the expression the MODEL declares, character for character.
 fn pattern_requirement(declared: &str) -> String {
-    pattern_clause(&service_common::validation::unanchored(declared))
+    pattern_clause(declared)
 }
 
 fn min_length_requirement(min: u32) -> String {
@@ -507,7 +504,7 @@ fn visual_reference_record(base_canary_run_id: &str, browser_type: &str) -> Stri
 /// The requirement a clause stated at `RemoveReplicaLocations` nests: `Location`'s whole
 /// declared constraint set (`@length 1..20` and its `@pattern`, read with
 /// `smithy_query(query="shape",shape="Location")`), with the expression as the MODEL writes
-/// it — the one place a refusal of this service quotes a pattern with its anchors.
+/// it — the same way a member's own requirement states one.
 fn location_element_set() -> String {
     format!(
         "Member must satisfy constraint: [Member must have length less than or equal to 20, \

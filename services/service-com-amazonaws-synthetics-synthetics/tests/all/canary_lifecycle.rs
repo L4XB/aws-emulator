@@ -351,9 +351,9 @@ where
 ///
 /// `pub(crate)` for the same reason as the harness above: every suite that asserts on a
 /// constraint refusal needs the model's own expression, and reading it here is what keeps a
-/// suite from writing a re-spelled copy of it. What a refusal QUOTES is this expression put
-/// through `service_common::validation::unanchored`, the tree's one rendering of that rule,
-/// which each suite calls directly.
+/// suite from writing a re-spelled copy of it. What a refusal QUOTES is this expression
+/// itself, character for character — the rule `tests/all/pattern_requirement_wording.rs`
+/// owns.
 pub(crate) fn declared_pattern(shape: &str) -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),

@@ -4562,6 +4562,8 @@ mod analytics_document;
 // The schema an `AccessControlPolicy` document has to validate against before any of it is
 // read.
 mod acl_document;
+// Successful whole-object downloads in the local access-log fixture.
+mod access_logging;
 // The schema an `OwnershipControls` document has to validate against before any of it is
 // read.
 mod ownership_controls_document;

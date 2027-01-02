@@ -472,3 +472,54 @@ async fn a_kinesis_mapping_invokes_its_function_with_the_records_it_read() {
         );
     }
 }
+
+/// A record reported in the middle already reached the function in the first
+/// invocation. Check the same finite budget at the head and behind a good
+/// prefix. A new record after exhaustion must have its own budget.
+#[tokio::test]
+async fn a_checkpoint_inside_a_batch_does_not_grant_an_extra_retry() {
+    for retries in [0_u32, 1, 2] {
+        for prefix in [false, true] {
+            let router = emulator();
+            let case = format!("suffix-{prefix}-{retries}");
+            let stream = format!("stream-{case}");
+            let function = format!("function-{case}");
+            let arn = given_stream(&router, &case, &stream, 1).await;
+            given_handler_function(&router, &case, &function, &arn).await;
+            let mut messages = vec![POISON, "after"];
+            if prefix {
+                messages.insert(0, "before");
+            }
+            // Populate before enabling the mapping to avoid a producer/reader race.
+            put_payloads(&router, &case, &stream, &messages, true).await;
+            let request = json!({
+                "FunctionName": function, "EventSourceArn": arn, "StartingPosition": TRIM_HORIZON,
+                "BatchSize": 10, "Enabled": true, "MaximumRetryAttempts": retries,
+                "FunctionResponseTypes": [REPORT_BATCH_ITEM_FAILURES]
+            });
+            let (status, created) = lambda(&router, "POST", MAPPINGS_URI, &request).await;
+            assert_eq!(status, 202, "{case}: {created}");
+            let id = created["UUID"].as_str().expect("mapping id");
+            results_until(&router, &case, id, RESULT_FUNCTION_CALL_FAILED).await;
+            let expected = 1.0 + f64::from(retries);
+            let deadline = Instant::now() + BUDGET;
+            while invocation_count(&router, &case, &function).await < expected {
+                assert!(
+                    Instant::now() < deadline,
+                    "{case}: retry budget was not used"
+                );
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
+            // The late record cannot have been read with the original batch.
+            // If the previous attempt still needs committing, that attempt
+            // must keep its original size and must eventually release it.
+            put_payloads(&router, &case, &stream, &["late"], true).await;
+            results_until(&router, &case, id, RESULT_OK).await;
+            assert_eq!(
+                invocation_count(&router, &case, &function).await,
+                expected + 1.0,
+                "{case}"
+            );
+        }
+    }
+}

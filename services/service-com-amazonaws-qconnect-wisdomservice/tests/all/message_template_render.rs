@@ -22,6 +22,10 @@
 //!   carries its keys itself, and the structured categories name theirs by member, qualified
 //!   by the category — asserted over EVERY member the model declares on each of the three
 //!   structured categories, not only the ones a single request names;
+//! * a placeholder names that attribute either bare or ROOTED at the `attributes` object the
+//!   value is carried in (`{{Attributes.Customer.FirstName}}`), and a value reached through a
+//!   list is named by its path with the index written bracketed or bare; both spellings fill
+//!   from the same attribute, with the value in full however long it is;
 //! * a label's version qualifier selects WHICH copy is rendered: `$LATEST` (the default)
 //!   renders the working copy, a number renders the snapshot published under it and
 //!   `$ACTIVE_VERSION` the activated one, so a later write to the working copy cannot change
@@ -750,6 +754,208 @@ async fn every_attribute_the_model_declares_fills_the_variable_of_its_own_name()
             "case {category:?}: expected the map key to fill the variable of its own name, got \
              {:?}",
             reply.string("/content/sms/body/plainText/content")
+        );
+    }
+}
+
+/// One row of the attribute-name table: the body the template is created with, the
+/// attributes the render carries, the body it must answer with and the keys it must report.
+struct NameCase {
+    label: String,
+    body: String,
+    attributes: Value,
+    rendered: String,
+    not_interpolated: Vec<String>,
+}
+
+/// The rule: a placeholder names the attribute whose value fills it, and names it either
+/// bare or rooted at the `attributes` object the value is carried in — both spellings name
+/// the SAME attribute, so both are substituted, with the value in full however long it is,
+/// and only a key NOTHING fills is reported in `attributesNotInterpolated`.
+///
+/// The rows differ along what the rule generalises over: the spelling (rooted, bare, a
+/// bracketed or bare list index), the attribute category the value comes from, the depth of
+/// the path it is reached by, the length of the value (up to the published bound of one
+/// attribute value), and whether anything fills the key at all.
+#[tokio::test]
+async fn a_placeholder_rooted_at_the_attributes_object_fills_from_the_same_attribute() {
+    let emulator = Emulator::new();
+    let knowledge_base_id = knowledge_base(&emulator, "render-attribute-names").await;
+
+    // The longest value one attribute may carry, which one substitution must put into the
+    // rendered content in full.
+    let longest = {
+        let unit = "1 Example Street ";
+        let mut value = unit.repeat(ATTRIBUTE_VALUE_MAX / unit.len() + 1);
+        value.truncate(ATTRIBUTE_VALUE_MAX);
+        value
+    };
+    // Two recommendations, so a path that addresses the second entry cannot pass by
+    // reading the first.
+    let recommendations = json!({
+        "customerProfileAttributes": {
+            "recommendations": [
+                { "catalogItem": { "id": "SKU-1", "name": "Rain jacket", "attributes": { "colour": "green" } } },
+                { "score": 0.5, "catalogItem": { "link": "https://example.test/items/2" } },
+            ],
+        }
+    });
+
+    let cases = vec![
+        NameCase {
+            label: "a customer-profile member rooted at the attributes object".to_string(),
+            body: "Hello {{Attributes.Customer.FirstName}}, your picks are ready".to_string(),
+            attributes: json!({ "customerProfileAttributes": { "firstName": "Jane" } }),
+            rendered: "Hello Jane, your picks are ready".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "the same member written bare".to_string(),
+            body: "Hello {{Customer.FirstName}}, your picks are ready".to_string(),
+            attributes: json!({ "customerProfileAttributes": { "firstName": "Jane" } }),
+            rendered: "Hello Jane, your picks are ready".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "a rooted member whose value is as long as the model admits".to_string(),
+            body: "Your parcel goes to {{Attributes.Customer.ShippingAddress3}} today."
+                .to_string(),
+            attributes: json!({
+                "customerProfileAttributes": { "shippingAddress3": longest.clone() }
+            }),
+            rendered: format!("Your parcel goes to {longest} today."),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "a rooted agent member".to_string(),
+            body: "I am {{Attributes.Agent.FirstName}} {{Attributes.Agent.LastName}}.".to_string(),
+            attributes: json!({
+                "agentAttributes": { "firstName": "Ada", "lastName": "Lovelace" }
+            }),
+            rendered: "I am Ada Lovelace.".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "a rooted system member reached through its endpoint".to_string(),
+            body: "We will call {{Attributes.System.CustomerEndpoint.Address}}.".to_string(),
+            attributes: json!({
+                "systemAttributes": { "customerEndpoint": { "address": "+15550100" } }
+            }),
+            rendered: "We will call +15550100.".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "a custom attribute key rooted at the attributes object".to_string(),
+            body: "Order {{Attributes.orderId}} ships today.".to_string(),
+            attributes: json!({ "customAttributes": { "orderId": "A-1" } }),
+            rendered: "Order A-1 ships today.".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "a case attribute key".to_string(),
+            body: "Case {{caseId}} is open.".to_string(),
+            attributes: json!({ "caseAttributes": { "caseId": "C-9" } }),
+            rendered: "Case C-9 is open.".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "a calculated customer-profile attribute key".to_string(),
+            body: "You have spent {{lifetimeSpend}}.".to_string(),
+            attributes: json!({
+                "customerProfileAttributes": { "calculatedAttributes": { "lifetimeSpend": "42" } }
+            }),
+            rendered: "You have spent 42.".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "a recommendation's catalog item, index written bracketed".to_string(),
+            body: "{{Attributes.Customer.Recommendations.[0].CatalogItem.Name}} \
+                   ({{Attributes.Customer.Recommendations.[0].CatalogItem.Id}}, \
+                   {{Attributes.Customer.Recommendations.[0].CatalogItem.Attributes.colour}})"
+                .to_string(),
+            attributes: recommendations.clone(),
+            rendered: "Rain jacket (SKU-1, green)".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "the second recommendation's catalog item, index written bare".to_string(),
+            body: "See {{Customer.Recommendations.1.CatalogItem.Link}}".to_string(),
+            attributes: recommendations.clone(),
+            rendered: "See https://example.test/items/2".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "an index written onto the member that holds the list".to_string(),
+            body: "See {{Attributes.Customer.Recommendations[1].CatalogItem.Link}}".to_string(),
+            attributes: recommendations.clone(),
+            rendered: "See https://example.test/items/2".to_string(),
+            not_interpolated: Vec::new(),
+        },
+        NameCase {
+            label: "a bracketed segment that is not a list index".to_string(),
+            body: "Hello {{Attributes.[Customer].FirstName}}".to_string(),
+            attributes: json!({ "customerProfileAttributes": { "firstName": "Jane" } }),
+            // Only a list index is read out of its brackets, so this key names an attribute
+            // nothing supplies: the placeholder stands and the key is reported.
+            rendered: "Hello {{Attributes.[Customer].FirstName}}".to_string(),
+            not_interpolated: vec!["Attributes.[Customer].FirstName".to_string()],
+        },
+        NameCase {
+            label: "a rooted key nothing fills".to_string(),
+            body: "Hello {{Attributes.Customer.LastName}}, I am {{Attributes.Agent.FirstName}}."
+                .to_string(),
+            attributes: json!({ "customerProfileAttributes": { "firstName": "Jane" } }),
+            rendered: "Hello {{Attributes.Customer.LastName}}, I am {{Attributes.Agent.FirstName}}."
+                .to_string(),
+            not_interpolated: vec![
+                "Attributes.Customer.LastName".to_string(),
+                "Attributes.Agent.FirstName".to_string(),
+            ],
+        },
+    ];
+
+    for (index, case) in cases.into_iter().enumerate() {
+        let case_label = case.label;
+        let message_template_id = message_template(
+            &emulator,
+            &knowledge_base_id,
+            &format!("attribute-name-{index}"),
+            "SMS",
+            Some(sms_content(&case.body)),
+            None,
+        )
+        .await;
+        let reply = render(
+            &emulator,
+            &knowledge_base_id,
+            &message_template_id,
+            case.attributes,
+        )
+        .await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case_label:?}: expected HTTP 200, got HTTP {} with body {}",
+            reply.status, reply.body
+        );
+        let rendered = reply.string("/content/sms/body/plainText/content");
+        assert_eq!(
+            rendered.len(),
+            case.rendered.len(),
+            "case {case_label:?}: expected a {}-byte rendered body, got {} bytes",
+            case.rendered.len(),
+            rendered.len()
+        );
+        assert_eq!(
+            rendered, case.rendered,
+            "case {case_label:?}: expected the rendered body {:?}, got {rendered:?}",
+            case.rendered
+        );
+        assert_eq!(
+            not_interpolated(&reply),
+            case.not_interpolated,
+            "case {case_label:?}: expected the unresolved keys {:?}, got {:?}",
+            case.not_interpolated,
+            not_interpolated(&reply)
         );
     }
 }

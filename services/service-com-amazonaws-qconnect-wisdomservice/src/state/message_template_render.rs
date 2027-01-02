@@ -6,17 +6,21 @@
 //!
 //! A template variable is written `{{<attribute key>}}` in the template's content, and the
 //! values that fill it come from two places: the `attributes` object the render request
-//! carries, and the `defaultAttributes` the template was created with. What a render
-//! answers with is therefore derived entirely from those two objects and the stored
-//! content — "if the attribute value is neither provided in the attribute request parameter
-//! nor the default attribute of the message template, the rendered message content will
-//! keep the variable placeholder as it is and return the attribute keys that are missing"
+//! carries, and the `defaultAttributes` the template was created with. The key names the
+//! attribute whose value fills the variable, either bare (`Customer.FirstName`) or rooted at
+//! the attributes object the value is carried in (`Attributes.Customer.FirstName`) — both
+//! name the same attribute. What a render answers with is therefore derived entirely from
+//! those two objects and the stored content — "if the attribute value is neither provided in
+//! the attribute request parameter nor the default attribute of the message template, the
+//! rendered message content will keep the variable placeholder as it is and return the
+//! attribute keys that are missing"
 //! (`smithy_query(query="operation",operation="RenderMessageTemplate")`).
 //!
 //! Nothing here writes: a render reports what the stored record already says, so two
 //! renders of one template with the same attributes answer alike and neither changes what
 //! a later caller reads.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -24,7 +28,7 @@ use super::*;
 use crate::ops::types::{
     AgentAttributes, CustomerProfileAttributes, EmailHeader, EmailMessageTemplateContent,
     EmailMessageTemplateContentBody, MessageTemplateAttributes,
-    MessageTemplateBodyContentProvider, MessageTemplateContentProvider,
+    MessageTemplateBodyContentProvider, MessageTemplateContentProvider, ProfileRecommendation,
     PushADMMessageTemplateContent, PushAPNSMessageTemplateContent, PushBaiduMessageTemplateContent,
     PushFCMMessageTemplateContent, PushMessageTemplateContent, SMSMessageTemplateContent,
     SMSMessageTemplateContentBody, SystemAttributes, SystemEndpointAttributes,
@@ -34,6 +38,70 @@ use crate::ops::types::{
 /// The delimiters a template variable is written between.
 const PLACEHOLDER_OPEN: &str = "{{";
 const PLACEHOLDER_CLOSE: &str = "}}";
+
+/// The root a placeholder may name the `attributes` object itself under, as in
+/// `{{Attributes.Customer.FirstName}}`: the render request carries every value under one
+/// `attributes` member, so a placeholder may address the value either by its bare
+/// category-qualified name or by that name rooted at the object it comes out of. Both name
+/// the SAME attribute, so both resolve to the same value ([`attribute_name`]).
+const ATTRIBUTES_ROOT: &str = "Attributes.";
+
+/// The brackets one path segment of a placeholder may be written inside, as in
+/// `Recommendations.[0]`: a segment that addresses one entry of a LIST is the entry's
+/// index, and bracketing it is how a path written for a template engine separates an index
+/// from a member name. The brackets are part of the spelling, not of the name.
+const SEGMENT_OPEN: char = '[';
+const SEGMENT_CLOSE: char = ']';
+
+/// One path segment of a placeholder key, with a LIST INDEX read out of its brackets: an
+/// index may be written as its own segment (`Recommendations.[0]`) or onto the member that
+/// holds the list (`Recommendations[0]`), and both address the same entry, so both become
+/// the member followed by the index.
+///
+/// Only a bracketed run of DIGITS is read this way. A bracketed segment that is not one
+/// names an attribute nothing holds — the brackets are part of the name as the content
+/// wrote it — so it stays as written and is reported unresolved rather than resolving to
+/// the member of the same spelling without them.
+fn push_segment(name: &mut String, segment: &str) {
+    let Some((member, bracketed)) = segment.split_once(SEGMENT_OPEN) else {
+        name.push_str(segment);
+        return;
+    };
+    let index = bracketed
+        .strip_suffix(SEGMENT_CLOSE)
+        .filter(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()));
+    let Some(index) = index else {
+        name.push_str(segment);
+        return;
+    };
+    if !member.is_empty() {
+        name.push_str(member);
+        name.push('.');
+    }
+    name.push_str(index);
+}
+
+/// The attribute one placeholder key names, with everything that is spelling rather than
+/// name taken off it: the `Attributes.` root the request's whole attributes object is
+/// carried under, and the brackets around a list index.
+///
+/// THE ONE PLACE a placeholder key becomes an attribute name, so every text of every
+/// channel subtype resolves a variable the same way. A key that spells its attribute's name
+/// already is handed back as it stands, which is the common case and allocates nothing.
+fn attribute_name(key: &str) -> Cow<'_, str> {
+    let path = key.strip_prefix(ATTRIBUTES_ROOT).unwrap_or(key);
+    if !path.contains(SEGMENT_OPEN) {
+        return Cow::Borrowed(path);
+    }
+    let mut name = String::with_capacity(path.len());
+    for (position, segment) in path.split('.').enumerate() {
+        if position > 0 {
+            name.push('.');
+        }
+        push_segment(&mut name, segment);
+    }
+    Cow::Owned(name)
+}
 
 /// Every variable placeholder a piece of template text names, in the order the text names
 /// them: the byte range the placeholder occupies, and the attribute key it names with any
@@ -211,6 +279,55 @@ fn hold_customer_profile(values: &mut BTreeMap<String, String>, profile: &Custom
         billing_state => "Customer.BillingState",
     }
     hold_map(values, profile.custom.as_ref());
+    hold_map(values, profile.calculated_attributes.as_ref());
+    hold_recommendations(values, profile.recommendations.as_ref());
+}
+
+/// The values the customer profile's `recommendations` carry, under the names their PATH
+/// through that list spells: one entry is addressed by its index, and the catalog item it
+/// holds by the member that holds it — `Customer.Recommendations.0.CatalogItem.Id` and the
+/// rest, whether the index is written bracketed or bare ([`attribute_name`]).
+///
+/// One arm per member the model declares on `ProfileCatalogItem`
+/// (`smithy_query(query="shape",shape="ProfileCatalogItem")`) that carries a
+/// `MessageTemplateAttributeValue`, in the order it declares them; the entry's `score` is a
+/// relevance number rather than an attribute value, so it names no variable, and the catalog
+/// item's own `attributes` map carries its keys under the path of the item that holds them.
+fn hold_recommendations(
+    values: &mut BTreeMap<String, String>,
+    recommendations: Option<&Vec<ProfileRecommendation>>,
+) {
+    for (index, recommendation) in recommendations.into_iter().flatten().enumerate() {
+        let Some(item) = recommendation.catalog_item.as_ref() else {
+            continue;
+        };
+        // The path this entry's values are named under, built ONCE and extended per member,
+        // so one entry costs one allocation of the prefix rather than one per member.
+        let prefix = format!("Customer.Recommendations.{index}.CatalogItem.");
+        let mut hold_member = |member: &str, value: Option<&String>| {
+            let mut name = String::with_capacity(prefix.len() + member.len());
+            name.push_str(&prefix);
+            name.push_str(member);
+            hold(values, &name, value);
+        };
+        hold_member("Id", item.id.as_ref());
+        hold_member("Name", item.name.as_ref());
+        hold_member("Code", item.code.as_ref());
+        hold_member("Type", item.r#type.as_ref());
+        hold_member("Category", item.category.as_ref());
+        hold_member("Description", item.description.as_ref());
+        hold_member("AdditionalInformation", item.additional_information.as_ref());
+        hold_member("ImageLink", item.image_link.as_ref());
+        hold_member("Link", item.link.as_ref());
+        hold_member("CreatedAt", item.created_at.as_ref());
+        hold_member("UpdatedAt", item.updated_at.as_ref());
+        hold_member("Price", item.price.as_ref());
+        // The item's own attribute map carries its keys itself, under the path of the item
+        // that holds them: one entry's `color` is not another's.
+        for (key, value) in item.attributes.iter().flatten() {
+            hold_member(&format!("Attributes.{key}"), Some(value));
+        }
+    }
 }
 
 /// Every variable one `MessageTemplateAttributes` object fills, keyed by the placeholder
@@ -223,7 +340,13 @@ fn hold_customer_profile(values: &mut BTreeMap<String, String>, profile: &Custom
 /// so the name of a variable is the key of the attribute that fills it: a MAP category
 /// carries its keys itself, and the three structured categories name theirs by member,
 /// qualified by the category — `System.Name`, `Agent.FirstName`, `Customer.FirstName` and
-/// the rest.
+/// the rest, down to the path a nested value is reached by
+/// (`Customer.Recommendations.0.CatalogItem.Id`).
+///
+/// EVERY category the model declares on the structure is read, so a value the request
+/// carries under any of them fills the variable of its own name; the names are held bare
+/// here, and a placeholder that writes one rooted at the attributes object resolves to the
+/// same value ([`attribute_name`]).
 ///
 /// The categories are read in the order the model declares them on the structure and the
 /// first value found for a key is kept, so one object cannot fill one variable twice.
@@ -239,6 +362,7 @@ pub fn attribute_values(attributes: &MessageTemplateAttributes) -> BTreeMap<Stri
         hold_customer_profile(&mut values, profile);
     }
     hold_map(&mut values, attributes.custom_attributes.as_ref());
+    hold_map(&mut values, attributes.case_attributes.as_ref());
     values
 }
 
@@ -334,6 +458,22 @@ impl Renderer {
         }
     }
 
+    /// The value one placeholder key resolves to, or `None` when this render fills no
+    /// variable of that name: the key exactly as the content writes it, and otherwise the
+    /// attribute that key names once its spelling is taken off ([`attribute_name`]) — so a
+    /// placeholder rooted at the attributes object resolves to the value the request carried
+    /// under the same member.
+    fn value(&self, key: &str) -> Option<&String> {
+        if let Some(value) = self.values.get(key) {
+            return Some(value);
+        }
+        let name = attribute_name(key);
+        if &*name == key {
+            return None;
+        }
+        self.values.get(&*name)
+    }
+
     /// One piece of template text with every variable it names that this render fills
     /// replaced by that variable's value, and every one it does not left exactly as it
     /// stands — the key of each of those recorded once, in the order the content names it.
@@ -351,7 +491,7 @@ impl Renderer {
             self.append(&mut rendered, &text[literal]);
             // The value is taken out of the map before it is appended, because appending
             // spends this render's budget and so borrows the renderer.
-            match self.values.get(&key).cloned() {
+            match self.value(&key).cloned() {
                 Some(value) => self.append(&mut rendered, &value),
                 None => {
                     let placeholder = span.clone();

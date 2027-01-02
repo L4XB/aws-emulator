@@ -7,10 +7,12 @@
 //!
 //! The catalog behind this front end answers a refusal in a DOCUMENT of its own, whose one member
 //! states the refusal's sentence ([`crate::state::form_type_not_found_message`] and the wordings
-//! beside it), and the front end carries that whole document out in the one `Message` member every
-//! error shape these operations raise declares — RECORDED: the `Message` a refusal of this surface
-//! is answered with is `{"Message":"<sentence>"}` ([`crate::state::catalog_refusal_document`]), the
-//! document, and not the bare sentence inside it.
+//! beside it), and for the operations this front end serves ([`serves`]) it carries that whole
+//! document out in the one `Message` member every error shape these operations raise declares —
+//! RECORDED: the `Message` a refusal of one of THOSE operations is answered with is
+//! `{"Message":"<sentence>"}` ([`crate::state::catalog_refusal_document`]), the document, and not
+//! the bare sentence inside it. A refusal of one of the catalog's OTHER operations states that
+//! sentence in the modelled member itself, exactly as this service's every other surface does.
 //!
 //! What a CLIENT is told is the sentence that document states, and the front end states it under a
 //! lowercase `message` member beside the modelled one. The lowercase member is the one an SDK
@@ -34,13 +36,17 @@
 //! `message` — is its own answer and is left exactly as it was written, which is also why this
 //! layer never overwrites a lowercase `message` a body already carries.
 //!
-//! RECORDED, per SURFACE ([`FRONT_DOOR_OPERATIONS`]), for the reason every other table of
-//! this service's surfaces is: WHICH front end answers for an operation is a property of the
-//! surface and not of the error set the model declares for it — every operation of this API
-//! models the same error shapes — so it cannot be read off the model. It is the WHOLE catalog
-//! surface rather than the operations one recording happens to cover: an asset, an asset type
-//! and a glossary are served by the one catalog behind the one front end, so a refusal of any
-//! of them is carried out the same way.
+//! RECORDED, per OPERATION, for the reason every other table of this service's surfaces is:
+//! WHICH front end answers for an operation is a property of the operation and not of the error
+//! set the model declares for it — every operation of this API models the same error shapes — so
+//! it cannot be read off the model. Per operation rather than per surface, because the
+//! recordings of this one catalog disagree with each other: the reads, the creates and the
+//! attachment writes are recorded carrying the document, while the glossary update, the
+//! glossary-term update and the asset's glossary-term disassociation are recorded stating the
+//! bare SENTENCE in the modelled member ([`SENTENCE_STATING_OPERATIONS`]). No class of call
+//! separates the two — the attachment write and delete change a stored asset exactly as the
+//! disassociation does and are still recorded carrying the document — so which of them an
+//! operation belongs to is read off its recording and nothing else.
 //!
 //! # What it leaves alone
 //!
@@ -50,21 +56,33 @@
 
 use aws_smithy_runtime_api::http::Response as RtResponse;
 
-/// The operations whose refusals the front end serving the business-metadata surface carries
-/// the answered text of: the assets with their attachments and iterable forms, the asset
-/// types, the metadata form types, the business glossaries and their terms — the ONE list this
-/// service keeps of that surface's operations ([`super::METADATA_CATALOG_OPERATIONS`]), so
-/// the front end a refusal of the catalog travels out through and the dialect that refusal is
-/// worded in cannot disagree about which operations the catalog serves.
+/// The operations of the business-metadata surface this front end stands in front of: the
+/// assets with their attachments and iterable forms, the asset types, the metadata form types,
+/// the business glossaries and their terms — the ONE list this service keeps of that surface's
+/// operations ([`super::METADATA_CATALOG_OPERATIONS`]), so the surface a refusal of the catalog
+/// travels out through and the dialect that refusal is worded in cannot disagree about which
+/// operations the catalog serves.
 ///
-/// RECORDED, per SURFACE — see this module's documentation. The recordings behind it are the
-/// glossary, glossary-term, form-type, asset and asset-type refusals (an identifier that
-/// resolves to nothing, a name already taken, a name outside what the form type surface
-/// admits) and the attachment delete that resolves to nothing, which states no sentence at
-/// all; the remaining calls on those same resources are listed with them, because what a
-/// refusal of one of them travels through is the resource's own front end rather than one
-/// call's.
+/// WHICH of them this front end carries the catalog's own DOCUMENT out for is read per
+/// operation ([`serves`], which subtracts [`SENTENCE_STATING_OPERATIONS`]) — see this module's
+/// documentation.
 pub(super) const FRONT_DOOR_OPERATIONS: &[&str] = &super::METADATA_CATALOG_OPERATIONS;
+
+/// The operations of that surface whose refusals state the refusal's SENTENCE in the modelled
+/// member itself, with no document around it and no lowercase member beside it — the answer the
+/// operation's own renderer wrote, left exactly as it stands.
+///
+/// RECORDED, per operation — see this module's documentation. The recordings behind it are the
+/// glossary update and the glossary-term update addressing an identifier that resolves to
+/// nothing, and the disassociation of an asset's glossary terms naming an asset that does not
+/// exist: each is recorded at HTTP 400 under the operation's own `EntityNotFoundException` with
+/// `$.Message` stating the bare sentence, where the reads and creates of the same catalog are
+/// recorded stating the catalog's document there.
+const SENTENCE_STATING_OPERATIONS: [&str; 3] = [
+    "DisassociateGlossaryTerms",
+    "UpdateGlossary",
+    "UpdateGlossaryTerm",
+];
 
 /// Every error shape the operations above model, by the wire code (`__type`) it renders
 /// under (`smithy_query(query="operation", operation="GetGlossary,CreateGlossaryTerm,
@@ -98,10 +116,13 @@ const MODELLED_DETAIL_MEMBER: &str = "Message";
 /// a success and nothing here reads it.
 const FIRST_FAILURE_STATUS: u16 = 400;
 
-/// Whether the front end that carries the catalog's answered document serves `operation`
-/// ([`FRONT_DOOR_OPERATIONS`]).
+/// Whether the front end that carries the catalog's answered DOCUMENT serves `operation`: an
+/// operation of the business-metadata surface ([`FRONT_DOOR_OPERATIONS`]) that is not one of
+/// those recorded stating the sentence itself ([`SENTENCE_STATING_OPERATIONS`]), whose answers
+/// this layer therefore leaves exactly as their own renderer wrote them.
 pub(super) fn serves(operation: &str) -> bool {
     FRONT_DOOR_OPERATIONS.contains(&operation)
+        && !SENTENCE_STATING_OPERATIONS.contains(&operation)
 }
 
 /// `resp` as the front end serving this surface carries it: the DOCUMENT the catalog behind it
@@ -413,15 +434,18 @@ mod tests {
         }
     }
 
-    /// RULE: the front end reports the sentence for every operation of the business-metadata
-    /// catalog — its assets and asset types among them — and for no other operation of this
-    /// service.
+    /// RULE: the front end reports the sentence for the operations of the business-metadata
+    /// catalog recorded carrying that catalog's own refusal document — its assets and asset
+    /// types among them — and for no other operation: neither the operations of the same
+    /// catalog recorded stating the bare sentence, nor any operation of another surface.
     #[test]
-    fn the_front_door_serves_the_business_metadata_surface_alone() {
+    fn the_front_door_serves_the_recorded_carrying_operations_alone() {
         for &operation in FRONT_DOOR_OPERATIONS {
-            assert!(
+            assert_eq!(
                 serves(operation),
-                "case {operation:?}: the surface's own operation must be served by it"
+                !SENTENCE_STATING_OPERATIONS.contains(&operation),
+                "case {operation:?}: the surface's own operation is served by this front end \
+                 exactly where it is not recorded stating the sentence itself"
             );
         }
         // The catalog's ASSET and ASSET TYPE operations are that surface's too, named here as
@@ -440,6 +464,15 @@ mod tests {
             assert!(
                 serves(operation),
                 "case {operation:?}: the catalog's asset surface is served by the same front end"
+            );
+        }
+        // The operations of that same catalog whose refusals are recorded stating the bare
+        // sentence: the answer their own renderer wrote travels out untouched.
+        for operation in SENTENCE_STATING_OPERATIONS {
+            assert!(
+                !serves(operation),
+                "case {operation:?}: an operation recorded stating the sentence itself keeps \
+                 the answer its own renderer wrote"
             );
         }
         // One operation per OTHER surface of this service, each answering its own refusals.

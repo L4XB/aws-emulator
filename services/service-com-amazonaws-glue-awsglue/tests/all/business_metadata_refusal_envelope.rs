@@ -18,14 +18,15 @@
 //! document stating nothing, `{}`, in both members.
 //!
 //! The suite is a table whose rows differ along what the rule generalises over: the operation
-//! stating the refusal (a read, an update, a create and a delete), the kind of entity it is about
+//! stating the refusal (a read, a create, a write and a delete), the kind of entity it is about
 //! (an asset, a business glossary, a glossary term, a metadata form type, an attachment), the
 //! modelled class it is answered under (`EntityNotFoundException`, `AlreadyExistsException`,
 //! `InvalidInputException`) and whether the refusal states a sentence at all.
 //!
 //! A refusal of ANOTHER surface of this service states its sentence in the modelled member
 //! directly, with no document around it and no lowercase member beside it, which is what shows the
-//! document belongs to this one catalog's front end.
+//! document belongs to this one catalog's front end — as do the operations of this catalog
+//! recorded stating that sentence themselves (`catalog_update_refusal_sentences`).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -137,13 +138,6 @@ async fn a_catalog_refusal_states_its_document_in_the_modelled_member() {
             case: "a glossary a read addresses that does not exist",
             operation: "GetGlossary",
             request: json!({ "Identifier": absent_glossary }),
-            error: "EntityNotFoundException",
-            sentence: Some(format!("Business glossary {absent_glossary} not found.")),
-        },
-        Row {
-            case: "a glossary an update addresses that does not exist",
-            operation: "UpdateGlossary",
-            request: json!({ "Identifier": absent_glossary, "Name": "Renamed" }),
             error: "EntityNotFoundException",
             sentence: Some(format!("Business glossary {absent_glossary} not found.")),
         },

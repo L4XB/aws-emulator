@@ -22,7 +22,7 @@
 //!
 //! Each sentence is fixed text over the one identifier or name the REQUEST carried, so the
 //! rows below differ along what the rule generalises over: the operation stating the refusal
-//! (five reads, two creates, a write, a delete and the three updates), the kind of entity it is
+//! (five reads, two creates, a write and a delete), the kind of entity it is
 //! about (an asset, an attachment's target asset, an asset
 //! type, a metadata form type, a glossary, a glossary term), the class of refusal (an entity
 //! that does not exist, a name already taken) and the FORM of the identifier the request
@@ -30,6 +30,10 @@
 //! modelled maximum length, and one outside the spelling the modelled identifier declares) —
 //! and, in the second suite, along what the identifier the sentence names CARRIES, which is
 //! what the document stating it has to escape.
+//!
+//! The operations of the same catalog whose refusals are recorded stating the bare SENTENCE in
+//! that member instead — the glossary update, the glossary-term update and the asset's
+//! glossary-term disassociation — are the sibling suite `catalog_update_refusal_sentences`'s.
 //!
 //! The sibling suites `asset_surface_refusal_sentences` and
 //! `metadata_front_door_refusal_documents` assert the neighbouring rules — which member a
@@ -85,19 +89,9 @@ async fn glossary(router: &MultiServiceRouter, name: &str) -> String {
 async fn a_catalog_entity_refusal_carries_the_catalogs_own_answer() {
     let router = emulator();
 
-    // The records the collision row collides with, the glossary term the disassociation row
-    // names, and the asset the association rows run against.
-    let taken_glossary = glossary(&router, "TakenGlossary").await;
-    let taken_term = ok(
-        &router,
-        "CreateGlossaryTerm",
-        &json!({ "GlossaryIdentifier": &taken_glossary, "Name": "TakenTerm" }),
-    )
-    .await
-    .get("Id")
-    .and_then(Value::as_str)
-    .expect("CreateGlossaryTerm must report the Id it minted")
-    .to_string();
+    // The record the collision row collides with, and one stored asset, so the rows run
+    // against a catalog that holds something.
+    glossary(&router, "TakenGlossary").await;
     ok(
         &router,
         "PutAsset",
@@ -196,32 +190,6 @@ async fn a_catalog_entity_refusal_carries_the_catalogs_own_answer() {
             request: json!({ "Name": "TakenGlossary" }),
             error: "AlreadyExistsException",
             sentence: "A glossary with name 'TakenGlossary' already exists.".to_string(),
-        },
-        // The same refusal on the operations of the same catalog, whose answers travel out
-        // through the same front end: one catalog, one form of refusal.
-        RefusalRow {
-            case: "a glossary an update addresses that does not exist",
-            operation: "UpdateGlossary",
-            request: json!({ "Identifier": named_glossary, "Name": "Renamed" }),
-            error: "EntityNotFoundException",
-            sentence: format!("Business glossary {named_glossary} not found."),
-        },
-        RefusalRow {
-            case: "a glossary term an update addresses that does not exist",
-            operation: "UpdateGlossaryTerm",
-            request: json!({ "Identifier": absent_term, "Name": "Renamed" }),
-            error: "EntityNotFoundException",
-            sentence: format!("Business glossary term {absent_term} not found."),
-        },
-        RefusalRow {
-            case: "an asset a disassociation addresses that does not exist",
-            operation: "DisassociateGlossaryTerms",
-            request: json!({
-                "AssetIdentifier": absent_asset,
-                "GlossaryTermIdentifiers": [&taken_term],
-            }),
-            error: "EntityNotFoundException",
-            sentence: format!("Asset not found: {absent_asset}"),
         },
     ];
 

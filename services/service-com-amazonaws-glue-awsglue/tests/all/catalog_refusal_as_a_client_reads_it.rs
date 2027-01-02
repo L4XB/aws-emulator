@@ -516,14 +516,14 @@ async fn a_catalog_refusal_states_its_sentence_however_the_request_earned_it() {
     )
     .await;
 
-    // An update addressing an identifier this catalog never issued.
-    let never_issued = "neverissuedglossary";
-    let miss_sentence = format!("Business glossary {never_issued} not found.");
+    // An update addressing an asset identifier this catalog never held.
+    let never_held = "never-held-asset";
+    let miss_sentence = format!("Asset not found: {never_held}");
     assert_told_the_sentence(
         &router,
-        "an update addressing an identifier the catalog never issued",
-        "UpdateGlossary",
-        &json!({ "Identifier": never_issued, "Name": "StillRenamed" }),
+        "an update addressing an identifier the catalog never held",
+        "UpdateAsset",
+        &json!({ "Identifier": never_held, "Name": "StillRenamed" }),
         "EntityNotFoundException",
         &miss_sentence,
     )

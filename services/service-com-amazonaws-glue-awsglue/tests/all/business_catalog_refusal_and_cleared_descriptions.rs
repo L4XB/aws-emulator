@@ -13,10 +13,12 @@
 //! business-metadata resources are served by a catalog behind this API's front end and that
 //! front end carries the catalog's answer out as the text of that member. RECORDED: the
 //! recorded 400 of the glossary, glossary-term, form-type, asset and asset-type misses, of
-//! the taken glossary name, of the glossary updates and of the asset disassociation all carry
+//! the taken glossary name and of the asset association all carry
 //! `$.Message` = that document. A refusal the front end
 //! words ITSELF — `InvalidInputException` over a reference the request named — carries its
-//! sentence the same way.
+//! sentence the same way. The operations of the same catalog whose recorded 400 carries the
+//! bare sentence in that member instead — the glossary update, the glossary-term update and
+//! the asset's glossary-term disassociation — are `catalog_update_refusal_sentences`'s.
 //!
 //! RULE 2 — a description an update names as the EMPTY STRING is CLEARED, and every later
 //! read omits the member: the business-glossary update takes a description under a member
@@ -99,8 +101,8 @@ struct RefusalRow {
 /// whole value of the modelled `Message`, whether the catalog behind the front end worded it or
 /// the front end itself did.
 ///
-/// The rows differ along the operation that states the refusal (a read, an update, an
-/// association and two creates), along the kind of entity the refusal is about (a glossary, a
+/// The rows differ along the operation that states the refusal (a read, an association and two
+/// creates), along the kind of entity the refusal is about (a glossary, a
 /// glossary term, an asset, an asset type, a metadata form type) and along the class of
 /// refusal (an entity that does not exist, a name already taken, a reference that resolves to
 /// nothing).
@@ -130,13 +132,6 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
 
     let rows: Vec<RefusalRow> = vec![
         RefusalRow {
-            case: "a glossary term an update addresses that does not exist",
-            operation: "UpdateGlossaryTerm",
-            request: json!({ "Identifier": absent_term, "Name": "Renamed" }),
-            error: "EntityNotFoundException",
-            sentence: format!("Business glossary term {absent_term} not found."),
-        },
-        RefusalRow {
             case: "a glossary term a read addresses that does not exist",
             operation: "GetGlossaryTerm",
             request: json!({ "Identifier": absent_term }),
@@ -144,28 +139,11 @@ async fn every_business_catalog_refusal_carries_its_sentence_as_the_message() {
             sentence: format!("Business glossary term {absent_term} not found."),
         },
         RefusalRow {
-            case: "a glossary an update addresses that does not exist",
-            operation: "UpdateGlossary",
-            request: json!({ "Identifier": absent_glossary, "Name": "Renamed" }),
-            error: "EntityNotFoundException",
-            sentence: format!("Business glossary {absent_glossary} not found."),
-        },
-        RefusalRow {
             case: "a glossary a read addresses that does not exist",
             operation: "GetGlossary",
             request: json!({ "Identifier": absent_glossary }),
             error: "EntityNotFoundException",
             sentence: format!("Business glossary {absent_glossary} not found."),
-        },
-        RefusalRow {
-            case: "an asset a disassociation addresses that does not exist",
-            operation: "DisassociateGlossaryTerms",
-            request: json!({
-                "AssetIdentifier": absent_asset,
-                "GlossaryTermIdentifiers": [&taken_term],
-            }),
-            error: "EntityNotFoundException",
-            sentence: format!("Asset not found: {absent_asset}"),
         },
         RefusalRow {
             case: "an asset an association addresses that does not exist",

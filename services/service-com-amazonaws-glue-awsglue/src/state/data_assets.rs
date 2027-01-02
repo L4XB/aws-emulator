@@ -43,13 +43,15 @@ pub fn empty_catalog_refusal_document() -> String {
 /// The refusal BODY that catalog writes for a refusal that DOES state a sentence: the document
 /// whose one member states it, `{"Message":"<sentence>"}`.
 ///
-/// RECORDED: the text an SDK surfaces for a refusal of this surface is that whole DOCUMENT and
-/// not the bare sentence — the catalog behind the front end answers in a document of its own, and
-/// the front end carries that document out as the text of its own refusal
-/// ([`crate::service::metadata_front_door`]). The document stating no member at all
+/// RECORDED: for the operations of this surface whose refusals travel out through the front end
+/// that carries the catalog's answer ([`crate::service::metadata_front_door`]), the text an SDK
+/// surfaces is that whole DOCUMENT and not the bare sentence — the catalog behind that front end
+/// answers in a document of its own, and the front end carries that document out as the text of
+/// its own refusal. The document stating no member at all
 /// ([`empty_catalog_refusal_document`]) is the same document for a refusal whose class is the
 /// whole statement, which is what pins the form: the two differ only in whether the sentence is
-/// there to state.
+/// there to state. The operations of the same catalog recorded stating the bare sentence in that
+/// member state the wording below directly instead.
 ///
 /// `sentence` is the text's one variable part and is the sentence the catalog stated
 /// ([`form_type_not_found_message`] and every other wording below).

@@ -139,10 +139,10 @@ pub mod quoted_values;
 /// client under the lowercase `message` that front end adds — the member an SDK reads an
 /// error's text out of first — whichever form the catalog behind it wrote in the modelled one.
 ///
-/// It sits in front of the operations that surface serves
-/// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`], read in [`Service::override_operation`]
+/// It sits in front of the operations of that surface it serves
+/// ([`metadata_front_door::serves`], read in [`Service::override_operation`]
 /// and again where a WRAPPED operation of it is served), because which front end answers for
-/// an operation is a property of the surface rather than of the error set its model declares.
+/// an operation is a property of the operation rather than of the error set its model declares.
 pub mod metadata_front_door;
 
 /// This service's request-DESERIALIZATION layer: how a value whose JSON class the modelled
@@ -296,8 +296,8 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// with the response's media type additionally stated as that front end states it
     /// ([`with_stated_rest_json_media_type`]). Held for the same reason.
     rest_json_media_type: ServedTableOperation,
-    /// Serves the operations of the BUSINESS-METADATA surface
-    /// ([`metadata_front_door::FRONT_DOOR_OPERATIONS`]) exactly as the generated routing table
+    /// Serves the operations of the BUSINESS-METADATA surface whose answers that front end
+    /// carries out ([`metadata_front_door::serves`]) exactly as the generated routing table
     /// would, and reports the request id on the answer the same way [`Self::request_id`] does —
     /// with the stated sentence additionally carried in the member that surface's front end
     /// carries it in ([`with_stated_front_door_answer`]), which no handler can state because
@@ -592,7 +592,7 @@ fn with_stated_rest_json_media_type(
     )
 }
 
-/// A response of one of [`metadata_front_door::FRONT_DOOR_OPERATIONS`] as this service sends
+/// A response of an operation [`metadata_front_door::serves`] as this service sends
 /// it: the request id reported exactly as on every other response of this service
 /// (`service_common::query_error_envelope::with_stated_request_id_header`), and the document
 /// the catalog answered carried in the member the front end serving that surface carries it in

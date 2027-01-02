@@ -18,9 +18,11 @@
 //! body.get("Message", ""))`), so whatever that member holds is the message every client is
 //! told this refusal states — which is why it holds the sentence and not a document around it.
 //! The modelled `Message` beside it states that sentence inside the catalog's own one-member
-//! DOCUMENT, whichever operation of the surface answered, which is what
+//! DOCUMENT, for every operation of the surface this front end serves, which is what
 //! [`crate::wire::error_message`] reads the sentence back out of; the wire form of both members
-//! is pinned by `crate::business_metadata_refusal_envelope`. A refusal the front end words
+//! is pinned by `crate::business_metadata_refusal_envelope`, and the operations of the same
+//! catalog recorded stating the bare sentence in that member by
+//! `crate::catalog_update_refusal_sentences`. A refusal the front end words
 //! ITSELF (a value outside a modelled bound) carries its sentence in the member that renderer
 //! wrote it in.
 //!
@@ -81,7 +83,7 @@ struct RefusalRow {
 /// `Message` states that sentence inside the catalog's own document
 /// ([`crate::wire::error_message`] reads the sentence back out of it).
 ///
-/// The rows differ along the operation that states the refusal (reads, updates, creates and a
+/// The rows differ along the operation that states the refusal (reads, creates, a write and a
 /// delete), along the kind of entity it is about (a glossary, a glossary term, a
 /// metadata form type, an attachment), and along the class of refusal (an entity that does
 /// not exist, a name already taken, a name outside what the surface admits, and a refusal
@@ -155,13 +157,6 @@ async fn every_business_metadata_refusal_is_carried_out_as_the_stated_sentence()
             sentence: Some(format!("Business glossary {absent_glossary} not found.")),
         },
         RefusalRow {
-            case: "a glossary an update addresses that does not exist",
-            operation: "UpdateGlossary",
-            request: json!({ "Identifier": absent_glossary, "Name": "Renamed" }),
-            error: "EntityNotFoundException",
-            sentence: Some(format!("Business glossary {absent_glossary} not found.")),
-        },
-        RefusalRow {
             case: "a glossary a term create addresses that does not exist",
             operation: "CreateGlossaryTerm",
             request: json!({ "GlossaryIdentifier": absent_glossary, "Name": "Orphan" }),
@@ -172,13 +167,6 @@ async fn every_business_metadata_refusal_is_carried_out_as_the_stated_sentence()
             case: "a glossary term a read addresses that does not exist",
             operation: "GetGlossaryTerm",
             request: json!({ "Identifier": absent_term }),
-            error: "EntityNotFoundException",
-            sentence: Some(format!("Business glossary term {absent_term} not found.")),
-        },
-        RefusalRow {
-            case: "a glossary term an update addresses that does not exist",
-            operation: "UpdateGlossaryTerm",
-            request: json!({ "Identifier": absent_term, "Name": "Renamed" }),
             error: "EntityNotFoundException",
             sentence: Some(format!("Business glossary term {absent_term} not found.")),
         },

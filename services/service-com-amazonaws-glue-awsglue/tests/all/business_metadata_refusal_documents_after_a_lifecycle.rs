@@ -17,11 +17,13 @@
 //!
 //! The sibling suites `catalog_refusal_as_a_client_reads_it` and
 //! `metadata_front_door_refusal_documents` hold that rule over identifiers the catalog NEVER
-//! issued and over the boundary the front end answers itself. The rows here differ from theirs
-//! along what the rule generalises over: the record EXISTED and was removed, so the refusal is
-//! about an identifier this catalog itself minted; the kind of record (a glossary, a glossary
-//! term, a metadata form type); and the class of refusal (an identifier that resolves to
-//! nothing, a name already held, a name outside the expression the surface admits).
+//! issued and over the boundary the front end answers itself, and
+//! `catalog_update_refusal_sentences` holds the operations of the same catalog whose refusals
+//! are recorded stating that sentence in the modelled member itself. The rows here differ from
+//! theirs along what the rule generalises over: the record EXISTED and was removed, so the
+//! refusal is about an identifier this catalog itself minted; the kind of record (a glossary, a
+//! glossary term, a metadata form type); and the class of refusal (an identifier that resolves
+//! to nothing, a name already held, a name outside the expression the surface admits).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -130,13 +132,6 @@ async fn a_refusal_about_a_catalog_record_tells_a_client_the_stated_sentence() {
             case: "a read of the glossary term identifier the catalog dropped",
             operation: "GetGlossaryTerm",
             request: json!({ "Identifier": &gone_term }),
-            error: "EntityNotFoundException",
-            sentence: format!("Business glossary term {gone_term} not found."),
-        },
-        Row {
-            case: "an update addressing the glossary term identifier the catalog dropped",
-            operation: "UpdateGlossaryTerm",
-            request: json!({ "Identifier": &gone_term, "Name": "RenamedTerm" }),
             error: "EntityNotFoundException",
             sentence: format!("Business glossary term {gone_term} not found."),
         },

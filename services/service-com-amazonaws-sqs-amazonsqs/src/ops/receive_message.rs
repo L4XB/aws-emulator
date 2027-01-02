@@ -205,6 +205,14 @@ use std::time::{Duration, Instant, SystemTime};
 /// a wait the signal did not reach.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// The shortest one look of a long-polling receive waits before looking again.
+///
+/// The floor under a wait cut short to the instant this queue's next message becomes available
+/// ([`sqs::Queue::next_available_at`]): an instant the clock has just reached is a message to
+/// hand over NOW, and the look that hands it over is the next one, so the wait ends rather than
+/// the loop turning over on an instant that has already passed.
+const SHORTEST_LOOK: Duration = Duration::from_millis(1);
+
 /// How often one long-polling receive asks the engine's register of owed queue deliveries for
 /// what another service's clock has made due
 /// ([`::service_common::due_queue_deliveries`]).
@@ -574,7 +582,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     );
                 }
             }
-            let (messages, wait) = {
+            let (messages, wait, next_available) = {
                 let mut state = store.lock();
                 let Some(queue) = state.queue_by_url_mut(&region, &input.queue_url) else {
                     return Err(sqs::unresolved_queue_address(&input.queue_url, ctx.parts())
@@ -784,7 +792,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     );
                 }
-                (delivered, wait)
+                // And WHEN this queue next owes a consumer a message it could not hand over
+                // here: the nearest delay or visibility hold still running
+                // ([`sqs::Queue::next_available_at`]), read after the hand-over above so it
+                // answers for the queue this call leaves behind. It is what a wait that has
+                // to end at that instant is cut short to, below.
+                (delivered, wait, queue.next_available_at(now))
             };
 
             if !messages.is_empty() {
@@ -805,7 +818,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Until an ARRIVAL is signalled, and at most until the next look is due: a send
             // ends the wait on its own signal, and the work the clock owes is found on the
             // cadence ([`POLL_INTERVAL`]).
-            let look_again = (wait - elapsed).min(POLL_INTERVAL);
+            let mut look_again = (wait - elapsed).min(POLL_INTERVAL);
+            // Except where THIS queue's own messages say when the next of them becomes
+            // available: a message is "visible again and can be retrieved by other consumers"
+            // the instant the hold a delivery took on it lapses, and a delayed one the instant
+            // its delay elapses, so the consumer already waiting for it is answered AT that
+            // instant rather than at whatever later look a cadence happens to make. Measured
+            // from the clock as it stands HERE, so the work this iteration did does not push
+            // the wake-up past the instant it is for, and held to a floor so an instant the
+            // clock has just reached ends the wait instead of spinning the loop on it.
+            if let Some(due) = next_available {
+                let until_due = due
+                    .duration_since(SystemTime::now())
+                    .unwrap_or_default()
+                    .max(SHORTEST_LOOK);
+                look_again = look_again.min(until_due);
+            }
             match arrivals.as_ref() {
                 Some(arrivals) => {
                     let _ = tokio::time::timeout(look_again, arrivals.notified()).await;

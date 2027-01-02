@@ -188,6 +188,9 @@ pub mod authorization;
 mod message_attributes;
 /// When a consumer waiting for this store's next message is told that one is there.
 pub mod message_arrivals;
+/// When a queue next owes a consumer a message the clock has not made available yet: the
+/// nearest delay or visibility hold a long poll has to be answered at.
+pub mod message_availability;
 /// The bounds a queue policy is held to, and the wording of every refusal a grant or a
 /// revoke answers with.
 mod permissions;

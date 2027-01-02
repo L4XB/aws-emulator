@@ -27,7 +27,8 @@
 //! * a well-formed ARN's resource path is a run of `<type>/<id>` pairs, and every reading
 //!   this service makes of that path — the kind gate, the ids a routing control's own
 //!   refusal names, the noun the tagging surface's not-found sentence states — reads the
-//!   same pairs;
+//!   same pairs; a path that is not such a run is refused on the ARN's FORM, under the form
+//!   clause `invalid arn format <arn>`;
 //! * that kind gate applies to every ARN member of this service that names one kind of
 //!   resource, the parent and the dependency a create REFERENCES included: an ARN naming
 //!   another kind is malformed input (`Malformed Arn <arn>`), and the create's
@@ -1270,6 +1271,18 @@ fn malformed_arn(arn: &str) -> String {
     format!("Malformed Arn {arn}")
 }
 
+/// The sentence an ARN whose RESOURCE PATH is not a run of whole `<type>/<id>` pairs is
+/// refused with, restated the same way: the fixed clause and the ARN echoed from the
+/// request, with nothing closing the sentence.
+fn invalid_arn_path(arn: &str) -> String {
+    format!("invalid arn format {arn}")
+}
+
+/// The marker a row of the tables below carries where its resource path names no kind
+/// because it is not a run of whole `<type>/<id>` pairs at all — the ARN's FORM is wrong, so
+/// it is refused under the form clause ([`invalid_arn_path`]) rather than the kind one.
+const NOT_A_RESOURCE_PATH: &str = "!not-a-resource-path";
+
 /// The shared not-found sentence, restated the same way: the noun of the kind that was
 /// looked up and the ARN the request carried.
 fn no_record(noun: &str, arn: &str) -> String {
@@ -1312,6 +1325,20 @@ fn malformed_row(case: &'static str, arn: String, noun: &'static str) -> PathCas
         refusal_code: "ValidationException",
         describe_message: malformed_arn(&arn),
         update_message: malformed_arn(&arn),
+        arn,
+        noun,
+    }
+}
+
+/// A row whose path is not a run of whole `<type>/<id>` pairs at all: the ARN's FORM is
+/// read before the kind it names, so both operations refuse it under the form clause.
+fn bad_path_row(case: &'static str, arn: String, noun: &'static str) -> PathCase {
+    PathCase {
+        case,
+        refusal_status: 400,
+        refusal_code: "ValidationException",
+        describe_message: invalid_arn_path(&arn),
+        update_message: invalid_arn_path(&arn),
         arn,
         noun,
     }
@@ -1403,15 +1430,20 @@ async fn a_resource_path_is_read_as_type_id_pairs_by_every_reader_of_it() {
             format!("{ARN_PREFIX}somethingelse/{control_id}"),
             "resource",
         ),
-        malformed_row(
+        bad_path_row(
             "an odd number of segments: a type no id follows",
             format!("{unstored_panel}/routingcontrol"),
             "routing control",
         ),
-        malformed_row(
+        bad_path_row(
             "an empty id segment",
             format!("{ARN_PREFIX}controlpanel//routingcontrol/{control_id}"),
             "routing control",
+        ),
+        bad_path_row(
+            "a routing control's path with a further trailing segment",
+            format!("{unstored_panel}/routingcontrol/{control_id}/extra"),
+            "resource",
         ),
         malformed_row(
             "another vendor's ARN carrying this service's path",
@@ -1469,6 +1501,120 @@ async fn a_resource_path_is_read_as_type_id_pairs_by_every_reader_of_it() {
         status, 200,
         "case a stored routing control ({control_arn}): expected ListTagsForResource 200, got \
          {status} {answer:?}"
+    );
+}
+
+/// RULE: an ARN whose resource path is not a run of whole `<type>/<id>` pairs is refused on
+/// the ARN's FORM — `ValidationException` (400) stating the form clause, the ARN echoed
+/// from the request and nothing closing the sentence — ahead of the KIND of resource the
+/// path would otherwise name, and ahead of any lookup.
+///
+/// The rows span how a path can fail to be that run — a trailing segment past a nested
+/// resource's own pairs, a trailing segment past a top-level resource's, a type no id
+/// follows at either depth, and an empty segment — over every operation of this service that
+/// addresses or references such an ARN by a member naming ONE kind of resource
+/// ([`ARN_TAKING_OPERATIONS`] less the kind-agnostic tagging and policy surface, which
+/// resolves an ARN of any path it is handed). The two neighbouring classes close the
+/// boundary on either side: a value that is no ARN at all keeps the syntax clause, and a
+/// path that IS whole pairs but names another kind keeps the kind clause.
+#[tokio::test]
+async fn an_arn_whose_resource_path_is_not_whole_pairs_is_refused_on_its_form() {
+    let router = router();
+    // A real tree exists throughout, so a refusal is about the value the request carried
+    // and not about an empty store.
+    let cluster = create_cluster(&router, json!({ "ClusterName": "arn-path-form" })).await;
+    let cluster_arn = cluster["ClusterArn"].as_str().unwrap_or_default().to_string();
+
+    let id = "7f9ac0b2-4bd5-4e1d-9c3a-11b0e8a5d6f4";
+    let other_id = "ABCDEF01-2345-6789-ABCD-EF0123456789";
+    let panel = format!("{ARN_PREFIX}controlpanel/{id}");
+
+    // (case, the value under test)
+    let paths: Vec<(&str, String)> = vec![
+        (
+            "a trailing segment past a routing control's pairs",
+            format!("{panel}/routingcontrol/{other_id}/extra"),
+        ),
+        (
+            "a trailing segment past a safety rule's pairs",
+            format!("{panel}/safetyrule/{other_id}/extra"),
+        ),
+        (
+            "a trailing segment past a top-level resource's pair",
+            format!("{ARN_PREFIX}cluster/{id}/extra"),
+        ),
+        ("a nested type no id follows", format!("{panel}/routingcontrol")),
+        ("a top-level type no id follows", format!("{ARN_PREFIX}cluster")),
+        (
+            "an empty id segment",
+            format!("{ARN_PREFIX}controlpanel//routingcontrol/{other_id}"),
+        ),
+        (
+            "an empty type segment",
+            format!("{panel}//{other_id}"),
+        ),
+    ];
+
+    // The operations whose ARN member names ONE kind of resource: every ARN-taking
+    // operation bar the kind-agnostic tagging and policy surface, which the crate documents
+    // as resolving an ARN whatever path it carries.
+    let kind_naming: Vec<&&str> = ARN_TAKING_OPERATIONS
+        .iter()
+        .filter(|operation| {
+            !matches!(
+                **operation,
+                "ListTagsForResource" | "TagResource" | "UntagResource" | "GetResourcePolicy"
+            )
+        })
+        .collect();
+
+    for operation in &kind_naming {
+        for (case, value) in &paths {
+            let (status, answer) = with_arn(&router, operation, value).await;
+            let expected = invalid_arn_path(value);
+            let actual = message(&answer);
+            assert_eq!(
+                (status, error_code(&answer).as_str(), actual.as_str()),
+                (400, "ValidationException", expected.as_str()),
+                "case {operation} with {case} ({value}): expected 400 ValidationException \
+                 {expected:?}, got {status} {answer:?}"
+            );
+        }
+    }
+
+    // The boundary on either side of the form clause, on one operation that addresses a
+    // routing control: a value that is no ARN keeps the syntax clause, and a well-formed
+    // path of whole pairs naming another kind keeps the kind clause.
+    let neighbours: Vec<(&str, String, String)> = vec![
+        (
+            "a value that is not an ARN at all",
+            "not-an-arn".to_string(),
+            invalid_arn_format("not-an-arn"),
+        ),
+        (
+            "whole pairs naming a control panel",
+            panel.clone(),
+            malformed_arn(&panel),
+        ),
+    ];
+    for (case, value, expected) in &neighbours {
+        let (status, answer) = with_arn(&router, "DescribeRoutingControl", value).await;
+        let actual = message(&answer);
+        assert_eq!(
+            (status, error_code(&answer).as_str(), actual.as_str()),
+            (400, "ValidationException", expected.as_str()),
+            "case {case} ({value}): expected 400 ValidationException {expected:?}, got {status} \
+             {answer:?}"
+        );
+    }
+
+    // Nothing the refused requests named was created, and the cluster they ran against is
+    // untouched.
+    let listed = listed_cluster_arns(&router).await;
+    assert_eq!(
+        listed,
+        vec![cluster_arn],
+        "case after the whole table: expected only the cluster created up front, got {listed:?}"
     );
 }
 
@@ -1657,12 +1803,17 @@ async fn a_create_refuses_a_referenced_arn_of_the_wrong_kind_as_input() {
         (
             "a type no id follows",
             format!("{unstored_panel}/routingcontrol"),
-            "",
+            NOT_A_RESOURCE_PATH,
         ),
         (
             "an empty id segment",
             format!("{ARN_PREFIX}controlpanel//routingcontrol/{other_id}"),
-            "",
+            NOT_A_RESOURCE_PATH,
+        ),
+        (
+            "a routing control path with a further trailing segment",
+            format!("{unstored_panel}/routingcontrol/{other_id}/extra"),
+            NOT_A_RESOURCE_PATH,
         ),
         (
             "a routing control path with a further pair appended",
@@ -1720,9 +1871,13 @@ async fn a_create_refuses_a_referenced_arn_of_the_wrong_kind_as_input() {
     for member in members {
         for (case, arn, kind) in &values {
             // The one row whose path names the kind this member admits passes the kind gate
-            // and is answered by the lookup: the create's own absent-resource sentence.
+            // and is answered by the lookup: the create's own absent-resource sentence. A
+            // path that is not a run of whole `<type>/<id>` pairs at all never reaches the
+            // kind gate: it is refused on the ARN's FORM, under the form clause.
             let expected = if *kind == member.kind {
                 does_not_exist(member.noun, arn)
+            } else if *kind == NOT_A_RESOURCE_PATH {
+                invalid_arn_path(arn)
             } else {
                 malformed_arn(arn)
             };

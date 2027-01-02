@@ -409,8 +409,8 @@ const TOKEN_REGION_CASES: &[(&str, &str, bool)] = &[
 /// cluster leads its published endpoints with its own Region's entry. So a token replayed
 /// from the Region it was spent in is a retry answered with the first cluster, while the
 /// same token replayed from ANOTHER Region names a different cluster and is refused as a
-/// token reused for a different request — `409 ConflictException` — rather than served with
-/// a cluster whose own Region is not the one the second caller addressed.
+/// token reused for a different request — `400 ValidationException` — rather than served
+/// with a cluster whose own Region is not the one the second caller addressed.
 #[tokio::test]
 async fn a_client_token_covers_the_region_the_create_was_addressed_to() {
     // One base is enough: this suite is about WHICH cluster a replayed token answers, not
@@ -470,8 +470,8 @@ async fn a_client_token_covers_the_region_the_create_was_addressed_to() {
         } else {
             assert_eq!(
                 (status, error_code(&answer).as_str()),
-                (409, "ConflictException"),
-                "case {case:?}: expected the replay refused 409 ConflictException, got \
+                (400, "ValidationException"),
+                "case {case:?}: expected the replay refused 400 ValidationException, got \
                  {status} {answer:?}"
             );
         }

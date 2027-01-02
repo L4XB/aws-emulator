@@ -847,6 +847,15 @@ pub fn in_creation_order<'a, R: CreatedInScope + 'a>(
     found
 }
 
+/// The `ValidationException$Message` every create of this service refuses a `ClientToken`
+/// already spent on ANOTHER request with.
+///
+/// The refusal is about the token rather than about any one member, so the sentence has no
+/// variable part: nothing from the request or from the store is interpolated into it, and
+/// the creates state it alike so the class cannot be worded two ways.
+pub const CLIENT_TOKEN_ALREADY_USED_MESSAGE: &str =
+    "The client token included in the request has already been used by another request";
+
 /// What a `ClientToken` the store has already seen means for the call replaying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenOutcome {
@@ -1496,6 +1505,46 @@ pub fn read_arn_format(arn: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The `ValidationException$Message` for a caller-supplied ARN whose RESOURCE PATH is not
+/// written the way this service writes a resource path.
+///
+/// Route 53 ARC reads such a value before it reads what KIND of resource the path names:
+/// a path it cannot take apart into `<type>/<id>` pairs at all is a fact about the ARN's
+/// FORM, worded as the fixed clause `invalid arn format ` followed by the value the request
+/// sent, echoed exactly as it arrived. That echoed value is the sentence's only variable
+/// part, and nothing closes it.
+pub fn invalid_arn_path_message(arn: &str) -> String {
+    format!("invalid arn format {arn}")
+}
+
+/// Refuse a caller-supplied `arn` whose resource path is not a run of whole `<type>/<id>`
+/// pairs, before the kind of resource it names is read.
+///
+/// The stage between [`read_arn_format`] and the KIND reading ([`read_arn_naming`]): a
+/// resource of this service is addressed by a path of whole pairs (`cluster/<id>`,
+/// `controlpanel/<id>/routingcontrol/<id>`), so a path carrying a type no id follows, a
+/// trailing segment beyond the pairs, or an empty segment cannot be taken apart into the
+/// pairs every reading of a path here walks ([`resource_path_pairs`]) — whatever kind it
+/// might otherwise have named. That is a defect in the ARN's FORM, so it is refused as
+/// malformed INPUT under the form clause ([`invalid_arn_path_message`],
+/// `ValidationException`/400), where a path that IS whole pairs and names another KIND of
+/// resource is refused under the kind clause ([`malformed_arn_message`]).
+///
+/// A value that is not an ARN at all never reaches this stage ([`read_arn_format`] refuses
+/// it first), so one that does not parse is passed through here rather than refused twice.
+pub fn read_arn_resource_path(arn: &str) -> Result<(), String> {
+    let Some(parsed) = ::service_common::arn::parse(arn) else {
+        return Ok(());
+    };
+    let whole_pairs = resource_path_pairs(parsed.resource).all(|(resource_type, id)| {
+        !resource_type.is_empty() && id.is_some_and(|id| !id.is_empty())
+    });
+    if whole_pairs {
+        return Ok(());
+    }
+    Err(invalid_arn_path_message(arn))
+}
+
 /// The kinds of resource this service stores, as the resource path of an ARN names them.
 ///
 /// A resource of this service is addressed by an ARN whose resource path spells the KIND it
@@ -1566,8 +1615,9 @@ pub const EVERY_RESOURCE_KIND: &[ResourceKind] = &[
     ResourceKind::SafetyRule,
 ];
 
-/// The `ValidationException$Message` for a caller-supplied ARN that is syntactically an ARN
-/// and does not name a resource of the kind the operation addresses.
+/// The `ValidationException$Message` for a caller-supplied ARN whose resource path IS a run
+/// of whole `<type>/<id>` pairs and does not name a resource of the kind the operation
+/// addresses.
 ///
 /// Route 53 ARC reads such a value as a fact about the request rather than about the
 /// account's state — the ARN cannot address the kind of resource the operation acts on,
@@ -1581,8 +1631,8 @@ pub fn malformed_arn_message(arn: &str) -> String {
 /// Refuse a caller-supplied `arn` that does not name a resource of one of the kinds
 /// `addressed`, before anything resolves it.
 ///
-/// The stage between [`read_arn_format`] and the lookup, for an ARN member that names a
-/// resource of a particular KIND — the one an operation addresses, the parent a create
+/// The stage between [`read_arn_resource_path`] and the lookup, for an ARN member that names
+/// a resource of a particular KIND — the one an operation addresses, the parent a create
 /// attaches to, or the resource a list is scoped by: an ARN whose resource path names
 /// another kind of resource — or no resource of this service at all — names nothing such a
 /// member could stand for however the account's state looks, so it is refused as malformed
@@ -1591,6 +1641,11 @@ pub fn malformed_arn_message(arn: &str) -> String {
 /// control's own operations state) stays with an ARN of a kind the operation addresses that
 /// holds nothing, which is a statement about what this account holds.
 ///
+/// The two readings of the value's FORM come first and state their own clauses: a value that
+/// is not an ARN at all ([`read_arn_format`]) and an ARN whose resource path is not a run of
+/// whole `<type>/<id>` pairs ([`read_arn_resource_path`]) — neither can be read as naming a
+/// kind, so neither reaches the clause above.
+///
 /// An operation that addresses a resource of ANY kind this service holds — the tagging
 /// surface and the resource-policy read, whose `ResourceArn` is documented as "the resource
 /// that's tagged" rather than as one kind of resource — names no kind here: it resolves the
@@ -1598,6 +1653,7 @@ pub fn malformed_arn_message(arn: &str) -> String {
 /// always been ([`read_resource_arn`]).
 pub fn read_arn_naming(arn: &str, addressed: &[ResourceKind]) -> Result<(), String> {
     read_arn_format(arn)?;
+    read_arn_resource_path(arn)?;
     if ResourceKind::of(arn).is_some_and(|kind| addressed.contains(&kind)) {
         return Ok(());
     }
@@ -1608,8 +1664,11 @@ pub fn read_arn_naming(arn: &str, addressed: &[ResourceKind]) -> Result<(), Stri
 /// two stages of [`read_resource_arn`] take them.
 #[derive(Debug)]
 pub enum ArnRefused {
-    /// The value is not a well-formed ARN: `ValidationException` (400) carrying this
-    /// sentence ([`invalid_arn_format_message`]).
+    /// The value cannot be read as an ARN the member stands for: `ValidationException`
+    /// (400) carrying this sentence — the syntax clause
+    /// ([`invalid_arn_format_message`]), the resource-path clause
+    /// ([`invalid_arn_path_message`]) or the kind clause ([`malformed_arn_message`]),
+    /// whichever reading refused it.
     Malformed(String),
     /// The ARN is well formed and names ANOTHER account: `AccessDeniedException` (403).
     Denied(AccessDeniedException),

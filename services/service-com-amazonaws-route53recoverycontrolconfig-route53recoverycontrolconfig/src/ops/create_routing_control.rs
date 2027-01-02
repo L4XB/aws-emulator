@@ -245,6 +245,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .field(&input.routing_control_name)
             .finish();
 
+        // What this `ClientToken` means for this call. An honoured token answers with the
+        // resource the FIRST call bound to it and creates nothing; a token already spent on
+        // another request is refused on its INPUT, since no retry of it can be served.
         match guard.token_outcome(Self::NAME, input.client_token.as_deref(), &fingerprint) {
             crate::state::TokenOutcome::Replay(arn) => {
                 if let Some(record) = guard.routing_controls.get(&arn) {
@@ -254,11 +257,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             crate::state::TokenOutcome::Mismatch => {
-                return Err(CreateRoutingControlErrorModeled::ConflictException(
-                    ConflictException {
-                        message: "ClientToken was already used for a CreateRoutingControl \
-                                  request with different parameters"
-                            .to_string(),
+                return Err(CreateRoutingControlErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::CLIENT_TOKEN_ALREADY_USED_MESSAGE.to_string(),
                     },
                 )
                 .into());

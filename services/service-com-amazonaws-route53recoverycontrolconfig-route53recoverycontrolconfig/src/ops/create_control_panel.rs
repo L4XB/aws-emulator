@@ -233,11 +233,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             crate::state::TokenOutcome::Mismatch => {
-                return Err(CreateControlPanelErrorModeled::ConflictException(
-                    ConflictException {
-                        message: "ClientToken was already used for a CreateControlPanel request \
-                                  with different parameters"
-                            .to_string(),
+                return Err(CreateControlPanelErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::CLIENT_TOKEN_ALREADY_USED_MESSAGE.to_string(),
                     },
                 )
                 .into());

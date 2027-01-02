@@ -31,7 +31,9 @@
 //! Which request a `ClientToken` stands for, once a create has resolved the members it
 //! defaults for the caller, is covered by
 //! `a_client_token_stands_for_the_request_the_create_resolves` and
-//! `a_client_token_covers_the_sibling_creates_defaulted_members`.
+//! `a_client_token_covers_the_sibling_creates_defaulted_members`, and what every create of
+//! this service answers a token already spent on ANOTHER request with is covered by
+//! `a_client_token_spent_on_another_request_is_refused_as_input_by_every_create`.
 //!
 //! The one projection all four list operations of this service page through — the records a
 //! parent scopes, in the order they were created — is covered by
@@ -596,13 +598,13 @@ async fn a_replayed_client_token_returns_the_first_resource() {
     )
     .await;
     assert_eq!(
-        status, 409,
-        "case same token, different body: expected 409, got {status} {body:?}"
+        status, 400,
+        "case same token, different body: expected 400, got {status} {body:?}"
     );
     assert_eq!(
         error_code(&body),
-        "ConflictException",
-        "case same token, different body: expected ConflictException, got {body:?}"
+        "ValidationException",
+        "case same token, different body: expected ValidationException, got {body:?}"
     );
 
     // The same rule holds one level down, for a control panel.
@@ -682,9 +684,9 @@ struct Collision {
     /// The request sent under the SAME `ClientToken`, asking for something else.
     second: Value,
     /// The status and error code this create answers a token reused with different
-    /// parameters with: `ConflictException` (409) where the operation's model declares that
-    /// error, `ValidationException` (400) for `CreateSafetyRule`, whose model declares no
-    /// conflict error (`smithy_query(query="operation",operation="CreateCluster,CreateControlPanel,CreateSafetyRule")`).
+    /// parameters with: `ValidationException` (400), the one class every create of this
+    /// service states for a token already spent on another request
+    /// (`smithy_query(query="operation",operation="CreateCluster,CreateControlPanel,CreateSafetyRule")`).
     refusal: (u16, &'static str),
     /// Where the created resource's ARN sits in the create's output body.
     arn_member: [&'static str; 2],
@@ -745,7 +747,7 @@ async fn a_token_replayed_with_different_parameters_is_refused_whatever_the_valu
                 "ClusterName": "collide-value",
                 "Tags": { "a": "b", "c": "d" }
             }),
-            refusal: (409, "ConflictException"),
+            refusal: (400, "ValidationException"),
             arn_member: ["Cluster", "ClusterArn"],
         },
         Collision {
@@ -753,7 +755,7 @@ async fn a_token_replayed_with_different_parameters_is_refused_whatever_the_valu
             path: "/cluster",
             first: json!({ "ClusterName": "collide-key", "Tags": { "a=b": "c" } }),
             second: json!({ "ClusterName": "collide-key", "Tags": { "a": "b=c" } }),
-            refusal: (409, "ConflictException"),
+            refusal: (400, "ValidationException"),
             arn_member: ["Cluster", "ClusterArn"],
         },
         Collision {
@@ -769,7 +771,7 @@ async fn a_token_replayed_with_different_parameters_is_refused_whatever_the_valu
                 "NetworkType": "IPV4",
                 "Tags": { "a": "b" }
             }),
-            refusal: (409, "ConflictException"),
+            refusal: (400, "ValidationException"),
             arn_member: ["Cluster", "ClusterArn"],
         },
         Collision {
@@ -784,7 +786,7 @@ async fn a_token_replayed_with_different_parameters_is_refused_whatever_the_valu
                 "ControlPanelName": "collide-panel",
                 "Tags": { "k": "v|" }
             }),
-            refusal: (409, "ConflictException"),
+            refusal: (400, "ValidationException"),
             arn_member: ["ControlPanel", "ControlPanelArn"],
         },
         Collision {
@@ -2609,13 +2611,13 @@ async fn a_client_token_stands_for_the_request_the_create_resolves() {
             );
         } else {
             assert_eq!(
-                status, 409,
-                "case {case}: expected 409, got {status} {answer:?}"
+                status, 400,
+                "case {case}: expected 400, got {status} {answer:?}"
             );
             assert_eq!(
                 error_code(&answer),
-                "ConflictException",
-                "case {case}: expected ConflictException, got {answer:?}"
+                "ValidationException",
+                "case {case}: expected ValidationException, got {answer:?}"
             );
         }
     }
@@ -2664,8 +2666,8 @@ async fn a_client_token_covers_the_sibling_creates_defaulted_members() {
     .await;
     assert_eq!(
         (status, error_code(&answer).as_str()),
-        (409, "ConflictException"),
-        "case NetworkType omitted then DUALSTACK: expected 409 ConflictException, got \
+        (400, "ValidationException"),
+        "case NetworkType omitted then DUALSTACK: expected 400 ValidationException, got \
          {status} {answer:?}"
     );
 
@@ -3339,6 +3341,181 @@ async fn a_paged_walk_resumes_after_the_item_its_cursor_named_was_removed() {
             "case {}: {} was removed and must not be reported",
             case.label,
             items[1]
+        );
+    }
+}
+
+/// The `Message` of an error body.
+fn message(body: &Value) -> String {
+    body.get("message")
+        .or_else(|| body.get("Message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The sentence a create refuses a `ClientToken` already spent on another request with,
+/// restated here independently of the service's own code: fixed text throughout, with
+/// nothing from the request or from the store interpolated into it.
+fn client_token_already_used() -> String {
+    "The client token included in the request has already been used by another request".to_string()
+}
+
+/// One create of this service, as a token-reuse row drives it: where it is `POST`ed, a
+/// request to spend a token on, a DIFFERENT request under that same token, and where the
+/// created resource's ARN sits in the answer.
+struct TokenReuse {
+    case: &'static str,
+    path: &'static str,
+    first: Value,
+    other: Value,
+    arn_member: [&'static str; 2],
+}
+
+/// RULE: a `ClientToken` a create has already honoured stands for the request it was spent
+/// on — the same request under it is a retry, answered with the resource the FIRST call
+/// created and storing nothing more, and a DIFFERENT request under it cannot be served at
+/// all, so it is refused on the request's INPUT: `ValidationException` (400) stating the
+/// token sentence, whose text is fixed throughout.
+///
+/// The rows are every create of this service, which is the surface the rule generalises
+/// over (`smithy_query(query="digest")` lists `CreateCluster`, `CreateControlPanel`,
+/// `CreateRoutingControl` and `CreateSafetyRule` as the operations carrying an
+/// `@idempotencyToken` member), each with a second request differing in a member of its
+/// own — a cluster's name, a panel's name, a routing control's name, a safety rule's wait
+/// period. Each row asserts both halves, so a service that refused every replay, or served
+/// every one of them, fails it.
+#[tokio::test]
+async fn a_client_token_spent_on_another_request_is_refused_as_input_by_every_create() {
+    let router = router();
+    let parent = create_cluster(&router, json!({ "ClusterName": "token-parent" })).await;
+    let parent_arn = parent["ClusterArn"].as_str().unwrap_or_default().to_string();
+    let (panel_arn, controls) = panel_with_controls(&router, "token", 1).await;
+    let rule_config = json!({ "Inverted": false, "Threshold": 1, "Type": "ATLEAST" });
+
+    let rows = [
+        TokenReuse {
+            case: "CreateCluster, a different cluster name",
+            path: "/cluster",
+            first: json!({ "ClusterName": "token-cluster" }),
+            other: json!({ "ClusterName": "token-cluster-other" }),
+            arn_member: ["Cluster", "ClusterArn"],
+        },
+        TokenReuse {
+            case: "CreateControlPanel, a different panel name",
+            path: "/controlpanel",
+            first: json!({ "ClusterArn": parent_arn, "ControlPanelName": "token-panel" }),
+            other: json!({ "ClusterArn": parent_arn, "ControlPanelName": "token-panel-other" }),
+            arn_member: ["ControlPanel", "ControlPanelArn"],
+        },
+        TokenReuse {
+            case: "CreateRoutingControl, a different control name",
+            path: "/routingcontrol",
+            first: json!({
+                "ClusterArn": parent_arn,
+                "RoutingControlName": "token-control"
+            }),
+            other: json!({
+                "ClusterArn": parent_arn,
+                "RoutingControlName": "token-control-other"
+            }),
+            arn_member: ["RoutingControl", "RoutingControlArn"],
+        },
+        TokenReuse {
+            case: "CreateSafetyRule, a different wait period",
+            path: "/safetyrule",
+            first: json!({
+                "AssertionRule": {
+                    "AssertedControls": [controls[0]],
+                    "ControlPanelArn": panel_arn,
+                    "Name": "token-rule",
+                    "RuleConfig": rule_config,
+                    "WaitPeriodMs": 5000
+                }
+            }),
+            other: json!({
+                "AssertionRule": {
+                    "AssertedControls": [controls[0]],
+                    "ControlPanelArn": panel_arn,
+                    "Name": "token-rule",
+                    "RuleConfig": rule_config,
+                    "WaitPeriodMs": 6000
+                }
+            }),
+            arn_member: ["AssertionRule", "SafetyRuleArn"],
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let token = format!("tok-reuse-{index}");
+        let [carrier, member] = row.arn_member;
+
+        // The first call spends the token.
+        let (status, created) = call(
+            &router,
+            "POST",
+            row.path,
+            Some(with_token(row.first.clone(), &token)),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the first create 200, got {status} {created:?}"
+        );
+        let first_arn = created[carrier][member]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !first_arn.is_empty(),
+            "case {case}: expected the first create to answer an ARN, got {created:?}"
+        );
+
+        // The SAME request under that token is a retry: the first resource, again.
+        let (status, replayed) = call(
+            &router,
+            "POST",
+            row.path,
+            Some(with_token(row.first.clone(), &token)),
+        )
+        .await;
+        assert_eq!(
+            (status, replayed[carrier][member].as_str()),
+            (200, Some(first_arn.as_str())),
+            "case {case}: expected the retry answered 200 with {first_arn}, got {status} \
+             {replayed:?}"
+        );
+
+        // A DIFFERENT request under the same token is refused on its input, in one class
+        // and with one sentence across every create.
+        let (status, refused) = call(
+            &router,
+            "POST",
+            row.path,
+            Some(with_token(row.other.clone(), &token)),
+        )
+        .await;
+        let expected = client_token_already_used();
+        let actual = message(&refused);
+        assert_eq!(
+            (status, error_code(&refused).as_str(), actual.as_str()),
+            (400, "ValidationException", expected.as_str()),
+            "case {case}: expected 400 ValidationException {expected:?}, got {status} {refused:?}"
+        );
+
+        // And the refused request stored nothing: the resource the token names is still
+        // the only one it ever created, readable under its own ARN.
+        let (status, read) = call(
+            &router,
+            "GET",
+            &format!("/tags/{}", enc(&first_arn)),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the first resource still readable, got {status} {read:?}"
         );
     }
 }

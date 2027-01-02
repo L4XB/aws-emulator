@@ -254,11 +254,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             crate::state::TokenOutcome::Mismatch => {
-                return Err(CreateClusterErrorModeled::ConflictException(ConflictException {
-                    message: "ClientToken was already used for a CreateCluster request with \
-                              different parameters"
-                        .to_string(),
-                })
+                return Err(CreateClusterErrorModeled::ValidationException(
+                    ValidationException {
+                        message: crate::state::CLIENT_TOKEN_ALREADY_USED_MESSAGE.to_string(),
+                    },
+                )
                 .into());
             }
             crate::state::TokenOutcome::Fresh => {}

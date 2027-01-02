@@ -363,9 +363,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             crate::state::TokenOutcome::Mismatch => {
                 return Err(invalid(
-                    "ClientToken was already used for a CreateSafetyRule request with different \
-                     parameters"
-                        .to_string(),
+                    crate::state::CLIENT_TOKEN_ALREADY_USED_MESSAGE.to_string(),
                 ));
             }
             crate::state::TokenOutcome::Fresh => {}

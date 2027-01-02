@@ -38,7 +38,9 @@ use context::ops::types::{
     START_TASK_INPUT_SCHEMA,
 };
 
-use crate::context_wire::{expected_agent_context_arn, mapping, seconds, Wire};
+use crate::context_wire::{
+    expected_agent_context_arn, mapping, seconds, Wire, AGENT_CONTEXT_DOES_NOT_EXIST,
+};
 
 /// How long a poll loop keeps looking before it calls a transition lost. Far above
 /// the spans the service records, so a loaded or slow host still passes.
@@ -635,11 +637,7 @@ async fn a_listing_reports_only_the_addressed_agent_contexts_change_sets() {
         (
             404,
             "ResourceNotFoundException",
-            format!(
-                "Agent context not found: {}",
-                expected_agent_context_arn(ABSENT_AGENT_CONTEXT)
-            )
-            .as_str()
+            AGENT_CONTEXT_DOES_NOT_EXIST
         ),
         "case {case:?}: expected the modelled 404, got ({status}, {code:?}, {message:?})"
     );

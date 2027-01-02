@@ -33,7 +33,9 @@ use context::ops::types::{
     CREATE_CURATION_POLICY_VERSION_INPUT_SCHEMA, GET_CHANGE_SET_INPUT_SCHEMA,
 };
 
-use crate::context_wire::{expected_agent_context_arn, mapping, seconds, Wire};
+use crate::context_wire::{
+    expected_agent_context_arn, mapping, seconds, Wire, AGENT_CONTEXT_DOES_NOT_EXIST,
+};
 
 /// `ChangeSetStatus`: "AWS Context applied the change set. This status is final."
 const PUBLISHED: &str = "PUBLISHED";
@@ -672,13 +674,9 @@ async fn a_write_to_an_agent_context_this_account_does_not_hold_is_refused() {
          {status} {code}: {message}"
     );
     assert_eq!(
-        message,
-        format!(
-            "Agent context not found: {}",
-            expected_agent_context_arn(ABSENT_AGENT_CONTEXT)
-        ),
-        "case \"absent agent context\": the refusal must name the agent context the write \
-         addressed, got {message:?}"
+        message, AGENT_CONTEXT_DOES_NOT_EXIST,
+        "case \"absent agent context\": expected {AGENT_CONTEXT_DOES_NOT_EXIST:?}, got \
+         {message:?}"
     );
 }
 

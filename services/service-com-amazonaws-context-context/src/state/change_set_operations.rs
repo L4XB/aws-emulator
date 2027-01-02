@@ -38,6 +38,11 @@ pub const RESERVED_EDGE_TYPE: &str = "MAPPED_TO";
 /// in: `CreateChangeSet`'s `operations`.
 const OPERATIONS_MEMBER: &str = "operations";
 
+/// What one entry of that list IS, which the refusal of an empty one names: the member's
+/// own doc is "The operations to write, each a `ChangeSetOperation`", so one entry is one
+/// operation.
+const OPERATION_ITEM_NOUN: &str = "operation";
+
 /// Why the operations a change set would carry cannot be written, or `None` when
 /// they can.
 ///
@@ -50,7 +55,7 @@ pub fn change_set_operations_rejection(
     operations: &[ChangeSetOperation],
 ) -> Option<ValidationException> {
     if operations.is_empty() {
-        return Some(minimum_entries(OPERATIONS_MEMBER, 1, "CreateChangeSet"));
+        return Some(at_least_one(OPERATIONS_MEMBER, OPERATION_ITEM_NOUN));
     }
     let mut named = BTreeSet::new();
     for (index, operation) in operations.iter().enumerate() {

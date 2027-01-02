@@ -1571,12 +1571,29 @@ pub fn token_reused_with_other_request(new_token_does: &str) -> ValidationExcept
 /// The modelled 400 for a list member an operation requires entries in, which its own
 /// `@length` admits empty: the member, the smallest count it accepts and the operation
 /// that requires it, so a client reads back which input member to fill and with how much.
+///
+/// This is the wording the CONNECTION-MAPPING members of this service state the rule in.
+/// A member whose refusal names what its list holds instead of a count takes
+/// [`at_least_one`]: the service does not word every empty-list refusal the same way, so
+/// the wording follows the member rather than one template covering them all.
 pub fn minimum_entries(member: &str, minimum: usize, operation: &str) -> ValidationException {
     // One entry is an "entry"; a larger minimum is as many "entries".
     let noun = if minimum == 1 { "entry" } else { "entries" };
     field_validation(
         member,
         format!("{member} must contain at least {minimum} {noun} on {operation}."),
+    )
+}
+
+/// The modelled 400 for a required list member an operation needs at least one entry in,
+/// stated as what the list HOLDS: the member the request left empty, and the noun one of
+/// its items is. Both come from the model — the member name from the request shape, the
+/// noun from the items the member's own doc says it carries — and the refusal interpolates
+/// nothing else, so it names the input to fill and what to fill it with and no more.
+pub fn at_least_one(member: &str, item_noun: &str) -> ValidationException {
+    field_validation(
+        member,
+        format!("{member} must hold at least one {item_noun}."),
     )
 }
 
@@ -1683,19 +1700,71 @@ macro_rules! agent_context_output {
 
 #[cfg(test)]
 mod tests {
-    use super::{minimum_entries, referenced_connection_unavailable, VALIDATION_REASON_FIELD};
+    use super::{
+        at_least_one, minimum_entries, referenced_connection_unavailable, VALIDATION_REASON_FIELD,
+    };
+
+    /// The clause the other empty-list rule states is a template over the MEMBER and the
+    /// NOUN one entry of that list is — and nothing else: no count, and no operation name.
+    /// The member is named in `fieldList` as well, where a client finds it without parsing
+    /// prose.
+    ///
+    /// The rows are the member this service words the rule that way for,
+    /// `CreateChangeSet.operations` ("The operations to write, each a
+    /// `ChangeSetOperation`"), and a second member-and-noun pair, which is where the
+    /// template's two variable parts are told apart.
+    #[test]
+    fn an_at_least_one_clause_names_the_member_and_what_its_list_holds() {
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "operations",
+                "operation",
+                "operations must hold at least one operation.",
+            ),
+            (
+                "accessControlList",
+                "entry",
+                "accessControlList must hold at least one entry.",
+            ),
+        ];
+
+        for (member, item_noun, expected) in rows {
+            let case = format!("{member} holding at least one {item_noun}");
+            let refusal = at_least_one(member, item_noun);
+            assert_eq!(
+                refusal.message, *expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                refusal.message
+            );
+            assert_eq!(
+                refusal.reason, VALIDATION_REASON_FIELD,
+                "case {case:?}: expected the field-validation reason, got {:?}",
+                refusal.reason
+            );
+            let named: Vec<String> = refusal
+                .field_list
+                .unwrap_or_default()
+                .into_iter()
+                .map(|field| field.name)
+                .collect();
+            assert_eq!(
+                named,
+                vec![(*member).to_string()],
+                "case {case:?}: expected fieldList to name the member, got {named:?}"
+            );
+        }
+    }
 
     /// The clause a minimum-entry rule states is a template over the MEMBER, the minimum
     /// and the OPERATION, so a client reads which input member to fill from any of them —
     /// and the member is named in `fieldList` as well, where a client finds it without
     /// parsing prose.
     ///
-    /// The rows are the list members this model documents a minimum for:
+    /// The rows are the connection-mapping members this model documents a minimum for:
     /// `CreateAgentContext.connectionMappings` ("CreateAgentContext requires at least one:
-    /// an empty list returns ValidationException") and `CreateChangeSet.operations` ("The
-    /// operations to write … from 1 to 1,000. If the list is empty … the request fails with
-    /// ValidationException"), plus a two-entry minimum, which is where the count's noun
-    /// agrees.
+    /// an empty list returns ValidationException"), plus a two-entry minimum, which is
+    /// where the count's noun agrees. A member whose refusal names what its list holds
+    /// rather than a count is [`super::at_least_one`]'s, and is asserted beside it.
     #[test]
     fn a_minimum_entry_clause_names_the_member_the_count_and_the_operation() {
         let rows: &[(&str, usize, &str, &str)] = &[
@@ -1704,12 +1773,6 @@ mod tests {
                 1,
                 "CreateAgentContext",
                 "connectionMappings must contain at least 1 entry on CreateAgentContext.",
-            ),
-            (
-                "operations",
-                1,
-                "CreateChangeSet",
-                "operations must contain at least 1 entry on CreateChangeSet.",
             ),
             (
                 "connectionMappings",

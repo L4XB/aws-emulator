@@ -168,11 +168,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
-        let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
 
         // A connected AWS Glue Data Catalog syncs on the catalog's own events rather than
@@ -199,13 +198,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_tasks(now);
 
         // The change sets listed are "an agent context's", so a request naming an
-        // agent context this account does not hold addresses no collection at all.
+        // agent context this account does not hold addresses no collection at all. The
+        // refusal states that rule and reports the reference it was given through
+        // `resourceId`, not inside its text.
         let Some(agent_context_id) = store
             .settled_agent_context(&input.agent_context_id, now)
             .map(|context| context.id.clone())
         else {
             return Err(ListChangeSetsErrorModeled::ResourceNotFoundException(
-                crate::state::agent_context_not_found(&region, &input.agent_context_id),
+                crate::state::change_set_agent_context_not_found(&input.agent_context_id),
             )
             .into());
         };

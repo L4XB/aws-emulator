@@ -417,6 +417,35 @@ pub fn change_set_not_found(change_set_id: &str) -> ResourceNotFoundException {
     }
 }
 
+/// The modelled 404 a CHANGE-SET request answers when the agent context whose change
+/// sets it addresses is not one this account holds.
+///
+/// A change-set request addresses a change set, or the collection of them, INSIDE an
+/// agent context: the agent context it names is the CONTAINER the call reaches through
+/// rather than the resource the call is about. The refusal for that container therefore
+/// states the rule and nothing else — a fixed sentence naming the resource kind, with no
+/// part of the request or of this account in it: not the identifier the caller sent, not
+/// the ARN it resolves to, not the account or the Region. What the caller reads the
+/// addressed value back from is `resourceId`, which `ResourceNotFoundException` models
+/// for exactly that ("The ID of the resource that was not found"), beside the kind in
+/// `resourceType`.
+///
+/// This is not the sentence an operation whose OWN addressed resource is the agent
+/// context answers with ([`crate::state::agent_context_not_found`]): that one reports
+/// the agent context it was asked about, by ARN.
+pub fn change_set_agent_context_not_found(identifier: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: AGENT_CONTEXT_DOES_NOT_EXIST.to_string(),
+        resource_id: Some(identifier.to_string()),
+        resource_type: Some(RESOURCE_TYPE_AGENT_CONTEXT.to_string()),
+    }
+}
+
+/// The whole sentence [`change_set_agent_context_not_found`] states: the resource kind
+/// the request reached through, spelled as the service names it, and the rule it broke.
+/// It takes no variable part at all.
+const AGENT_CONTEXT_DOES_NOT_EXIST: &str = "The specified agent context does not exist.";
+
 /// The `accessControl` a change set written under `requested` carries.
 ///
 /// `AccessControl.ACL_RESTRICTED` is "Some callers can't read the content", and one

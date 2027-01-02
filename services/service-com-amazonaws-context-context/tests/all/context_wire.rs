@@ -498,6 +498,14 @@ pub fn expected_agent_context_arn(id: &str) -> String {
     format!("arn:aws:context:{REGION}:{ACCOUNT}:agent-context/{id}")
 }
 
+/// What a request that reaches THROUGH an agent context — a change-set call, whose own
+/// resource is a change set inside one — is refused with when this account holds no such
+/// agent context: one fixed sentence naming the resource kind, with no part of the request
+/// or of this account spliced into it.
+///
+/// One copy, so the suites that drive those operations cannot disagree about it.
+pub const AGENT_CONTEXT_DOES_NOT_EXIST: &str = "The specified agent context does not exist.";
+
 /// The ARN a connection of this account carries.
 pub fn expected_connection_arn(id: &str) -> String {
     format!("arn:aws:context:{REGION}:{ACCOUNT}:connection/{id}")

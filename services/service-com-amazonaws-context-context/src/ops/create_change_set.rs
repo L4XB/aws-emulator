@@ -162,11 +162,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
-        let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
 
         // `operations`' own doc: "from 1 to 1,000. If the list is empty or names the
@@ -218,11 +217,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The change set writes to an agent context, so the request addresses one:
-        // a reference this account does not hold is the modelled 404.
+        // The change set writes to an agent context, so the request reaches THROUGH one:
+        // a container this account does not hold is the modelled 404, which states the
+        // rule and reports the reference through `resourceId` rather than in its text.
         let Some(agent_context) = store.settled_agent_context(&input.agent_context_id, now) else {
             return Err(CreateChangeSetErrorModeled::ResourceNotFoundException(
-                crate::state::agent_context_not_found(&region, &input.agent_context_id),
+                crate::state::change_set_agent_context_not_found(&input.agent_context_id),
             )
             .into());
         };

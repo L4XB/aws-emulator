@@ -2420,9 +2420,11 @@ impl SessionApprover {
     ///
     /// Companion to [`Session::for_team`]: the session record is built in one place and the
     /// approvers it asks are projected in one place, so WHICH approvers a session asks is
-    /// the only thing left for the calling operation to decide. No operation of this model
-    /// records an approver's answer, so a freshly asked approver starts — and stays —
-    /// unanswered, with no response instant.
+    /// the only thing left for the calling operation to decide. No REQUEST of this model
+    /// records an approver's answer, so a freshly asked approver starts unanswered, with no
+    /// response instant; the answer it may later carry is the one the CLOCK owes, written
+    /// onto these two members by [`Session::approve`] when the session's approval falls due
+    /// and published from them by `GetSession`.
     ///
     /// The identity source this copies is the reference
     /// [`Session::asks_through_identity_source`] reads, so every session asking an approver
@@ -2607,6 +2609,12 @@ impl Session {
 
     /// End this session in the terminal `APPROVED` status, completed at `at`, and answer
     /// with the `ApproverId` of every approver whose approval it carries.
+    ///
+    /// The ONE place an asked approver's answer is written: [`SessionApprover::asking`]
+    /// starts every approver unanswered, and the approval the clock owes a session records
+    /// the `response` and the `response_time` read back as
+    /// `GetSession$ApproverResponses` — the other side of [`Session::cancel`], which leaves
+    /// every response as it stood.
     ///
     /// The threshold the session was judged against is its own
     /// ([`Session::approval_strategy`]), so exactly the minimum number of approvals that

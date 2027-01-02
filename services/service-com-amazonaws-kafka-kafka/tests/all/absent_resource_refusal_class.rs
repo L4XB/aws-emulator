@@ -54,9 +54,11 @@ const NOT_FOUND_CODE: &str = "NotFoundException";
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The whole message the REPLICATOR surface states that condition with: the
-/// service's SAME fixed sentence, whole, the member at fault travelling in
-/// `invalidParameter` alone.
-const REPLICATOR_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
+/// service's SAME fixed sentence behind the `Invalid parameter <member>: ` framing
+/// that surface puts in front of every parameter fault it reports, so the member at
+/// fault is named in the text as well as in `invalidParameter`.
+const REPLICATOR_NOT_FOUND: &str =
+    "Invalid parameter replicatorArn: The requested resource doesn\u{2019}t exist.";
 
 /// The account this emulator serves, and one it does not — the rows naming the
 /// second reference a resource this endpoint could hold nothing of either way.

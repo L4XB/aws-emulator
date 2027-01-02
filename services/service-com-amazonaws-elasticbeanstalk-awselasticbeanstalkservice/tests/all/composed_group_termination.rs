@@ -53,12 +53,16 @@ async fn the_composed_group_is_there_to_tear_down() {
         .await;
     }
 
-    // BEFORE the composition the teardown finds nothing, worded in the service's
-    // shared not-found template. The sentence is written out here rather than
+    // BEFORE the composition the teardown finds nothing, worded in the template
+    // the calls that act on an environment's own LIFECYCLE answer in: the
+    // account-scoped one. The sentence is written out here rather than
     // imported, so a change to the handlers' wording fails this suite instead of
     // moving with it.
     for (_, _, requested_name) in MANIFESTS {
-        let expected = format!("No Environment found for EnvironmentName = '{requested_name}'.");
+        let expected = format!(
+            "Environment not found with Name: {requested_name} in account '{}'",
+            crate::lifecycle::account()
+        );
         let row = format!("TerminateEnvironment for {requested_name:?} before the compose");
         let refused = emulator
             .call("TerminateEnvironment", &[("EnvironmentName", requested_name)])

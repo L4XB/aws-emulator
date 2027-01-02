@@ -35,9 +35,16 @@ const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 /// The wire name of the member a REPLICATOR call carries its target's ARN in.
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
-/// The framing the REPLICATOR surface states what it refuses about the VALUE of one of its
-/// own parameters behind, which a not-found message of this service carries none of.
+/// The framing the REPLICATOR surface states what it refuses about one of its
+/// own parameters behind — an absence included, where every family the cluster plane serves
+/// states the sentence bare.
 const PARAMETER_FAULT_FRAMING: &str = "Invalid parameter";
+
+/// The whole message that surface states an absence in: the service's sentence behind that
+/// framing of the member at fault.
+fn framed_absence(member: &str) -> String {
+    format!("{PARAMETER_FAULT_FRAMING} {member}: {RESOURCE_NOT_FOUND}")
+}
 
 /// The identifier form Amazon MSK assigns a resource: a UUID, then the ordinal of the
 /// resource within the registry.
@@ -99,7 +106,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: framed_absence(REPLICATOR_ARN_MEMBER),
         });
         rows.push(Row {
             case: format!("DeleteReplicator on a replicator ARN of {region}"),
@@ -108,7 +115,7 @@ fn rows() -> Vec<Row> {
             body: None,
             member: REPLICATOR_ARN_MEMBER,
             reference: replicator.clone(),
-            message: RESOURCE_NOT_FOUND.to_string(),
+            message: framed_absence(REPLICATOR_ARN_MEMBER),
         });
         // `UpdateReplicationInfo` is NOT a row: it addresses the replicator together
         // with the version quoted over it, so an ARN it resolves nothing under leaves
@@ -250,7 +257,7 @@ async fn a_released_replicator_is_worded_like_one_never_minted() {
         "DescribeReplicator on a replicator this endpoint released",
         REPLICATOR_ARN_MEMBER,
         &held,
-        RESOURCE_NOT_FOUND,
+        &framed_absence(REPLICATOR_ARN_MEMBER),
     );
 }
 

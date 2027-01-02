@@ -7,9 +7,10 @@
 //! RULE: a well-formed reference this endpoint resolves no replicator for is HTTP 404
 //! `NotFoundException` that names the input member which carried it in
 //! `NotFoundException$InvalidParameter` ("The parameter that caused the error") and
-//! states the service's fixed not-found sentence as the WHOLE message — the member name
-//! is reported in that attribution and nowhere else, on the replicator surface exactly as
-//! on every cluster-keyed family of this service. No part of
+//! states the service's fixed not-found sentence — behind the `Invalid parameter
+//! <member>: ` framing the REPLICATOR surface puts in front of every parameter fault it
+//! reports, where the cluster-keyed families of this service state that sentence bare. No
+//! part of
 //! the request's own value — the ARN, the replicator's name, the identifier, the Region
 //! or the account — reaches either field.
 //!
@@ -30,6 +31,12 @@ use crate::kafka_harness::{pct, ClusterRequest, Emulator, Reply, ACCOUNT, REGION
 
 /// The sentence this service states about a resource it holds nothing for.
 const ABSENT_SENTENCE: &str = "The requested resource doesn\u{2019}t exist.";
+
+/// The whole message the REPLICATOR surface states it in: that sentence behind this
+/// surface's framing of the parameter at fault.
+fn framed_absence(member: &str) -> String {
+    format!("Invalid parameter {member}: {ABSENT_SENTENCE}")
+}
 
 /// The wire name of the member every replicator operation carries its target's ARN in
 /// (`ReplicatorArn`'s lowerCamel wire name, the `@httpLabel` of
@@ -73,7 +80,6 @@ fn kafka_arn(region: &str, account: &str, resource: &str) -> String {
 fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> String {
     kafka_arn(region, account, &format!("replicator/{name}/{identifier}"))
 }
-
 
 /// Assert `reply` is the refusal the rule calls for: the status and class, `expected` as
 /// the WHOLE message, `member` in `invalidParameter`, and nothing of `reference` — the ARN,
@@ -247,7 +253,7 @@ async fn a_replicator_reference_that_resolves_to_nothing_states_the_one_sentence
         REGION,
     ));
 
-    let expected = ABSENT_SENTENCE.to_string();
+    let expected = framed_absence(REPLICATOR_ARN_MEMBER);
     for (reference_case, reference, region) in &references {
         for (operation, method, uri) in replicator_reads(reference) {
             let reply = emulator.call_in(region, method, &uri, None).await;
@@ -263,9 +269,10 @@ async fn a_replicator_reference_that_resolves_to_nothing_states_the_one_sentence
 }
 
 /// The BREADTH of the rule, read in ONE run: every family of this service reports the
-/// same condition in the service's own absence sentence, whole, naming its own member at
+/// same condition in the service's own absence sentence, naming its own member at
 /// fault in the attribution — the sentence belongs to the condition, the member to
-/// `invalidParameter`, the replicator among them.
+/// `invalidParameter`, and the replicator surface states the sentence behind its own
+/// framing of that member.
 #[tokio::test]
 async fn every_family_states_the_same_sentence() {
     let emulator = Emulator::new();
@@ -330,7 +337,7 @@ async fn every_family_states_the_same_sentence() {
             format!("/replication/v1/replicators/{}", pct(&replicator)),
             REPLICATOR_ARN_MEMBER,
             &replicator,
-            ABSENT_SENTENCE.to_string(),
+            framed_absence(REPLICATOR_ARN_MEMBER),
         ),
     ];
 
@@ -338,10 +345,9 @@ async fn every_family_states_the_same_sentence() {
         let reply = emulator.call(method, uri, None).await;
         assert_absent(&reply, case, member, reference, expected);
         // Whichever surface answered, what it states about the resource is the service's
-        // one sentence, whole.
-        assert_eq!(
-            reply.error_message(),
-            ABSENT_SENTENCE,
+        // one sentence.
+        assert!(
+            reply.error_message().ends_with(ABSENT_SENTENCE),
             "case {case:?}: expected the message to state {ABSENT_SENTENCE:?}, got {:?}",
             reply.error_message()
         );

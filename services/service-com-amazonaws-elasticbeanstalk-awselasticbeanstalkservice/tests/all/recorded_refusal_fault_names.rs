@@ -93,10 +93,17 @@ fn owned(params: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The sentence this service answers a request that names an environment the account does not
-/// hold with: fixed text, with the name the REQUEST carried inside the quotes.
+/// The sentence this service answers a request that REPORTS ON an environment the account
+/// does not hold with: fixed text, with the name the REQUEST carried inside the quotes.
 fn no_such_environment(name: &str) -> String {
     format!("No Environment found for EnvironmentName = '{name}'.")
+}
+
+/// And the sentence the calls that act on an environment's own LIFECYCLE answer it with: the
+/// account-scoped template, naming the kind of identifier, the value the request carried and
+/// the account the lookup was made in.
+fn no_such_environment_in_account(name: &str) -> String {
+    format!("Environment not found with Name: {name} in account '{}'", account())
 }
 
 /// The ARN of an Elastic Beanstalk resource of this account and Region, as a caller submits
@@ -134,7 +141,7 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
             ]),
             read_only: false,
             answered_code: "InvalidParameterValue",
-            answered_message: Some(no_such_environment(GHOST_ENVIRONMENT)),
+            answered_message: Some(no_such_environment_in_account(GHOST_ENVIRONMENT)),
             recorded_code: "InvalidParameterValueException",
             recorded_message: Some(UNREPORTED),
             parameters: vec![
@@ -148,7 +155,7 @@ async fn a_refusal_is_recorded_under_the_name_of_the_fault_it_raised() {
             params: owned(&[("EnvironmentName", GHOST_ENVIRONMENT)]),
             read_only: false,
             answered_code: "InvalidParameterValue",
-            answered_message: Some(no_such_environment(GHOST_ENVIRONMENT)),
+            answered_message: Some(no_such_environment_in_account(GHOST_ENVIRONMENT)),
             recorded_code: "InvalidParameterValueException",
             recorded_message: Some(UNREPORTED),
             parameters: vec![("/environmentName", json!(GHOST_ENVIRONMENT))],

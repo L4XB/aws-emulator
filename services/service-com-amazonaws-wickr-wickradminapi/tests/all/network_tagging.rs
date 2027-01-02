@@ -5,14 +5,16 @@
 //!
 //! The rules under test, each asserted over a SET of tag sets rather than over one:
 //!
-//! * a tag set this API wrote is what EVERY reader of the network reports — the tag reader
-//!   (`ListTagsForResource`) and both readers of the network itself (`GetNetwork`,
-//!   `ListNetworks`) — so no reader can disagree with another about what the network holds;
+//! * a tag set this API wrote is what EVERY reader reports — the tag reader
+//!   (`ListTagsForResource`) reports the caller's pairs, and both readers of the network
+//!   itself (`GetNetwork`, `ListNetworks`) report those same pairs plus the service's own
+//!   `resourceArn` entry naming the network — so no reader can disagree with another about
+//!   what the network holds;
 //! * a write of tags adds or replaces exactly the keys it names and leaves every other key
 //!   as it was, and a removal removes exactly the keys it names and succeeds whether or not
 //!   the network held them;
-//! * a create applies the tags the request asked for, and the service adds no key of its
-//!   own, so a network nobody has tagged holds no tag at all;
+//! * a create applies the tags the request asked for and no key of its own, so a network
+//!   nobody has tagged holds no tag of its own at all;
 //! * a request naming a network by an ARN this endpoint did not mint for a network of this
 //!   account is refused as the resource not being found, whatever the ARN's shape.
 //!
@@ -155,8 +157,17 @@ async fn create_network(
     }
 }
 
-/// The tag set every reader of `created` reports, read through all three readers and
-/// asserted to agree. The returned set is the one they agree on.
+/// The key the SERVICE's own entry in a network RECORD's tag map carries, whose value is
+/// that network's own ARN. It belongs to the record's projection (`GetNetwork`,
+/// `ListNetworks`) and not to the tag surface, whose readers and writers deal in the
+/// caller's own pairs.
+const RESOURCE_ARN_TAG: &str = "resourceArn";
+
+/// The CALLER's tag set every reader of `created` reports, read through all three readers
+/// and asserted to agree once the record's own projection is accounted for: the tag surface
+/// reports the caller's pairs alone, and each reader of the NETWORK reports those same pairs
+/// plus the service's [`RESOURCE_ARN_TAG`] entry naming the network. The returned set is the
+/// caller's.
 async fn agreed_tag_set(
     router: &MultiServiceRouter,
     case: &str,
@@ -198,45 +209,55 @@ async fn agreed_tag_set(
         })
         .clone();
 
-    let by_reader = [
-        ("ListTagsForResource", &tags_body["tags"]),
-        ("GetNetwork", &read["tags"]),
-        ("ListNetworks", &listed["tags"]),
-    ];
-    let mut agreed: Option<BTreeMap<String, String>> = None;
-    for (reader, value) in by_reader {
-        let object = value
-            .as_object()
-            .unwrap_or_else(|| panic!("case {case:?} via {reader}: expected a tag map, got {value}"));
-        let set: BTreeMap<String, String> = object
-            .iter()
-            .map(|(key, value)| {
-                (
-                    key.clone(),
-                    value
-                        .as_str()
-                        .unwrap_or_else(|| {
-                            panic!("case {case:?} via {reader}: {key} is not a string: {value}")
-                        })
-                        .to_string(),
-                )
-            })
-            .collect();
-        match &agreed {
-            None => agreed = Some(set),
-            Some(first) => assert_eq!(
-                &set, first,
-                "case {case:?}: the readers of a network's tags disagree: {reader} reports \
-                 {set:?}, an earlier reader reported {first:?}"
-            ),
-        }
+    // The CALLER's own pairs, as the tag surface reports them: that surface never reports
+    // the service's own entry, whose value is the network's ARN.
+    let caller_set = tag_map(case, "ListTagsForResource", &tags_body["tags"]);
+    assert_ne!(
+        caller_set.get(RESOURCE_ARN_TAG).map(String::as_str),
+        Some(created.network_arn.as_str()),
+        "case {case:?} via ListTagsForResource: the tag surface reports the caller's pairs \
+         alone, got {caller_set:?}"
+    );
+    // What a reader of the NETWORK reports: those same pairs, plus the service's own entry
+    // naming this network for the key the caller did not set.
+    let mut expected_record = caller_set.clone();
+    expected_record
+        .entry(RESOURCE_ARN_TAG.to_string())
+        .or_insert_with(|| created.network_arn.clone());
+    for (reader, value) in [("GetNetwork", &read["tags"]), ("ListNetworks", &listed["tags"])] {
+        let reported = tag_map(case, reader, value);
+        assert_eq!(
+            reported, expected_record,
+            "case {case:?}: the readers of a network's tags disagree: {reader} reports \
+             {reported:?}, the caller's pairs and the record's own entry are {expected_record:?}"
+        );
     }
-    agreed.expect("three readers were asked")
+    caller_set
 }
 
-/// The set a network holds once `applied` has been written: exactly the pairs that were
-/// applied, since the service sets no entry of its own and the network's ARN is reported as
-/// `networkArn` rather than inside its tags.
+/// `value` as a tag map, failing the test if it is not one.
+fn tag_map(case: &str, reader: &str, value: &Value) -> BTreeMap<String, String> {
+    value
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?} via {reader}: expected a tag map, got {value}"))
+        .iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                value
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?} via {reader}: {key} is not a string: {value}")
+                    })
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The CALLER's set once `applied` has been written: exactly the pairs that were applied.
+/// The service's own entry for the resource belongs to the network RECORD's projection and
+/// is accounted for by [`agreed_tag_set`], so it is no part of this set.
 fn expected_set(network_arn: &str, applied: &[(&str, &str)]) -> BTreeMap<String, String> {
     let _ = network_arn;
     applied

@@ -26,9 +26,9 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-/// A tag key that names a resource, which a caller may use like any other: this API sets no
-/// key of its own, so a key of this shape is in a network's tag set only when a caller put it
-/// there.
+/// The key the SERVICE's own entry in a network record's tag map carries, whose value is
+/// that network's own ARN. A caller may use the same key like any other, and the value it
+/// put there is the one the record reports.
 const RESOURCE_ARN_TAG: &str = "resourceArn";
 
 /// `Network$standing` a live, usable network reports. RECORDED behaviour: the member is
@@ -179,8 +179,9 @@ async fn listed(router: &MultiServiceRouter) -> Map<String, Value> {
         .collect()
 }
 
-/// RULE: a read of a network reports exactly the tags a caller put on it; the service adds no
-/// key of its own, and what names the network is `networkArn`.
+/// RULE: a read of the NETWORK reports the tags a caller put on it plus the service's own
+/// `resourceArn` entry naming that network, and what the record reports as its name is
+/// `networkArn`.
 #[tokio::test]
 async fn a_read_of_a_network_reports_its_tag_set() {
     let router = emulator();
@@ -188,7 +189,7 @@ async fn a_read_of_a_network_reports_its_tag_set() {
     let listing = listed(&router).await;
 
     // None of the networks of `creating` carries a `tags` member, so every one of them holds
-    // no tag at all, and the ARN is reported as the record's own member.
+    // no tag of its own, and the record's map is the service's entry alone.
     for (case, network_id) in &created {
         let (status, read) = call(&router, "GET", &format!("/networks/{network_id}"), None).await;
         assert_eq!(
@@ -203,11 +204,19 @@ async fn a_read_of_a_network_reports_its_tag_set() {
             let tags = record["tags"].as_object().unwrap_or_else(|| {
                 panic!("case {case:?} via {reader}: expected a tag map, got {record}")
             });
-            assert!(
-                tags.is_empty(),
-                "case {case:?} via {reader}: a network nobody tagged holds no tag, got {tags:?}"
-            );
             let arn = record["networkArn"].as_str().unwrap_or_default();
+            assert_eq!(
+                tags.get(RESOURCE_ARN_TAG).and_then(Value::as_str),
+                Some(arn),
+                "case {case:?} via {reader}: the record's tag map names this network under \
+                 {RESOURCE_ARN_TAG:?}, got {tags:?}"
+            );
+            assert_eq!(
+                tags.len(),
+                1,
+                "case {case:?} via {reader}: a network nobody tagged holds that entry alone, \
+                 got {tags:?}"
+            );
             assert!(
                 arn.ends_with(&format!("network/{network_id}")),
                 "case {case:?} via {reader}: expected an ARN naming network/{network_id}, got \
@@ -217,7 +226,7 @@ async fn a_read_of_a_network_reports_its_tag_set() {
     }
 
     // A network created WITH tags reports exactly those pairs, whichever keys they are — a key
-    // that names a resource among them.
+    // that names a resource among them, which the caller's own value keeps.
     let applied = json!({ RESOURCE_ARN_TAG: "chosen-by-the-caller", "tier": "initial" });
     let (status, body) = call(
         &router,

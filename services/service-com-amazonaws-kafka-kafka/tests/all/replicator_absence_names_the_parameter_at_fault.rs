@@ -5,13 +5,13 @@
 //! (the shared `kafka_harness`).
 //!
 //! RULE: a reference that resolved to NOTHING is one condition across this
-//! service: HTTP 404 `NotFoundException` whose message is the
+//! service: HTTP 404 `NotFoundException` whose message states the
 //! service's fixed sentence for an absent resource, with the member that
 //! carried the reference reported in `invalidParameter`, where the model declares that
 //! attribution, and no part of the request in the text. The Replicator APIs state that
-//! sentence as the WHOLE message exactly as the cluster-keyed families do: the framing
-//! those APIs put in front of a refusal about the VALUE of one of their own parameters is
-//! not how an absence is reported.
+//! sentence behind the framing they put in front of every refusal they make about one of
+//! their own parameters, so the member is named in their text as well; the cluster-keyed
+//! families state it bare.
 //!
 //! The rows differ along what the rule generalises over: the operation
 //! that resolves a replicator by ARN (its reader, its delete and the replication update),
@@ -76,16 +76,16 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
 /// member at fault behind their own framing, then the detail. A reference that resolves to no
 /// resource is stated the same way ([`absent_replicator_message`]): the replication plane
 /// names the member in the MESSAGE as well as in `invalidParameter`, where the families the
-/// cluster plane serves state the service's absence sentence alone.
+/// cluster plane serves state the service's absence sentence bare.
 fn parameter_fault(member: &str) -> String {
     format!("Invalid parameter {member}.")
 }
 
 /// The whole message the Replicator APIs answer a reference they resolve no replicator for
-/// with: the service's fixed sentence for an absence, whole, the member at fault reported in
-/// `invalidParameter` alone.
+/// with: the service's fixed sentence for an absence behind this surface's own framing of
+/// the parameter at fault, the member reported in `invalidParameter` as well.
 fn absent_replicator_message() -> String {
-    ABSENT_SENTENCE.to_string()
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}")
 }
 
 /// Assert `reply` is the refusal the rule calls for: `status` and `code`, `expected` as the

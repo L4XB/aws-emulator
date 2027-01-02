@@ -256,7 +256,10 @@ fn network_view(record: &crate::state::NetworkRecord) -> Network {
         free_trial_expiration: record.free_trial_expiration.clone(),
         migration_state: Some(record.migration_state),
         encryption_key_arn: record.encryption_key_arn.clone(),
-        tags: record.tags.clone(),
+        // The same projection a single read reports: the caller's own pairs plus the
+        // service's entry naming this network ([`crate::state::network_record_tags`]), so a
+        // listed network and a read one cannot disagree about the record's tag map.
+        tags: crate::state::network_record_tags(record),
         // Nothing in this API configures message translation for a network, so a listed
         // network reports neither value — as the explicit null this shape writes for a
         // member it carries and the network has no value for.

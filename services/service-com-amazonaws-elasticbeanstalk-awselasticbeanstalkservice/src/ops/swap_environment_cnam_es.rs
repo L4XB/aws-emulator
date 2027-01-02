@@ -315,7 +315,7 @@ fn resolve(
         .ok_or_else(|| {
             SwapEnvironmentCNAMEsError::invalid_parameter_value(
                 crate::state::missing_environment_in_account_message(
-                    selector.role,
+                    Some(selector.role),
                     selector.environment_id,
                     selector.environment_name,
                 ),
@@ -365,7 +365,7 @@ fn swappable_hold(
     let environment = store.environments.get(environment_id).ok_or_else(|| {
         SwapEnvironmentCNAMEsError::invalid_parameter_value(
             crate::state::missing_environment_in_account_message(
-                selector.role,
+                Some(selector.role),
                 Some(environment_id),
                 None,
             ),

@@ -90,8 +90,8 @@ const ROWS: &[Row] = &[
         action: "AbortEnvironmentUpdate",
         by: By::Id,
     },
-    // The update acts on the environment's own configuration, and answers in the
-    // same shared template every lookup of one environment answers in.
+    // The update acts on the environment's own LIFECYCLE, so it answers in the
+    // account-scoped template rather than in the lookup wording the reports use.
     Row {
         case: "UpdateEnvironment by name",
         action: "UpdateEnvironment",
@@ -158,6 +158,22 @@ fn missing_environment_in_account(role: &str, kind: &str, value: &str) -> String
     )
 }
 
+/// The same account-scoped template with NO role, which is how the calls that act on an
+/// environment's own LIFECYCLE word it: those requests name ONE environment, so the subject
+/// leads the sentence. `member` is the input member the request used, whose `Environment`
+/// prefix the sentence drops.
+fn lifecycle_environment_not_found(member: &str, value: &str) -> String {
+    let kind = member.strip_prefix("Environment").unwrap_or(member);
+    format!(
+        "Environment not found with {kind}: {value} in account '{}'",
+        account()
+    )
+}
+
+/// The operations whose refusal is that account-scoped one: the two that act on an
+/// environment's own lifecycle.
+const LIFECYCLE_ACTIONS: [&str; 2] = ["UpdateEnvironment", "TerminateEnvironment"];
+
 /// Assert one refusal: the status, the code and the message.
 fn assert_absent(refused: &Answer, case: &str, expected: &str) {
     assert_eq!(
@@ -220,7 +236,11 @@ async fn a_terminated_environment_is_absent_to_every_call_that_acts_on_one() {
             By::Name => ("EnvironmentName", TERMINATED),
             By::Id => ("EnvironmentId", environment_id.as_str()),
         };
-        let expected = no_environment_found(member, value);
+        let expected = if LIFECYCLE_ACTIONS.contains(&row.action) {
+            lifecycle_environment_not_found(member, value)
+        } else {
+            no_environment_found(member, value)
+        };
         let refused = emulator.call(row.action, &[(member, value)]).await;
         assert_absent(&refused, row.case, &expected);
     }

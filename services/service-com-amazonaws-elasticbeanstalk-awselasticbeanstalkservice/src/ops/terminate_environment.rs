@@ -316,18 +316,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> TerminateEnvironm
                         "Must specify either EnvironmentId or EnvironmentName.",
                     )
                 }
-                // A missing environment is refused in the one wording every
-                // lookup of a single environment is refused in, built by the
-                // shared resolver from the member the request used and the
-                // value it carried.
-                crate::state::EnvironmentRefusal::NotFound(message) => {
-                    TerminateEnvironmentError::invalid_parameter_value(message)
+                // A call that acts on the environment's own LIFECYCLE reports
+                // the selector it could not resolve in the ACCOUNT-scoped
+                // template ([`crate::state::lifecycle_missing_environment_message`]),
+                // not in the lookup wording the reads answer in.
+                crate::state::EnvironmentRefusal::NotFound(_) => {
+                    TerminateEnvironmentError::invalid_parameter_value(
+                        crate::state::lifecycle_missing_environment_message(
+                            input.environment_id.as_deref(),
+                            input.environment_name.as_deref(),
+                        ),
+                    )
                 }
             })?;
 
         let environment = store.environments.get_mut(&environment_id).ok_or_else(|| {
             TerminateEnvironmentError::invalid_parameter_value(
-                crate::state::missing_environment_message(Some(environment_id.as_str()), None),
+                crate::state::lifecycle_missing_environment_message(Some(environment_id.as_str()), None),
             )
         })?;
         // An environment whose INITIAL launch has not got past its first phase

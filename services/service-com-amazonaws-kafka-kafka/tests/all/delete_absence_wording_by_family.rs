@@ -8,12 +8,16 @@
 //! this service states an absence in ONE sentence and nothing else. So
 //! `DELETE /replication/v1/replicators/{ReplicatorArn}` answers a well-formed
 //! replicator ARN this endpoint holds no replicator under with HTTP 404 `NotFoundException`
-//! whose WHOLE message is that sentence, with `replicatorArn` — the wire name of the required
+//! whose message states that sentence behind the `Invalid parameter <member>: ` framing the
+//! replicator surface puts in front of every refusal it makes about one of its own
+//! parameters, with `replicatorArn` — the wire name of the required
 //! `@httpLabel` `ReplicatorArn` — named in `invalidParameter`
 //! (`NotFoundException$InvalidParameter`, "The
-//! parameter that caused the error") and nowhere else. The DELETEs of the cluster-keyed
-//! families state that same sentence and name their own member, and the configuration family
-//! states its own sentence as a `BadRequestException`. The wording follows the CONDITION:
+//! parameter that caused the error") as well. The DELETEs of the cluster-keyed
+//! families state that same sentence bare and name their own member, and the configuration
+//! family
+//! states its own sentence as a `BadRequestException`. The wording follows the CONDITION and
+//! the surface that answered:
 //! never the reason the reference resolves to nothing, and never anything else the request
 //! carries.
 //!
@@ -99,10 +103,11 @@ fn replicator_arn(
 }
 
 /// The WHOLE message the replicator surface answers a reference it resolves no replicator for
-/// with: the service's absence sentence, whole, spelled out here rather than imported. The
-/// member at fault is named in `invalidParameter` alone, with no framing in the text.
+/// with: the service's absence sentence behind that surface's framing of the parameter at
+/// fault, spelled out here rather than imported. The member at fault is named in
+/// `invalidParameter` as well.
 fn framed_absence() -> String {
-    ABSENT_SENTENCE.to_string()
+    format!("{PARAMETER_FAULT_FRAMING} {REPLICATOR_ARN_MEMBER}: {ABSENT_SENTENCE}")
 }
 
 /// `DELETE /replication/v1/replicators/{ReplicatorArn}` at `region`'s endpoint, quoting a
@@ -180,9 +185,9 @@ async fn assert_delete_frames_the_member(emulator: &Emulator, case: &str, region
             &framed_absence(),
         );
         assert!(
-            !reply.error_message().starts_with(PARAMETER_FAULT_FRAMING),
-            "case {case:?}: expected the service's one sentence {ABSENT_SENTENCE:?} whole, with \
-             no {PARAMETER_FAULT_FRAMING:?} framing, got {:?}",
+            reply.error_message().ends_with(ABSENT_SENTENCE),
+            "case {case:?}: expected the service's one sentence {ABSENT_SENTENCE:?} intact behind \
+             the {PARAMETER_FAULT_FRAMING:?} framing, got {:?}",
             reply.error_message()
         );
     }
@@ -190,7 +195,7 @@ async fn assert_delete_frames_the_member(emulator: &Emulator, case: &str, region
 
 /// RULE, on a reference this endpoint never minted: whatever a well-formed replicator ARN
 /// spells and whichever Region's endpoint answers it, the delete states the service's absence
-/// sentence whole and names `replicatorArn` in the attribution alone
+/// sentence behind its framing of `replicatorArn`, which the attribution names too
 /// — and quoting a
 /// `currentVersion` beside the reference changes
 /// nothing, since the reference is resolved before any version is looked at.

@@ -8,15 +8,15 @@
 //! RULE: a reference this endpoint resolves no replicator for is reported as the ABSENCE it
 //! is, and this service states an absence in ONE sentence and nothing else. So a well-formed
 //! reference this endpoint resolves no replicator for is HTTP 404 `NotFoundException` whose
-//! WHOLE message is the service's one fixed not-found sentence, with `replicatorArn` — the
+//! message is that one fixed not-found sentence, stated behind the
+//! `Invalid parameter <member>: ` framing this surface puts in front of every refusal it
+//! makes about one of its own parameters, with `replicatorArn` — the
 //! wire name of the required `@httpLabel` `ReplicatorArn` that both
 //! `GET /replication/v1/replicators/{ReplicatorArn}` and
 //! `DELETE /replication/v1/replicators/{ReplicatorArn}` bind — named in `invalidParameter`
-//! (`NotFoundException$InvalidParameter`, "The parameter that caused the error") and nowhere
-//! else: the `Invalid parameter <member>: ` framing this surface puts in front of a refusal
-//! about the VALUE of one of its own parameters is not how an absence is reported. A
-//! cluster-keyed reader resolving a reference of that very form answers the same sentence and
-//! names the member IT carries. (That reader is governed
+//! (`NotFoundException$InvalidParameter`, "The parameter that caused the error") as well. A
+//! cluster-keyed reader resolving a reference of that very form answers the same sentence bare
+//! and names the member IT carries. (That reader is governed
 //! by the target cluster's own resource-based policy, which a target in ANOTHER account
 //! carries none of, so the edge rows name the caller's own account — what such a cross-account
 //! target is answered instead is `absent_resource_refusal_class`'s rule.)
@@ -49,8 +49,9 @@ const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 /// The wire name of the member a cluster-keyed reader carries its target's ARN in.
 const CLUSTER_ARN_MEMBER: &str = "clusterArn";
 
-/// The framing the replicator surface states what it refuses about the VALUE of one of its
-/// own parameters behind — which an ABSENCE never carries, on any family of this service.
+/// The framing the replicator surface states what it refuses about one of its
+/// own parameters behind — an absence among them, where every family the cluster plane
+/// serves states the sentence bare.
 const PARAMETER_FAULT_FRAMING: &str = "Invalid parameter";
 
 /// A `CurrentVersion` of the shape this service mints, for the drawn cases whose delete
@@ -211,8 +212,8 @@ fn drawn_references() -> Vec<DrawnReference> {
 }
 
 /// Assert `reply` reported the absence the rule calls for: the status and class the model
-/// gives the shape, the service's one sentence as the WHOLE message, and `member` named in
-/// `invalidParameter`.
+/// gives the shape, the service's one sentence as the message — behind the parameter-fault
+/// framing on the surface that has one — and `member` named in `invalidParameter`.
 fn assert_absent(reply: &Reply, case: &str, member: &str, framed: bool) {
     let expected = if framed {
         format!("{PARAMETER_FAULT_FRAMING} {member}: {ABSENT_SENTENCE}")
@@ -233,18 +234,18 @@ fn assert_absent(reply: &Reply, case: &str, member: &str, framed: bool) {
         reply.body
     );
     assert!(
-        !reply.error_message().starts_with(PARAMETER_FAULT_FRAMING),
-        "case {case}: expected the service's absence sentence whole, with no \
-         {PARAMETER_FAULT_FRAMING:?} framing, got {:?}",
+        reply.error_message().ends_with(ABSENT_SENTENCE),
+        "case {case}: expected the service's absence sentence intact, got {:?}",
         reply.error_message()
     );
 }
 
 /// RULE: every replicator-keyed operation answers a drawn reference that resolves to no
-/// replicator with the service's one fixed sentence and that member in `invalidParameter`
-/// alone — whatever the ARN's partition, Region, account, name and
+/// replicator with the service's one fixed sentence behind that surface's framing of the
+/// member at fault, which `invalidParameter` names too — whatever the ARN's partition,
+/// Region, account, name and
 /// identifier are, whichever endpoint answers, and whether or not a version is quoted beside
-/// it — and the cluster-keyed reader of the SAME value answers that same sentence, naming
+/// it — and the cluster-keyed reader of the SAME value answers that same sentence bare, naming
 /// its own member.
 #[tokio::test(flavor = "current_thread")]
 async fn a_drawn_replicator_reference_that_resolves_to_nothing_names_the_member_at_fault() {
@@ -264,7 +265,7 @@ async fn a_drawn_replicator_reference_that_resolves_to_nothing_names_the_member_
             for (operation, method, uri) in reference.requests(&arn) {
                 let case = format!("{drawn_case} / {operation} at {endpoint}");
                 let reply = emulator.call_in(endpoint, method, &uri, None).await;
-                assert_absent(&reply, &case, REPLICATOR_ARN_MEMBER, false);
+                assert_absent(&reply, &case, REPLICATOR_ARN_MEMBER, true);
             }
             // The EDGE of the rule, on a reference of the same form: a cluster-keyed reader
             // resolves every MSK resource ARN as the cluster reference it was handed, and

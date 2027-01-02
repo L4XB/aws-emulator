@@ -4,10 +4,12 @@
 //! to end over the same router the emulator serves from (the shared `kafka_harness`).
 //!
 //! RULE: a replicator reference that resolves to nothing is HTTP 404 `NotFoundException`
-//! whose WHOLE message is the service's fixed not-found sentence — with the input member
+//! whose message is the service's fixed not-found sentence behind the
+//! `Invalid parameter <member>: ` framing the replicator surface puts in front of every
+//! parameter fault it reports — with the input member
 //! that carried the reference in
 //! `invalidParameter`, which is where the model puts the attribution, and nothing of the
-//! request's own value, the member name included, in the text. How a well-formed replicator
+//! request's own value in the text. How a well-formed replicator
 //! ARN
 //! SPELLS the replicator it names — the name segment, the identifier segment, the Region and
 //! the account it names — is not read, and neither is whether this endpoint ever HELD a
@@ -28,7 +30,8 @@
 //! really held, released by its own delete, whose ARN is of exactly the form the first test's
 //! rows take — answered in the same words, so the release changes nothing about the wording.
 //! The third spans the surfaces: the cluster-keyed ones the same absence reaches answer that
-//! very sentence, so what the surfaces differ in is only the member each names at fault.
+//! very sentence with nothing in front of it, so what the surfaces differ in is the member
+//! each names at fault and whether that member is named in the text as well.
 
 use serde_json::json;
 
@@ -60,10 +63,10 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
     format!("arn:aws:kafka:{region}:{account}:replicator/{name}/{identifier}")
 }
 
-/// The whole message every one of these refusals carries: the service's fixed not-found
-/// sentence, whole, the member at fault travelling in `invalidParameter` alone.
+/// The whole message every one of these refusals carries: this surface's framing of the
+/// member at fault, then the service's fixed not-found sentence.
 fn expected_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault

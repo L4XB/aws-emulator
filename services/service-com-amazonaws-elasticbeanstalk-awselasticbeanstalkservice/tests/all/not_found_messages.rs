@@ -9,19 +9,20 @@
 //! given another operation's template. Elastic Beanstalk uses more than one, and
 //! which one an operation answers in is what the recorded transcripts settle:
 //!
-//! * every lookup of ONE environment: `No Environment found for <Member> =
-//!   '<value>'.`, naming the member the caller used and the value it carried —
-//!   the reads, the calls that act on a running environment (`RestartAppServer`,
-//!   `RebuildEnvironment`, `AbortEnvironmentUpdate`, the two operations-role
-//!   calls, `ApplyEnvironmentManagedAction` and the two health reads) and the
-//!   two that act on the environment's own LIFECYCLE (`UpdateEnvironment` and
-//!   `TerminateEnvironment`) alike;
+//! * every lookup that REPORTS ON one environment: `No Environment found for
+//!   <Member> = '<value>'.`, naming the member the caller used and the value it
+//!   carried — the reads and the calls that act on a running environment
+//!   (`RestartAppServer`, `RebuildEnvironment`, `AbortEnvironmentUpdate`, the two
+//!   operations-role calls, `ApplyEnvironmentManagedAction` and the two health
+//!   reads);
+//! * the two calls that act on the environment's own LIFECYCLE
+//!   (`UpdateEnvironment` and `TerminateEnvironment`): `Environment not found
+//!   with <Id|Name>: <value> in account '<account>'`, naming the KIND of
+//!   identifier, its value and the account the lookup was made in;
 //! * `SwapEnvironmentCNAMEs`, the one operation whose request names TWO
-//!   environments: `<role> environment not found with <Id|Name>: <value> in
-//!   account '<account>'`, leading with the role the request gave the missing
-//!   environment (`source` / `destination`) so a caller can tell which of its two
-//!   inputs was bad, and naming the KIND of identifier, its value and the account
-//!   the lookup was made in;
+//!   environments: that same account-scoped template led by the role the request
+//!   gave the missing environment (`source` / `destination`) so a caller can tell
+//!   which of its two inputs was bad;
 //! * `DescribePlatformVersion`: `Platform '<PlatformArn>' does not exist.`
 //! * every configuration-template lookup: `No Configuration Template named
 //!   '<ApplicationName>/<TemplateName>' found.`, naming the template by the PAIR
@@ -59,6 +60,18 @@ fn no_environment_found(member: &str, value: &str) -> String {
 fn missing_environment_in_account(role: &str, kind: &str, value: &str) -> String {
     format!(
         "{role} environment not found with {kind}: {value} in account '{}'",
+        account()
+    )
+}
+
+/// The same account-scoped template with NO role, which is how the two calls that
+/// act on an environment's own LIFECYCLE word it: those requests name ONE
+/// environment, so the subject leads the sentence. `member` is the input member
+/// the request used, whose `Environment` prefix the sentence drops.
+fn lifecycle_missing_environment(member: &str, value: &str) -> String {
+    let kind = member.strip_prefix("Environment").unwrap_or(member);
+    format!(
+        "Environment not found with {kind}: {value} in account '{}'",
         account()
     )
 }
@@ -347,7 +360,7 @@ async fn terminate_environment_names_the_member_and_the_value_the_request_used()
     ];
 
     assert_refusals(&emulator, &cases, |row| {
-        no_environment_found(row.member, &row.value)
+        lifecycle_missing_environment(row.member, &row.value)
     })
     .await;
 }
@@ -835,7 +848,7 @@ async fn update_environment_names_the_member_and_the_value_the_request_used() {
     ];
 
     assert_refusals(&emulator, &cases, |row| {
-        no_environment_found(row.member, &row.value)
+        lifecycle_missing_environment(row.member, &row.value)
     })
     .await;
 }

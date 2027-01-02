@@ -243,8 +243,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             free_trial_expiration: network.free_trial_expiration.clone(),
             migration_state: Some(network.migration_state),
             encryption_key_arn: network.encryption_key_arn.clone(),
-            // The network's own tag set, as the store holds it.
-            tags: Some(crate::state::network_tags_view(&network.tags)),
+            // The network's own tag set as a read of the NETWORK reports it: the pairs a
+            // caller put on it, plus the service's own entry naming this network
+            // ([`crate::state::network_record_tags`]).
+            tags: Some(
+                crate::state::network_record_tags(network)
+                    .into_iter()
+                    .collect(),
+            ),
         })
     }
 }

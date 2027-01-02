@@ -4502,12 +4502,13 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
 /// `No Environment found for EnvironmentName = '<name>'.`
 ///
 /// This is the wording the real service answers an environment lookup in
-/// wherever the request names ONE environment — the reads, the calls that act on
-/// a running environment, and the two that act on an environment's own LIFECYCLE
-/// (`UpdateEnvironment` and `TerminateEnvironment`) alike, as their recorded
-/// transcripts show. The one operation that answers in a template of its own is
-/// the one whose request names TWO environments, `SwapEnvironmentCNAMEs`, which
-/// leads with the ROLE the request gave the missing one
+/// wherever the request REPORTS ON one environment — the reads and the calls that
+/// act on something an environment holds — as their recorded transcripts show.
+/// The calls that act on an environment's own LIFECYCLE (`UpdateEnvironment` and
+/// `TerminateEnvironment`) answer in the account-scoped template instead
+/// ([`lifecycle_missing_environment_message`]), as does the one operation whose
+/// request names TWO environments, `SwapEnvironmentCNAMEs`, which leads that
+/// template with the ROLE the request gave the missing one
 /// ([`missing_environment_in_account_message`]) so a caller can tell which of the
 /// two inputs was bad.
 pub fn missing_environment_message(
@@ -4638,26 +4639,49 @@ pub const ENVIRONMENT_ROLE_SOURCE: &str = "source";
 /// The destination half of [`ENVIRONMENT_ROLE_SOURCE`].
 pub const ENVIRONMENT_ROLE_DESTINATION: &str = "destination";
 
-/// The message `SwapEnvironmentCNAMEs` — the one operation whose request names
-/// TWO environments — refuses a request with `InvalidParameterValue` for when one
-/// of the identifiers it supplied names no stored environment.
+/// The message the operations that act on an environment's own LIFECYCLE refuse
+/// a selector naming no environment of this account with: the account-scoped
+/// template with NO role in front of it, since such a request names ONE
+/// environment — `Environment not found with Name: <value> in account
+/// '<account>'`.
 ///
-/// Also built from the request alone, but in the real service's other template,
-/// the one that tells a caller which of its two inputs was bad: the ROLE the
-/// request gave that environment (`source` / `destination`, lower case), the kind
-/// of identifier the caller used (`Id` or `Name`), the value it carried, and the
-/// ACCOUNT the lookup was made in — `source environment not found with Name:
-/// <value> in account '<account>'`. The role is REQUIRED, because an operation
-/// that names a single environment answers in
-/// [`missing_environment_message`] instead — the wording every lookup of one
-/// environment is refused in, whether or not that operation acts on the
-/// environment's lifecycle.
-pub fn missing_environment_in_account_message(
-    role: &str,
+/// The lifecycle calls (`UpdateEnvironment`, `TerminateEnvironment`) answer in
+/// this template rather than in the lookup wording
+/// ([`missing_environment_message`]) the reads answer in, as their recorded
+/// transcripts show: they act on the environment in the ACCOUNT, so the refusal
+/// states the account the selector was resolved in.
+pub fn lifecycle_missing_environment_message(
     environment_id: Option<&str>,
     environment_name: Option<&str>,
 ) -> String {
-    let subject = format!("{role} environment");
+    missing_environment_in_account_message(None, environment_id, environment_name)
+}
+
+/// The message the operations that resolve an environment IN AN ACCOUNT refuse a
+/// request with `InvalidParameterValue` for when one of the identifiers it
+/// supplied names no stored environment.
+///
+/// Built from the request alone: the ROLE the request gave that environment when
+/// it names more than one (`source` / `destination`, lower case, which is how
+/// `SwapEnvironmentCNAMEs` tells a caller which of its two inputs was bad) or the
+/// subject alone when it names one; the kind of identifier the caller used (`Id`
+/// or `Name`); the value it carried; and the ACCOUNT the lookup was made in —
+/// `source environment not found with Name: <value> in account '<account>'`, and
+/// `Environment not found with Name: <value> in account '<account>'` with no
+/// role. The operations that merely REPORT an environment answer in
+/// [`missing_environment_message`] instead.
+pub fn missing_environment_in_account_message(
+    role: Option<&str>,
+    environment_id: Option<&str>,
+    environment_name: Option<&str>,
+) -> String {
+    // With no role the subject leads the sentence, so it is capitalised the way
+    // the service writes it there; a role leads it instead and the subject
+    // follows in lower case.
+    let subject = match role {
+        Some(role) => format!("{role} environment"),
+        None => "Environment".to_string(),
+    };
     let account = ::engine::emulator_account_id();
     match (environment_id, environment_name) {
         (Some(id), _) => format!("{subject} not found with Id: {id} in account '{account}'"),

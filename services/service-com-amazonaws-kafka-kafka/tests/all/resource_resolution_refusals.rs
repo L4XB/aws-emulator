@@ -57,13 +57,18 @@ const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
 
 /// The WHOLE not-found message the surface that carried `member` answers: the
-/// fixed sentence, whole, on every family of this service alike — the member at
-/// fault is reported in `invalidParameter` and nowhere else.
+/// fixed sentence, which the cluster-keyed families state bare and the REPLICATOR
+/// surface states behind the `Invalid parameter <member>: ` framing it puts in
+/// front of every parameter fault it reports. The member at fault is reported in
+/// `invalidParameter` either way.
 fn not_found_message(member: &str) -> String {
     assert!(
         !member.is_empty(),
         "a refusal of an absence names the member it was handed, got {member:?}"
     );
+    if member == REPLICATOR_ARN_MEMBER {
+        return format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}");
+    }
     RESOURCE_NOT_FOUND.to_string()
 }
 

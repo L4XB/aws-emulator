@@ -195,6 +195,21 @@ fn no_environment_found(member: &str, value: &str) -> String {
     format!("No Environment found for {member} = '{value}'.")
 }
 
+/// The template the calls that act on an environment's own LIFECYCLE word it with
+/// instead: the account-scoped one, which names the KIND of identifier the request
+/// used and the account the lookup was made in.
+fn lifecycle_environment_not_found(member: &str, value: &str) -> String {
+    let kind = member.strip_prefix("Environment").unwrap_or(member);
+    format!(
+        "Environment not found with {kind}: {value} in account '{}'",
+        crate::lifecycle::account()
+    )
+}
+
+/// The operations whose refusal is that account-scoped one: the two that act on an
+/// environment's own lifecycle.
+const LIFECYCLE_ACTIONS: [&str; 2] = ["UpdateEnvironment", "TerminateEnvironment"];
+
 /// The request `row` makes about the environment `name`/`environment_id`.
 fn params<'r>(row: &Row, name: &'r str, environment_id: &'r str) -> Vec<(&'r str, &'r str)> {
     let mut params: Vec<(&str, &str)> = match row.by {
@@ -207,10 +222,14 @@ fn params<'r>(row: &Row, name: &'r str, environment_id: &'r str) -> Vec<(&'r str
 
 /// The refusal `row` must answer for an environment of another Region.
 fn expected_message(row: &Row, name: &str, environment_id: &str) -> String {
-    match row.by {
-        By::Name => no_environment_found("EnvironmentName", name),
-        By::Id => no_environment_found("EnvironmentId", environment_id),
+    let (member, value) = match row.by {
+        By::Name => ("EnvironmentName", name),
+        By::Id => ("EnvironmentId", environment_id),
+    };
+    if LIFECYCLE_ACTIONS.contains(&row.action) {
+        return lifecycle_environment_not_found(member, value);
     }
+    no_environment_found(member, value)
 }
 
 /// Launch `name` in `region` and wait until it is `Ready`, answering its

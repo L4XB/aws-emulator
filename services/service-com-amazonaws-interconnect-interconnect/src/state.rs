@@ -2640,12 +2640,23 @@ pub const PAGINATED_LISTINGS: [(&str, &str, &str); 4] = [
 /// scope of the listing that issued it ([`encode_cursor`]), then the key the page it
 /// ended ran to.
 ///
-/// The key a page ran to is a `ConnectionId`, an `environmentId` of this service's own
-/// catalog or an attach-point identifier, all written in identifier characters, so one
-/// carrying a unit separator is refused rather than split ([`decode_cursor`]); the digest
-/// ahead of it is one fixed width of hexadecimal characters, so the payload names exactly
-/// one scope and one key whatever a caller sends.
-const CURSOR_FIELD_SEPARATOR: char = '\u{1f}';
+/// The key a page ran to is an identifier one of this service's own sequences is keyed
+/// by — one kind per listing of [`PAGINATED_LISTINGS`], and every one of them written in
+/// identifier characters — so a payload whose key carries a unit separator is one no
+/// listing of this service minted, and is refused rather than split ([`decode_cursor`]);
+/// the digest ahead of it is one fixed width of hexadecimal characters, so the payload
+/// names exactly one scope and one key whatever a caller sends.
+///
+/// That argument is made over the CENSUS rather than over a list of the listings kept
+/// here, which would cover the listings this service had when it was written: the keys
+/// every listing of [`PAGINATED_LISTINGS`] actually hands out are walked in
+/// `tests/all/page_keys_are_read_back_whole.rs`, so a listing added to the census is one
+/// this argument is re-checked for rather than one a reviewer has to remember to
+/// re-check it for.
+///
+/// Public for that suite, which states the property over this crate's own separator
+/// instead of a copy of it.
+pub const CURSOR_FIELD_SEPARATOR: char = '\u{1f}';
 
 /// Separator between the character count of a scope field and the value it counts.
 const CURSOR_SCOPE_COUNT_SEPARATOR: char = ':';

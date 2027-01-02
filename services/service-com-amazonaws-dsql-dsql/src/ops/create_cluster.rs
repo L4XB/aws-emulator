@@ -489,10 +489,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // The endpoint service that fronts this cluster is named once, here, and
             // read back by `GetVpcEndpointServiceName` from the record: a read reports
-            // the endpoint service, it does not name it. It is minted beside the
-            // identifier because the cluster's own VPC CONNECTION name carries it too
-            // (`crate::state::cluster_vpc_endpoint`), and that name is the address the
-            // data plane opened below answers at.
+            // the endpoint service, it does not name it. The endpoint service has a
+            // name and not a host (`crate::state::vpc_endpoint_service_name`), so the
+            // suffix is the cluster's identity rather than part of an address.
             let vpc_endpoint_service_suffix = state.mint_vpc_endpoint_service_suffix();
             (
                 identifier,
@@ -559,23 +558,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (restored, failure) = restored_database(restore.as_ref(), &identifier).await;
 
         let endpoint_host = crate::state::cluster_endpoint(ctx);
-        // The cluster's own VPC CONNECTION name: the address a client in a VPC
-        // resolves and dials for THIS cluster, composed from the cluster's own
-        // identifier, endpoint-service suffix and Region
-        // (`crate::state::cluster_vpc_endpoint`). The plane below answers at it on
-        // the database port, so the name `GetVpcEndpointServiceName` reports for
-        // this cluster is an address this emulator serves that cluster at.
-        let vpc_endpoint_host = crate::state::cluster_vpc_endpoint(
-            ctx,
-            &identifier,
-            &region,
-            &vpc_endpoint_service_suffix,
-        );
         let opened = match crate::state::cluster_data_plane::open_cluster_data_plane(
             &*self.engine,
             &identifier,
             &endpoint_host,
-            &vpc_endpoint_host,
             restored,
         )
         .await

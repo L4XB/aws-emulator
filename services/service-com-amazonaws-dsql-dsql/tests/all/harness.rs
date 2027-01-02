@@ -544,9 +544,8 @@ pub fn absent_identifier() -> String {
 /// The endpoint-service suffix a `GetVpcEndpointServiceName` reply names the endpoint
 /// service by: what follows its `.dsql-` label prefix. `ServiceName`'s
 /// `^com\.amazonaws\.[a-z0-9-]+\.dsql[a-z0-9-]*$` (`smithy_query(query="shape",
-/// shape="ServiceName")`) is what puts the suffix there, and the cluster's VPC connection
-/// host carries the same one in its own `dsql-` label — so the one reading of it lives here
-/// and every suite that pairs the two members of that reply reads it the same way.
+/// shape="ServiceName")`) is what puts the suffix there — so the one reading of it lives here
+/// and every suite that asserts which endpoint service a reply names reads it the same way.
 pub fn reported_endpoint_service_suffix(service_name: &str) -> String {
     service_name
         .rsplit_once(".dsql-")

@@ -28,9 +28,7 @@ use service_com_amazonaws_dsql_dsql::state::{
     RecordedCall, TokenScope, MAX_CLUSTERS, MAX_CREATE_TOKENS, MAX_RETIRED_CLUSTERS,
     STATUS_DELETED,
 };
-use service_common::data_plane_addressing::{
-    announced_zone_of_authority, AWS_ENDPOINT_DNS_SUFFIXES, LOOPBACK_ZONE,
-};
+use service_common::data_plane_addressing::{AWS_ENDPOINT_DNS_SUFFIXES, LOOPBACK_ZONE};
 
 use crate::harness::{
     absent_identifier, expected_arn, is_cluster_id, wait_for_the_clock, Dsql,
@@ -323,10 +321,9 @@ fn is_endpoint(value: &str) -> bool {
 /// plane — `CreateCluster`'s own answer, the retry a repeated `clientToken` replays,
 /// `GetCluster`'s read of the stored cluster and the `clusterVpcEndpoint`
 /// `GetVpcEndpointServiceName` reports — names a host THIS emulator answers, so a client that
-/// dials the value reaches this process: the cluster's own `endpoint` is the host this emulator
-/// is served at, and its VPC connection endpoint is that cluster's own name in the zone that
-/// host stands in. Never a host in a zone Amazon Web Services publishes its own endpoints in,
-/// whatever Region the request is signed for.
+/// dials the value reaches this process: every one of them is the host this emulator is served
+/// at. Never a host in a zone Amazon Web Services publishes its own endpoints in, whatever
+/// Region the request is signed for.
 #[tokio::test]
 async fn every_reported_cluster_endpoint_names_this_emulators_own_host() {
     for (base, announced) in ENDPOINT_BASES {
@@ -370,6 +367,11 @@ async fn every_reported_cluster_endpoint_names_this_emulators_own_host() {
                     fetched.str("endpoint"),
                     announced.to_string(),
                 ),
+                (
+                    "GetVpcEndpointServiceName's clusterVpcEndpoint",
+                    fronted.str("clusterVpcEndpoint"),
+                    announced.to_string(),
+                ),
             ] {
                 assert_eq!(
                     reported, wanted,
@@ -389,29 +391,18 @@ async fn every_reported_cluster_endpoint_names_this_emulators_own_host() {
                 }
             }
 
-            // The VPC access path is the same deployment's: that cluster's OWN name, in the
-            // zone the announced host stands in, so a client in the VPC resolves it back here
-            // and can still tell one cluster from another.
-            // `cluster_vpc_endpoint_host` spans that rule on its own.
-            let vpc_host = fronted.str("clusterVpcEndpoint");
-            let zone = announced_zone_of_authority(announced);
-            assert!(
-                vpc_host.starts_with(&format!("{identifier}.")) && vpc_host.ends_with(&zone),
-                "case {case:?}: clusterVpcEndpoint must be this cluster's own name in the zone \
-                 this emulator answers in ({identifier}.\u{2026}.{zone}), got {vpc_host:?}"
+            // The VPC access path is the same deployment's: the one address this process is
+            // reached at, so a client that resolves the value arrives here rather than at a
+            // name nothing answers for — and the two members of the reply agree about where
+            // to connect. `cluster_vpc_endpoint_host` spans that rule on its own.
+            assert_eq!(
+                fronted.str("clusterVpcEndpoint"),
+                fetched.str("endpoint"),
+                "case {case:?}: clusterVpcEndpoint and the cluster's own endpoint must name \
+                 one address, got {:?} and {:?}",
+                fronted.str("clusterVpcEndpoint"),
+                fetched.str("endpoint")
             );
-            assert!(
-                is_endpoint(&vpc_host),
-                "case {case:?}: clusterVpcEndpoint must satisfy ^[a-zA-Z0-9.-]+$, got \
-                 {vpc_host:?}"
-            );
-            for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
-                assert!(
-                    !vpc_host.ends_with(suffix),
-                    "case {case:?}: clusterVpcEndpoint must name no endpoint of Amazon Web \
-                     Services' own ({suffix}), got {vpc_host:?}"
-                );
-            }
             assert_eq!(
                 replayed.str("identifier"),
                 identifier,

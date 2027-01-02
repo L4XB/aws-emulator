@@ -25,11 +25,13 @@
 //!   sessions on it, exactly as its own status says;
 //! * the CREDENTIAL a login presents, which for this service is an auth token
 //!   and not a password this store keeps ([`super::connection_auth`]);
-//! * WHERE the plane is announced: a cluster's own VPC connection name
-//!   ([`super::cluster_vpc_endpoint`]) completed with the port a PostgreSQL
-//!   client dials ([`CLUSTER_DATABASE_PORT`]), recorded as one more address this
-//!   plane answers at, so a client of this emulator that takes the name the
-//!   control plane published for a cluster reaches that cluster's own wire.
+//! * WHERE the plane is announced: the host this deployment is reached at, which
+//!   is what the control plane publishes for a cluster both as its `endpoint` and
+//!   as its VPC connection endpoint ([`super::cluster_endpoint`]), completed with
+//!   the port the core assigned THIS cluster's listener and recorded as one more
+//!   address this plane answers at, so a client of this emulator that takes the
+//!   host the control plane published and that cluster's port reaches that
+//!   cluster's own wire and no other's.
 //!
 //! The listener is the RESOURCE: the plane is held on the store beside the
 //! cluster record, so the port stays open for as long as the cluster does and
@@ -80,12 +82,10 @@ pub struct ClusterDataPlane {
     /// The listener, the wire and the engine, as the shared statement of a
     /// SQL-wire plane holds them.
     plane: sql_wire_planes::OpenedSqlPlane,
-    /// The host the cluster's `endpoint` ANNOUNCED when this plane opened, which
-    /// is the host an auth token for this cluster is presigned against.
+    /// The host the cluster's `endpoint` and its VPC connection endpoint ANNOUNCED
+    /// when this plane opened, which is the host an auth token for this cluster is
+    /// presigned against.
     endpoint_host: String,
-    /// The cluster's own VPC CONNECTION name, which this plane answers at on the
-    /// database port ([`CLUSTER_DATABASE_PORT`]).
-    vpc_endpoint_host: String,
 }
 
 impl ClusterDataPlane {
@@ -101,14 +101,6 @@ impl ClusterDataPlane {
     #[must_use]
     pub fn endpoint_host(&self) -> &str {
         &self.endpoint_host
-    }
-
-    /// The cluster's own VPC CONNECTION name, the per-cluster name
-    /// `GetVpcEndpointServiceName` reports ([`super::cluster_vpc_endpoint`]) and this plane
-    /// answers at on the database port ([`CLUSTER_DATABASE_PORT`]).
-    #[must_use]
-    pub fn vpc_endpoint_host(&self) -> &str {
-        &self.vpc_endpoint_host
     }
 
     /// The cluster's own SQL database, the engine every session on this plane runs
@@ -133,9 +125,9 @@ impl ClusterDataPlane {
 struct StoredClusterFacts {
     state: ::engine::ServiceState<ComAmazonawsDsqlDsqlState>,
     identifier: String,
-    /// The addresses the control plane announced this ONE cluster at — its own
-    /// data-plane `endpoint` and its VPC connection endpoint — which are the
-    /// hosts an auth token for it may be presigned against.
+    /// The address the control plane announced this ONE cluster at — the host its
+    /// own data-plane `endpoint` and its VPC connection endpoint both carry —
+    /// which is the host an auth token for it may be presigned against.
     announced_hosts: Vec<String>,
 }
 
@@ -241,23 +233,23 @@ fn serving_state(status: &str) -> ServingState {
     }
 }
 
-/// Open the data plane of the cluster `identifier`, whose connection endpoint
-/// announces `endpoint_host` and whose VPC connection endpoint announces
-/// `vpc_endpoint_host`.
+/// Open the data plane of the cluster `identifier`, whose connection endpoint and
+/// VPC connection endpoint both announce `endpoint_host`.
 ///
 /// The core binds the socket and assigns the port; this hands it the protocol
 /// handler and reports back where it landed. The caller stores the plane on the
 /// cluster's store — which is what keeps the port open — so the cluster answers
 /// PostgreSQL for as long as it exists.
 ///
-/// The cluster's own VPC CONNECTION name is recorded, completed with the port a
-/// PostgreSQL client dials ([`CLUSTER_DATABASE_PORT`]), as one more address this
-/// plane answers at (`service_common::dialable_data_planes`): a client of this
-/// emulator that takes the name `GetVpcEndpointServiceName` published for a
-/// cluster and connects to it on the database port reaches THAT cluster's wire,
-/// and the record is withdrawn when the plane is dropped. A per-cluster name is
-/// what makes that possible at all — the bound interface and one port can hold
-/// only the cluster that published there last.
+/// The ANNOUNCED host is recorded, completed with the port the core assigned THIS
+/// cluster's listener, as one more address this plane answers at
+/// (`service_common::dialable_data_planes`): a client of this emulator that takes
+/// the host the control plane published for a cluster and that cluster's own port
+/// reaches THAT cluster's wire, whatever spelling of this machine the announced
+/// host and the bound interface carry, and the record is withdrawn when the plane
+/// is dropped. The PORT is what tells the clusters of one deployment apart — the
+/// announced host is the one address this process is reached at, so a second
+/// cluster recorded under that host and one port would answer for the first.
 ///
 /// `Err` when this emulator's engine has no store or no listener surface, when
 /// the core could not bind, or when the SQL engine could not be started: the
@@ -272,7 +264,6 @@ pub async fn open_cluster_data_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     identifier: &str,
     endpoint_host: &str,
-    vpc_endpoint_host: &str,
     database: Option<super::cluster_restore::ClusterDatabase>,
 ) -> Result<ClusterDataPlane, String> {
     let state = super::service_state(engine)
@@ -280,7 +271,7 @@ pub async fn open_cluster_data_plane<Eng: Send + Sync + 'static>(
     let served = Arc::new(StoredClusterFacts {
         state,
         identifier: identifier.to_string(),
-        announced_hosts: vec![endpoint_host.to_string(), vpc_endpoint_host.to_string()],
+        announced_hosts: vec![endpoint_host.to_string()],
     });
     let plane = sql_wire_planes::open_sql_wire_plane_over(
         engine,
@@ -292,18 +283,24 @@ pub async fn open_cluster_data_plane<Eng: Send + Sync + 'static>(
     )
     .await?;
     // The addresses this plane answers at for a client of this emulator: the one
-    // the core assigned, and the cluster's own announced name on the database
-    // port, which is what a client completes a published hostname with.
-    plane.publish_announced(
-        None,
-        [::service_common::data_plane_addressing::host_port_authority(
-            vpc_endpoint_host,
-            CLUSTER_DATABASE_PORT,
-        )],
-    );
+    // the core assigned, and the host the control plane announces this cluster at
+    // on that same port — the two can be two spellings of this one machine (a
+    // listener bound on the loopback literal under an emulator served at a name an
+    // operator points a client at), and a client dials the one it was published.
+    // The port is the core's own, so it always fits; a value that did not would
+    // leave the address the core assigned as the only one this plane answers at
+    // rather than recording a port no listener carries.
+    if let Ok(announced_port) = u16::try_from(plane.endpoint().port) {
+        plane.publish_announced(
+            None,
+            [::service_common::data_plane_addressing::host_port_authority(
+                endpoint_host,
+                announced_port,
+            )],
+        );
+    }
     Ok(ClusterDataPlane {
         plane,
         endpoint_host: endpoint_host.to_string(),
-        vpc_endpoint_host: vpc_endpoint_host.to_string(),
     })
 }

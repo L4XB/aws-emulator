@@ -133,11 +133,11 @@ const AMZ_DATE_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 /// session presented for `user` at `now`.
 ///
 /// `announced_hosts` is every address the control plane published for that one
-/// cluster — its own data-plane `endpoint` and its VPC connection endpoint
-/// ([`super::cluster_vpc_endpoint`]) — because an auth token is presigned against
-/// the HOST its holder is about to connect to, and both of those hosts lead to
-/// this one cluster. A token presigned against any other address proves nothing
-/// about this cluster.
+/// cluster — the host its own data-plane `endpoint` and its VPC connection
+/// endpoint carry ([`super::cluster_vpc_endpoint`]) — because an auth token is
+/// presigned against the HOST its holder is about to connect to, and every one of
+/// those hosts leads to this one cluster. A token presigned against any other
+/// address proves nothing about this cluster.
 ///
 /// `Ok` admits the login; `Err` is the refusal, worded as Aurora DSQL words it,
 /// for the wire to report and close the connection with.

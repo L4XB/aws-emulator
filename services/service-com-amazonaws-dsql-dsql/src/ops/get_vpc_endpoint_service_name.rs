@@ -11,10 +11,10 @@
 //! The endpoint service's NAME is DERIVED from the persisted cluster — its region and the
 //! endpoint-service suffix it was minted with — so two reads of one cluster agree and a read
 //! invents nothing ([`crate::state::vpc_endpoint_service_name`]). The cluster's VPC connection
-//! ENDPOINT beside it is an ADDRESS a client resolves and dials for THAT cluster, so it is a
-//! name of the cluster's own ([`crate::state::cluster_vpc_endpoint`]) — its identifier, the
-//! same stored endpoint-service suffix and its Region, in the zone this emulator answers in —
-//! and the cluster's own data plane answers at it on the database port.
+//! ENDPOINT beside it is an ADDRESS a client resolves and then dials, so it is the host this
+//! deployment is reached at ([`crate::state::cluster_vpc_endpoint`]), the same host the
+//! cluster's own `endpoint` carries; the cluster's data plane answers under it on the port the
+//! core assigned that cluster's listener.
 //!
 //! ## Shape of an operation
 //!
@@ -193,23 +193,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries a well-formed ARN, so the request's region is only a fallback.
         let region = crate::state::resource_region(&cluster.arn, &request_region);
 
-        // "The VPC connection endpoint for the cluster": the per-cluster name a client in the
-        // VPC resolves and dials to reach THIS cluster's data plane, composed from the
-        // cluster's own identifier, its stored endpoint-service suffix and its Region in the
-        // zone this emulator answers in (`crate::state::cluster_vpc_endpoint`) — the address
-        // the cluster's own plane answers at on the database port. The endpoint service named
-        // beside it carries that same stored suffix, so the two members agree.
+        // "The VPC connection endpoint for the cluster": the address a client resolves and
+        // then DIALS to reach the cluster's data plane, so it is the host this deployment is
+        // reached at (`crate::state::cluster_vpc_endpoint`) — the same host the cluster's own
+        // `endpoint` carries, since a name this process composes in a zone it answers no
+        // resolution for would lead a client nowhere. The endpoint service named beside it is
+        // read off the cluster's own stored suffix, so the reply names the endpoint service of
+        // the cluster it is about.
         Ok(GetVpcEndpointServiceNameOutput {
             service_name: crate::state::vpc_endpoint_service_name(
                 &region,
                 &cluster.vpc_endpoint_service_suffix,
             ),
-            cluster_vpc_endpoint: Some(crate::state::cluster_vpc_endpoint(
-                ctx,
-                &cluster.identifier,
-                &region,
-                &cluster.vpc_endpoint_service_suffix,
-            )),
+            cluster_vpc_endpoint: Some(crate::state::cluster_vpc_endpoint(ctx)),
         })
     }
 }

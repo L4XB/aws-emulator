@@ -3,23 +3,24 @@
 //! End-to-end tests for `ListAIAgents`, driven over HTTP through the same router the
 //! production emulator mounts.
 //!
-//! RULE: the listing reports the WORKING COPY of every AI agent the assistant the route names
+//! RULE: the listing reports the WORKING COPY of the AI agents the assistant the route names
 //! holds — "Lists AI Agents" (`smithy_query(query="doc",shape="ListAIAgents")`) — each as the
 //! modelled `AIAgentSummary` rendered from the stored record, so a summary reports what a read
 //! of the agent it summarises reports. The collection holds both origins, the service's own
-//! default agents and the ones a caller created, and `origin` selects between them: "SYSTEM
-//! for a default AI Agent created by Q in Connect or CUSTOMER for an AI Agent created by
-//! calling AI Agent creation APIs"
-//! (`smithy_query(query="operation",operation="ListAIAgents")`, member `origin`). The page is
-//! bounded by `maxResults` and continued by the `nextToken` the previous page handed back, so
-//! every agent is reported exactly once across the pages; an assistant this account does not
-//! hold is not found rather than an empty page, and a continuation token this listing cannot
-//! resume names no position and is refused.
+//! default agents and the ones a caller created: "SYSTEM for a default AI Agent created by Q
+//! in Connect or CUSTOMER for an AI Agent created by calling AI Agent creation APIs"
+//! (`smithy_query(query="operation",operation="ListAIAgents")`, member `origin`), and a page
+//! reports ONE of those origins — the one the request names, or, when the request names none,
+//! the agents the CALLER created. The page is bounded by `maxResults` and continued by the
+//! `nextToken` the previous page handed back, so every agent of the selection is reported
+//! exactly once across the pages; an assistant this account does not hold is not found rather
+//! than an empty page, and a continuation token this listing cannot resume names no position
+//! and is refused.
 //!
 //! The rows differ along what the rule generalises over: every `AIAgentType` the model
 //! declares and so every configuration union member an agent can carry, how many agents the
-//! assistant holds (none a caller created, one, every type at once), the page size (one at a
-//! time, two at a time, the whole collection, a page larger than it), which value of the
+//! assistant holds (none a caller created, one, three, every type at once), the page size (one
+//! at a time, two at a time, the whole selection, a page larger than it), which value of the
 //! modelled `Origin` selects the page (neither, each one), which assistant is addressed — a
 //! second one holding agents of its own is what shows the listing is scoped to the parent the
 //! route names — and the FORM of a token the listing cannot resume.
@@ -32,8 +33,17 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-use super::ai_agent::{full_configuration, TYPE_CONFIGURATIONS};
+use super::ai_agent::{configured_id, full_configuration, QUALIFIER_LATEST, TYPE_CONFIGURATIONS};
 use super::body_schema_refusal::{call, router, ID, VALIDATION};
+
+/// The `AIAgentType` the head-of-page rows are stated against and the `AIAgentConfiguration`
+/// union member it is configured through — the pair [`TYPE_CONFIGURATIONS`] holds for it.
+const AGENT_TYPE_MANUAL_SEARCH: &str = TYPE_CONFIGURATIONS[0].0;
+const MANUAL_SEARCH_CONFIGURATION: &str = TYPE_CONFIGURATIONS[0].1;
+
+/// The `Status` an AI agent this service holds reports
+/// (`smithy_query(query="shape",shape="Status")`).
+const STATUS_ACTIVE: &str = "ACTIVE";
 
 /// The modelled error an assistant this account does not hold answers with
 /// (`smithy_query(query="operation",operation="ListAIAgents")`: `httpError` 404).
@@ -204,6 +214,17 @@ async fn the_listing_reports_every_agent_of_the_assistant_it_names() {
             "case {agent_type:?}: expected the created agent {id:?} to be listed, got {listed}"
         );
     }
+    // EXACTLY the agents this caller created: a request naming no origin reports the caller's
+    // own agents, so the defaults the service provisioned are no part of this page.
+    assert_eq!(
+        reported,
+        created
+            .iter()
+            .map(|(id, _, _)| id.clone())
+            .collect::<BTreeSet<String>>(),
+        "case \"the whole listing\": expected exactly the agents this caller created, got \
+         {listed}"
+    );
     assert!(
         !reported.contains(&other_agent),
         "case \"another assistant's agent\": expected {other_agent:?} to be outside this \
@@ -277,23 +298,32 @@ async fn the_listing_reports_every_agent_of_the_assistant_it_names() {
     }
 }
 
-/// RULE: `origin` selects by the agent's own origin, and neither value is a page of its own
-/// invention — the unfiltered page is exactly the two selections together.
+/// RULE: a page reports ONE origin — the one the request names, or the agents the CALLER
+/// created when it names none — so the default agents the service provisioned are reported
+/// only to a request that asks for them by naming `SYSTEM`.
 #[tokio::test]
 async fn the_listing_selects_by_the_origin_the_request_names() {
     let router = router();
 
-    // A FRESH assistant first: a caller has created nothing, so the CUSTOMER selection is the
-    // empty page while the SYSTEM one still reports the agents the service provisioned.
+    // A FRESH assistant first: a caller has created nothing, so both the CUSTOMER selection
+    // and the page a request naming no origin at all gets are empty, while the SYSTEM one
+    // still reports the agents the service provisioned.
     let assistant_id = assistant(&router, "listing-origin-assistant").await;
-    let (status, code, _, fresh_customer) =
-        list_agents(&router, &assistant_id, &format!("?origin={ORIGIN_CUSTOMER}")).await;
-    assert_eq!(
-        (status, code.as_str(), listed_ids(&fresh_customer).as_slice()),
-        (200, "", [].as_slice()),
-        "case \"a caller has created no agent yet\": expected the empty page, got \
-         {fresh_customer}"
-    );
+    for (case, query) in [
+        ("a caller has created no agent yet", format!("?origin={ORIGIN_CUSTOMER}")),
+        ("a fresh assistant, no origin at all", String::new()),
+    ] {
+        let (status, code, _, fresh) = list_agents(&router, &assistant_id, &query).await;
+        assert_eq!(
+            (status, code.as_str(), listed_ids(&fresh).as_slice()),
+            (200, "", [].as_slice()),
+            "case {case:?}: expected the empty page, got {status} {code:?} ({fresh})"
+        );
+        assert!(
+            fresh.pointer("/nextToken").is_none(),
+            "case {case:?}: an empty page continues nothing, got {fresh}"
+        );
+    }
     let (status, code, _, fresh_system) =
         list_agents(&router, &assistant_id, &format!("?origin={ORIGIN_SYSTEM}")).await;
     assert_eq!(
@@ -335,11 +365,7 @@ async fn the_listing_selects_by_the_origin_the_request_names() {
             format!("?origin={ORIGIN_SYSTEM}"),
             provisioned.clone(),
         ),
-        (
-            "no origin at all",
-            String::new(),
-            created.union(&provisioned).cloned().collect(),
-        ),
+        ("no origin at all", String::new(), created.clone()),
     ];
 
     for (case, query, expected) in rows {
@@ -354,22 +380,24 @@ async fn the_listing_selects_by_the_origin_the_request_names() {
             reported, expected,
             "case {case:?}: expected exactly this selection, got {listed}"
         );
-        // Every summary the selection reported carries the origin that selected it.
-        if let Some(origin) = query.strip_prefix("?origin=") {
-            for summary in summaries(&listed) {
-                assert_eq!(
-                    summary.get("origin").and_then(Value::as_str),
-                    Some(origin),
-                    "case {case:?}: expected every summary to carry origin {origin:?}, got \
-                     {summary}"
-                );
-            }
+        // Every summary the selection reported carries the origin that selected it — and a
+        // request that named none reports the caller's own agents, so no summary of that
+        // page carries the service's origin.
+        let expected_origin = query.strip_prefix("?origin=").unwrap_or(ORIGIN_CUSTOMER);
+        for summary in summaries(&listed) {
+            assert_eq!(
+                summary.get("origin").and_then(Value::as_str),
+                Some(expected_origin),
+                "case {case:?}: expected every summary to carry origin {expected_origin:?}, \
+                 got {summary}"
+            );
         }
     }
 }
 
 /// RULE: the page is bounded by `maxResults` and continued by the token the previous page
-/// handed back, and every agent is reported exactly once across the pages.
+/// handed back, and every agent of the selection is reported exactly once across the pages —
+/// of the selection a request names and of the one it gets when it names no origin at all.
 #[tokio::test]
 async fn the_listing_pages_every_agent_exactly_once() {
     let router = router();
@@ -386,33 +414,55 @@ async fn the_listing_pages_every_agent_exactly_once() {
         .await;
     }
 
-    // Everything the assistant holds, read in one page, which the paged reads must add up to.
-    let (_, _, _, whole) = list_agents(&router, &assistant_id, "").await;
-    let expected: BTreeSet<String> = listed_ids(&whole).into_iter().collect();
-    assert!(
-        expected.len() > 3,
-        "case \"the whole collection\": the assistant holds the created agents beside the \
-         provisioned ones, got {whole}"
-    );
+    // Each selection read in one page, which that selection's paged reads must add up to: the
+    // caller's own agents (what a request naming no origin gets) and the larger collection the
+    // service provisioned.
+    for (selection, selector) in [
+        ("no origin at all", ""),
+        ("the agents the service provisioned", "?origin=SYSTEM"),
+    ] {
+        let (_, _, _, whole) = list_agents(&router, &assistant_id, selector).await;
+        let expected: BTreeSet<String> = listed_ids(&whole).into_iter().collect();
+        assert!(
+            expected.len() >= 3,
+            "case {selection:?}: this selection holds the rows the paging is stated against, \
+             got {whole}"
+        );
+        page_through(&router, &assistant_id, selection, selector, &expected).await;
+    }
+}
 
+/// Read one selection of `assistant_id` page by page at several page sizes, asserting every id
+/// of `expected` is reported exactly once across the pages of each.
+async fn page_through(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    assistant_id: &str,
+    selection: &str,
+    selector: &str,
+    expected: &BTreeSet<String>,
+) {
     // The published bounds of `maxResults`
     // (`smithy_query(query="operation",operation="ListAIAgents")`: `range 1..100`) at the low
-    // end, sizes inside the collection, its own size, and a page larger than it.
-    for (case, page_size) in [
+    // end, sizes inside the selection, its own size, and a page larger than it.
+    for (size_case, page_size) in [
         ("one agent per page", 1usize),
         ("two at a time", 2),
-        ("the whole collection in one page", expected.len()),
-        ("a page larger than the collection", expected.len() + 5),
+        ("the whole selection in one page", expected.len()),
+        ("a page larger than the selection", expected.len() + 5),
     ] {
+        let case = format!("{selection}, {size_case}");
         let mut seen: Vec<String> = Vec::new();
         let mut next: Option<String> = None;
         let mut pages = 0usize;
         loop {
-            let mut query = format!("?maxResults={page_size}");
+            let mut query = match selector.strip_prefix('?') {
+                None => format!("?maxResults={page_size}"),
+                Some(pair) => format!("?{pair}&maxResults={page_size}"),
+            };
             if let Some(token) = next.as_deref() {
                 query.push_str(&format!("&nextToken={token}"));
             }
-            let (status, code, _, listed) = list_agents(&router, &assistant_id, &query).await;
+            let (status, code, _, listed) = list_agents(router, assistant_id, &query).await;
             assert_eq!(
                 (status, code.as_str()),
                 (200, ""),
@@ -471,6 +521,21 @@ async fn the_listing_refuses_an_absent_assistant_and_a_token_it_cannot_resume() 
 
     let assistant_id = assistant(&router, "listing-token-assistant").await;
     let other_id = assistant(&router, "listing-token-assistant-other").await;
+
+    // Two agents of a caller's own under each: a request naming no origin reports the caller's
+    // agents, so a sequence of at least two is what makes the first page hand a token back.
+    for (index, (agent_type, _)) in TYPE_CONFIGURATIONS.iter().take(2).enumerate() {
+        for (parent, name) in [(&assistant_id, "listing-token-agent"), (&other_id, "listing-token-other-agent")] {
+            create_agent(
+                &router,
+                parent,
+                &format!("{name}-{index}"),
+                agent_type,
+                VISIBILITY[index % VISIBILITY.len()],
+            )
+            .await;
+        }
+    }
 
     // The token this listing issued for ANOTHER assistant: a position in that assistant's
     // sequence means nothing in this one.
@@ -543,4 +608,98 @@ async fn the_listing_refuses_an_absent_assistant_and_a_token_it_cannot_resume() 
         "case \"the token this listing issued\": expected the agent after the first page, got \
          {resumed}"
     );
+}
+
+/// RULE: the page a request naming no origin gets holds the agents the CALLER created and
+/// nothing else, so a caller's only agent is the element at position 0, reported member for
+/// member out of the stored record — a configuration id included, with whatever qualifier the
+/// create bound it under.
+#[tokio::test]
+async fn the_listing_reports_the_created_agent_at_the_head_of_the_page() {
+    let router = router();
+
+    // (case, the guardrail id the create binds) — the qualifier forms `UuidWithQualifier`
+    // admits (`smithy_query(query="shape",shape="UuidWithQualifier")`: a lowercase-hex uuid
+    // followed by `:[A-Z0-9_$]+`): the floating alias, a numbered version, a word qualifier.
+    let rows = [
+        (
+            "the floating alias",
+            format!("{}:{QUALIFIER_LATEST}", configured_id(22)),
+        ),
+        ("a numbered version", format!("{}:1", configured_id(23))),
+        ("a word qualifier", format!("{}:PROD_1", configured_id(24))),
+    ];
+
+    for (index, (case, guardrail_id)) in rows.iter().enumerate() {
+        let assistant_id = assistant(&router, &format!("listing-head-assistant-{index}")).await;
+        let name = format!("listing-head-agent-{index}");
+        let (status, code, _, created) = call(
+            &router,
+            "POST",
+            &format!("/assistants/{assistant_id}/aiagents"),
+            Some(&json!({
+                "name": name,
+                "type": AGENT_TYPE_MANUAL_SEARCH,
+                "visibilityStatus": VISIBILITY[0],
+                "configuration": { MANUAL_SEARCH_CONFIGURATION: {
+                    "answerGenerationAIGuardrailId": guardrail_id,
+                    "locale": "en_US",
+                } },
+            })),
+        )
+        .await;
+        assert_eq!(
+            (status, code.as_str()),
+            (200, ""),
+            "case {case:?}: expected the create to be served, got {status} {code:?} ({created})"
+        );
+        let agent_id = created
+            .pointer("/aiAgent/aiAgentId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let agent_arn = created
+            .pointer("/aiAgent/aiAgentArn")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+
+        let (status, code, _, listed) = list_agents(&router, &assistant_id, "").await;
+        assert_eq!(
+            (status, code.as_str(), listed_ids(&listed).as_slice()),
+            (200, "", [agent_id.clone()].as_slice()),
+            "case {case:?}: expected the caller's own agent as the only element, got {listed}"
+        );
+        let head = summaries(&listed).into_iter().next().unwrap_or(Value::Null);
+        for (member, expected) in [
+            ("aiAgentId", agent_id.as_str()),
+            ("aiAgentArn", agent_arn.as_str()),
+            ("name", name.as_str()),
+            ("type", AGENT_TYPE_MANUAL_SEARCH),
+            ("origin", ORIGIN_CUSTOMER),
+            ("visibilityStatus", VISIBILITY[0]),
+            ("status", STATUS_ACTIVE),
+        ] {
+            assert_eq!(
+                head.get(member).and_then(Value::as_str),
+                Some(expected),
+                "case {case:?}: expected the head element's {member} to be {expected:?}, got \
+                 {head}"
+            );
+        }
+        assert_eq!(
+            head.get("tags"),
+            Some(&json!({})),
+            "case {case:?}: an untagged agent reports the empty tag map, got {head}"
+        );
+        assert_eq!(
+            head.pointer(&format!(
+                "/configuration/{MANUAL_SEARCH_CONFIGURATION}/answerGenerationAIGuardrailId"
+            ))
+            .and_then(Value::as_str),
+            Some(guardrail_id.as_str()),
+            "case {case:?}: expected the guardrail id the create bound, qualifier and all, got \
+             {head}"
+        );
+    }
 }

@@ -337,6 +337,21 @@ pub const AI_AGENT_ORIGIN_SYSTEM: &str = "SYSTEM";
 /// than one Amazon Q in Connect provisioned with the assistant.
 pub const AI_AGENT_ORIGIN_CUSTOMER: &str = "CUSTOMER";
 
+/// The `Origin` an AI agent listing selects by, given the `origin` the request named.
+///
+/// A listing reports ONE origin, and a request that names none selects
+/// [`AI_AGENT_ORIGIN_CUSTOMER`]: the agents Amazon Q in Connect provisions with the
+/// assistant (see [`default_ai_agents`]) belong to the SERVICE, not to the account whose
+/// assistant reports them, so they are reported only to a request that asks for them by
+/// naming [`AI_AGENT_ORIGIN_SYSTEM`] — which is what the recorded listing of an assistant
+/// holding a default agent for every type answers: no element of that origin at all.
+///
+/// The one place that default is decided, so every listing of the family selects the same
+/// way.
+pub fn listed_ai_agent_origin(requested: Option<&str>) -> &str {
+    requested.unwrap_or(AI_AGENT_ORIGIN_CUSTOMER)
+}
+
 /// The `VisibilityStatus` of a default AI agent: it is in service for the assistant the
 /// moment the assistant exists, which is what `PUBLISHED` means
 /// (`smithy_query(query="shape",shape="VisibilityStatus")` declares `SAVED` and

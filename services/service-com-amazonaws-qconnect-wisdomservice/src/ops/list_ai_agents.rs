@@ -4,8 +4,9 @@
 //!
 //! Reports the AI agents the assistant its route names holds, in ascending `aiAgentId`
 //! order, one page at a time: `@readonly`, so it answers out of the stored agent records and
-//! writes nothing. Both origins are in that collection — the agents the SERVICE provisions
-//! with the assistant and the ones a caller created — and `origin` selects between them. An
+//! writes nothing. The collection holds both origins — the agents the SERVICE provisions
+//! with the assistant and the ones a caller created — and the listing reports ONE of them:
+//! the origin the request names, or, when it names none, the agents the CALLER created. An
 //! assistant this account does not hold is the modelled `ResourceNotFoundException`
 //! (HTTP 404) rather than an empty page, and a `nextToken` this listing cannot resume names
 //! no position and is refused.
@@ -228,6 +229,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // AI Agent created by calling AI Agent creation APIs". What is listed is the WORKING
         // COPY of each agent, so a summary carries the agent's own ARN with no version
         // qualifier: a listing addresses no version.
+        //
+        // The selection is of ONE origin, and a request that names none selects the agents
+        // the CALLER created: the default agents belong to the service rather than to the
+        // account that reads the assistant, so they are reported only to a request that
+        // asks for them by naming that origin — see [`crate::state::listed_ai_agent_origin`].
+        let selected_origin = crate::state::listed_ai_agent_origin(input.origin.as_deref());
         let agents = assistant.ai_agents_ordered();
         let mut remaining = agents
             .into_iter()
@@ -236,12 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .is_none_or(|from| &agent.ai_agent_id >= from)
             })
-            .filter(|agent| {
-                input
-                    .origin
-                    .as_deref()
-                    .is_none_or(|origin| agent.origin == origin)
-            });
+            .filter(|agent| agent.origin == selected_origin);
         let ai_agent_summaries: Vec<AIAgentSummary> = remaining
             .by_ref()
             .take(page_size)

@@ -74,7 +74,11 @@ pub(crate) const HEX_CHARACTERS_PER_BYTE: usize = 2;
 /// (`smithy_query(query="shape",shape="SymmetricKeyAlgorithm")` on the control
 /// plane's model), so an algorithm the model gains later has no working material and
 /// the request is refused rather than run under a plausible-looking length.
-fn material_len(key_algorithm: &str) -> Option<usize> {
+///
+/// It is also the length of a key this service DERIVES as one of these algorithms — the
+/// ECDH derived key of a `WrappedKey` ([`super::ecdh`]) — so a derived key is as long as
+/// a stored key of the same algorithm.
+pub(crate) fn material_len(key_algorithm: &str) -> Option<usize> {
     let len = match key_algorithm {
         "TDES_2KEY" => 16,
         "TDES_3KEY" => 24,

@@ -22,9 +22,14 @@
 //! `Ibm3624NaturalPin` takes the natural PIN the validation data computes to, and
 //! `VisaPin` and `Ibm3624RandomPin` draw a `PinDataLength`-digit PIN for the card.
 //!
-//! `EncryptionWrappedKey` names an ECDH key exchange — a key established outside this
-//! service's key store, which this slice does not serve — so a request carrying one
-//! answers 501 rather than a PIN block protected by a key nothing derived.
+//! `EncryptionWrappedKey` names the key the PIN block travels under where that key is not
+//! one of this account's: a `DiffieHellmanSymmetricKey` names an ECDH key exchange, where
+//! `EncryptionKeyIdentifier` is the ECC key pair the exchange runs over and the block is
+//! written under the key it derives with the counterparty ([`crate::state::ecdh`]) — so
+//! the PIN this call generates reaches a card holder through a key only that counterparty
+//! opens. The same member's `Tr31KeyBlock` form is a PIN encryption key wrapped under a
+//! key encryption key, which this slice does not unwrap, so a request carrying one answers
+//! 501 rather than a PIN block protected by a key nothing established.
 //!
 //! ## Shape of an operation
 //!
@@ -238,30 +243,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, identifier)
                 .map_err(denied)?;
         }
-        if input.encryption_wrapped_key.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "GeneratePinData with an EncryptionWrappedKey established by ECDH key exchange",
-            ));
-        }
         let format = pin::PinBlockFormat::parse(&input.pin_block_format).map_err(refused_pin)?;
 
         // "The keyARN of the PEK that Amazon Web Services Payment Cryptography uses to
         // encrypt the PIN Block" (`EncryptionKeyIdentifier`): the TR-31 PIN encryption
         // key, used here to encrypt the PIN block this operation answers — and to read
         // the one a request may carry, which is why a request that presents a PIN block
-        // also needs the key's Decrypt mode.
-        let encryption_key = crate::state::resolve_key(&*self.engine, &input.encryption_key_identifier)
-            .map_err(refused)?;
-        if encryption_key.key_usage != crate::state::KEY_USAGE_PIN_ENCRYPTION {
-            return Err(invalid(crate::state::invalid_key_usage(
-                &encryption_key.key_arn,
-            )));
-        }
-        if !encryption_key.modes.encrypt() {
-            return Err(invalid(crate::state::missing_mode(
-                &encryption_key.key_arn,
-            )));
-        }
+        // also needs the key's Decrypt mode. Where the request names an
+        // `EncryptionWrappedKey`, that key is the one an ECDH exchange with a counterparty
+        // establishes and the named key is the ECC key pair the exchange runs over
+        // ([`crate::state::ecdh`]), which is what lets a PIN be generated into a block only
+        // that counterparty can open.
+        let encryption_key = encryption_key(
+            &*self.engine,
+            &input.encryption_key_identifier,
+            input.encryption_wrapped_key.as_ref(),
+        )?;
 
         // "The keyARN of the PEK that Amazon Web Services Payment Cryptography uses for
         // pin data generation" (`GenerationKeyIdentifier`) is the PIN VERIFICATION key
@@ -412,7 +409,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let encrypted_pin_block = pin::encrypt_pin_block(
             format,
             &encryption_key.key_algorithm,
-            encryption_key.material(),
+            &encryption_key.material,
             &pin,
             pan,
         )
@@ -481,23 +478,100 @@ fn offset_of(pin: &str, natural: &str) -> Result<String, GeneratePinDataError> {
     pin::ibm3624_offset(pin, natural).map_err(refused_pin)
 }
 
+/// The PIN encryption key this call writes its block under: the key
+/// `EncryptionKeyIdentifier` names, or — where the request carries an
+/// `EncryptionWrappedKey` naming a `DiffieHellmanSymmetricKey` — the key an ECDH exchange
+/// with that counterparty derives from the ECC key pair the identifier names
+/// ([`crate::state::ecdh`]), which is what lets a PIN be generated into a block only that
+/// counterparty can open.
+///
+/// A named key is judged as the PIN encryption key it has to be, under the Encrypt mode
+/// this call puts it to; an established one is judged where it is derived, by what its key
+/// pair was created to derive. The `Tr31KeyBlock` form of the same member is a PIN
+/// encryption key wrapped under a key encryption key, which this slice does not unwrap.
+fn encryption_key<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    identifier: &str,
+    wrapped: Option<&WrappedKey>,
+) -> Result<PinEncryptionKey, GeneratePinDataError> {
+    let Some(wrapped) = wrapped else {
+        let key = crate::state::resolve_key(engine, identifier).map_err(refused)?;
+        if key.key_usage != crate::state::KEY_USAGE_PIN_ENCRYPTION {
+            return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
+        }
+        if !key.modes.encrypt() {
+            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
+        }
+        return Ok(PinEncryptionKey {
+            key_arn: key.key_arn.clone(),
+            key_check_value: key.key_check_value.clone(),
+            key_algorithm: key.key_algorithm.clone(),
+            material: key.material().to_vec(),
+            reads: key.modes.decrypt(),
+        });
+    };
+    match &wrapped.wrapped_key_material {
+        WrappedKeyMaterial::Tr31KeyBlock(_) => {
+            Err(crate::scaffolded::Scaffolded::not_implemented(
+                "GeneratePinData with an EncryptionWrappedKey carrying a PIN encryption key \
+                 wrapped as a TR-31 key block",
+            ))
+        }
+        WrappedKeyMaterial::DiffieHellmanSymmetricKey(set) => {
+            let derived = crate::state::ecdh::derived_key(
+                engine,
+                identifier,
+                set,
+                wrapped.key_check_value_algorithm.as_deref(),
+                crate::state::KEY_USAGE_PIN_ENCRYPTION,
+            )
+            .map_err(refused)?;
+            Ok(PinEncryptionKey {
+                key_arn: derived.key_arn.clone(),
+                key_check_value: derived.key_check_value.clone(),
+                key_algorithm: derived.key_algorithm.clone(),
+                material: derived.material().to_vec(),
+                // A key this call derived for itself is the key both sides of the exchange
+                // hold, so the block it writes is the block it can read back.
+                reads: true,
+            })
+        }
+    }
+}
+
+/// The key this call's PIN block travels under, whether the request named it or an ECDH
+/// exchange established it.
+struct PinEncryptionKey {
+    /// The canonical `KeyArn` of the key the request NAMED — for an established key, the
+    /// key pair the derivation ran under, since the derived key has no ARN.
+    key_arn: String,
+    /// The check value of the key the block is encrypted under.
+    key_check_value: String,
+    /// The modelled `KeyAlgorithm` of that key.
+    key_algorithm: String,
+    /// That key's bytes.
+    material: Vec<u8>,
+    /// Whether the key may also READ a block, which a request presenting one needs.
+    reads: bool,
+}
+
 /// The PIN a request presented inside an `EncryptedPinBlock`, read under the PIN
 /// encryption key.
 ///
 /// Reading one is a DECRYPT under that key, so the key's modes have to admit it.
 fn presented_pin(
     format: pin::PinBlockFormat,
-    key: &crate::state::ResolvedKey,
+    key: &PinEncryptionKey,
     encrypted_pin_block: &str,
     pan: Option<&str>,
 ) -> Result<String, GeneratePinDataError> {
-    if !key.modes.decrypt() {
+    if !key.reads {
         return Err(invalid(crate::state::missing_mode(&key.key_arn)));
     }
     pin::decrypt_pin_block(
         format,
         &key.key_algorithm,
-        key.material(),
+        &key.material,
         encrypted_pin_block,
         pan,
     )

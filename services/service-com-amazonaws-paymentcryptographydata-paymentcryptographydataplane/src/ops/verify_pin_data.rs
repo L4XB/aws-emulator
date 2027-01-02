@@ -24,11 +24,19 @@
 //! stored material, so verifying a PIN leaves what a later caller sees unchanged.
 //!
 //! `DukptAttributes` names a PIN block encrypted under a key derived per transaction
-//! from a base derivation key, and `EncryptionWrappedKey` one established by ECDH key
-//! exchange. Neither key is one this service's key store holds, so a request carrying
-//! either answers 501 rather than a verdict reached under a key nothing derived — except
-//! where the verification method itself admits no such key, which is a fact about the
-//! request and so a modelled refusal.
+//! from a base derivation key, which is not a key this slice derives, so a request
+//! carrying one answers 501 rather than a verdict reached under a key nothing derived —
+//! except where the verification method itself admits no such key, which is a fact about
+//! the request and so a modelled refusal.
+//!
+//! `EncryptionWrappedKey` names the key the presented block travels under where that key
+//! is not one of this account's: a `DiffieHellmanSymmetricKey` names an ECDH key exchange,
+//! where `EncryptionKeyIdentifier` is the ECC key pair the exchange runs over and the
+//! block is read under the key it derives with the counterparty
+//! ([`crate::state::ecdh`]) — which is what lets a cardholder's own PIN be verified from a
+//! block that counterparty wrote. The same member's `Tr31KeyBlock` form is a PIN
+//! encryption key wrapped under a key encryption key, which this slice does not unwrap, so
+//! a request carrying one answers 501.
 //!
 //! ## Shape of an operation
 //!
@@ -303,29 +311,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "VerifyPinData with a PIN block encrypted under a DUKPT derived key",
             ));
         }
-        if input.encryption_wrapped_key.is_some() {
-            return Err(crate::scaffolded::Scaffolded::not_implemented(
-                "VerifyPinData with an EncryptionWrappedKey established by ECDH key exchange",
-            ));
-        }
         let format = pin::PinBlockFormat::parse(&input.pin_block_format).map_err(refused_pin)?;
 
         // "The keyARN of the encryption key under which the PIN block data is
         // encrypted" (`EncryptionKeyIdentifier`): the TR-31 PIN encryption key, used
-        // here to READ the presented block, which is the key's Decrypt mode.
-        let encryption_key =
-            crate::state::resolve_key(&*self.engine, &input.encryption_key_identifier)
-                .map_err(refused)?;
-        if encryption_key.key_usage != crate::state::KEY_USAGE_PIN_ENCRYPTION {
-            return Err(invalid(crate::state::invalid_key_usage(
-                &encryption_key.key_arn,
-            )));
-        }
-        if !encryption_key.modes.decrypt() {
-            return Err(invalid(crate::state::missing_mode(
-                &encryption_key.key_arn,
-            )));
-        }
+        // here to READ the presented block, which is the key's Decrypt mode. Where the
+        // request names an `EncryptionWrappedKey`, that key is the one an ECDH exchange
+        // with a counterparty established and the named key is the ECC key pair the
+        // exchange runs over ([`crate::state::ecdh`]), which is what lets a cardholder's
+        // own PIN be verified from a block only that counterparty could have written.
+        let encryption_key = encryption_key(
+            &*self.engine,
+            &input.encryption_key_identifier,
+            input.encryption_wrapped_key.as_ref(),
+        )?;
 
         // "The keyARN of the PIN verification key" (`VerificationKeyIdentifier`): the
         // Visa PVK for a Visa verification value, the IBM 3624 key for an offset.
@@ -382,7 +381,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let presented = pin::decrypt_pin_block(
             format,
             &encryption_key.key_algorithm,
-            encryption_key.material(),
+            &encryption_key.material,
             &input.encrypted_pin_block,
             pan,
         )
@@ -510,6 +509,77 @@ fn refused_pin(refusal: pin::PinRefusal) -> VerifyPinDataError {
         pin::PinRefusal::Invalid(message) => invalid(message),
         pin::PinRefusal::Unreadable(_) => verification_failed(),
     }
+}
+
+/// The PIN encryption key this call READS the presented block under: the key
+/// `EncryptionKeyIdentifier` names, or — where the request carries an
+/// `EncryptionWrappedKey` naming a `DiffieHellmanSymmetricKey` — the key an ECDH exchange
+/// with that counterparty derives from the ECC key pair the identifier names
+/// ([`crate::state::ecdh`]), which is what lets a cardholder's own PIN be verified from a
+/// block that counterparty wrote.
+///
+/// A named key is judged as the PIN encryption key it has to be, under the Decrypt mode
+/// reading a block is; an established one is judged where it is derived, by what its key
+/// pair was created to derive. The `Tr31KeyBlock` form of the same member is a PIN
+/// encryption key wrapped under a key encryption key, which this slice does not unwrap.
+fn encryption_key<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    identifier: &str,
+    wrapped: Option<&WrappedKey>,
+) -> Result<PinEncryptionKey, VerifyPinDataError> {
+    let Some(wrapped) = wrapped else {
+        let key = crate::state::resolve_key(engine, identifier).map_err(refused)?;
+        if key.key_usage != crate::state::KEY_USAGE_PIN_ENCRYPTION {
+            return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
+        }
+        if !key.modes.decrypt() {
+            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
+        }
+        return Ok(PinEncryptionKey {
+            key_arn: key.key_arn.clone(),
+            key_check_value: key.key_check_value.clone(),
+            key_algorithm: key.key_algorithm.clone(),
+            material: key.material().to_vec(),
+        });
+    };
+    match &wrapped.wrapped_key_material {
+        WrappedKeyMaterial::Tr31KeyBlock(_) => {
+            Err(crate::scaffolded::Scaffolded::not_implemented(
+                "VerifyPinData with an EncryptionWrappedKey carrying a PIN encryption key \
+                 wrapped as a TR-31 key block",
+            ))
+        }
+        WrappedKeyMaterial::DiffieHellmanSymmetricKey(set) => {
+            let derived = crate::state::ecdh::derived_key(
+                engine,
+                identifier,
+                set,
+                wrapped.key_check_value_algorithm.as_deref(),
+                crate::state::KEY_USAGE_PIN_ENCRYPTION,
+            )
+            .map_err(refused)?;
+            Ok(PinEncryptionKey {
+                key_arn: derived.key_arn.clone(),
+                key_check_value: derived.key_check_value.clone(),
+                key_algorithm: derived.key_algorithm.clone(),
+                material: derived.material().to_vec(),
+            })
+        }
+    }
+}
+
+/// The key the presented block travels under, whether the request named it or an ECDH
+/// exchange established it.
+struct PinEncryptionKey {
+    /// The canonical `KeyArn` of the key the request NAMED — for an established key, the
+    /// key pair the derivation ran under, since the derived key has no ARN.
+    key_arn: String,
+    /// The check value of the key the block is encrypted under.
+    key_check_value: String,
+    /// The modelled `KeyAlgorithm` of that key.
+    key_algorithm: String,
+    /// That key's bytes.
+    material: Vec<u8>,
 }
 
 /// The refusal [`crate::state::resolve_key`] answered, in this operation's own error

@@ -441,6 +441,11 @@ pub const KEY_USAGE_EMV_OTHER: &str = "TR31_E6_EMV_MKEY_OTHER";
 /// a PIN block under.
 pub const KEY_USAGE_PIN_ENCRYPTION: &str = "TR31_P0_PIN_ENCRYPTION_KEY";
 
+/// The `KeyUsage` a key agreement key pair carries, from the same shape: the TR-31
+/// asymmetric key for key agreement, which is the key pair an ECDH key exchange agrees a
+/// symmetric key with a counterparty over ([`ecdh`]).
+pub const KEY_USAGE_KEY_AGREEMENT: &str = "TR31_K3_ASYMMETRIC_KEY_FOR_KEY_AGREEMENT";
+
 /// The `KeyUsage` an IBM 3624 PIN verification key carries, from the same shape: the
 /// key the IBM 3624 natural PIN and offset are computed under.
 pub const KEY_USAGE_IBM3624_PIN_VERIFICATION: &str = "TR31_V1_IBM3624_PIN_VERIFICATION_KEY";

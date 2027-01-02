@@ -34,7 +34,9 @@
 use ::service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::state as key_store;
 
 use super::crypto::ecdh as derivation;
-use super::{invalid_derive_key_usage, invalid_key_usage, key_modes, missing_mode, with_key, KeyRefusal};
+use super::{
+    invalid_derive_key_usage, invalid_key_usage, key_modes, missing_mode, with_key, KeyRefusal,
+};
 use crate::ops::types::EcdhDerivationAttributes;
 
 /// The `KeyUsage` a key agreement key pair carries, from the control plane's modelled

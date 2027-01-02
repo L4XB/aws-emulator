@@ -113,6 +113,11 @@ mod stored_pin_block;
 #[path = "data_protection/dk_zka_session_keys.rs"]
 mod dk_zka_session_keys;
 
+/// The keys an ECDH key exchange establishes with a counterparty, which run over this
+/// suite's emulator and its PIN helpers for the same reason the modules above do.
+#[path = "data_protection/ecdh_established_keys.rs"]
+mod ecdh_established_keys;
+
 /// The region every request below signs for.
 const REGION: &str = "us-west-2";
 
@@ -4758,8 +4763,8 @@ async fn the_translation_forms_this_slice_does_not_serve_still_say_so() {
     let rows: Vec<(&str, &str, Value)> = vec![
         ("an incoming DUKPT derived key", "IncomingDukptAttributes", dukpt.clone()),
         ("an outgoing DUKPT derived key", "OutgoingDukptAttributes", dukpt),
-        ("an incoming dynamic or ECDH key", "IncomingWrappedKey", wrapped.clone()),
-        ("an outgoing dynamic or ECDH key", "OutgoingWrappedKey", wrapped),
+        ("an incoming TR-31 wrapped dynamic key", "IncomingWrappedKey", wrapped.clone()),
+        ("an outgoing TR-31 wrapped dynamic key", "OutgoingWrappedKey", wrapped),
         (
             "an AS2805 derived key",
             "IncomingAs2805Attributes",

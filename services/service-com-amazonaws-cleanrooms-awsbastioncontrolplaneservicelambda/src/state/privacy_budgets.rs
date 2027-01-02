@@ -30,7 +30,8 @@ use super::*;
 use crate::ops::types::{
     AccessBudget, AccessBudgetDetails, AccessBudgetsPrivacyTemplateParametersOutput,
     CollaborationPrivacyBudgetSummary, DIFFERENTIAL_PRIVACY_AGGREGATION_TYPE_VALUES,
-    DifferentialPrivacyPrivacyBudget, DifferentialPrivacyPrivacyBudgetAggregation,
+    DifferentialPrivacyPreviewAggregation, DifferentialPrivacyPrivacyBudget,
+    DifferentialPrivacyPrivacyBudgetAggregation, DifferentialPrivacyPrivacyImpact,
     DifferentialPrivacyTemplateParametersOutput, PrivacyBudget, PrivacyBudgetSummary,
     PrivacyBudgetTemplate, PrivacyBudgetTemplateParametersOutput,
 };
@@ -274,7 +275,7 @@ pub fn budgeted_resource_of(parameters: &PrivacyBudgetTemplateParametersOutput) 
 pub fn differential_privacy_budget(
     parameters: &DifferentialPrivacyTemplateParametersOutput,
 ) -> DifferentialPrivacyPrivacyBudget {
-    let max_count = aggregations_admitted(parameters);
+    let max_count = aggregations_admitted(parameters.epsilon, parameters.users_noise_per_query);
     DifferentialPrivacyPrivacyBudget {
         epsilon: parameters.epsilon,
         aggregations: DIFFERENTIAL_PRIVACY_AGGREGATION_TYPE_VALUES
@@ -290,6 +291,32 @@ pub fn differential_privacy_budget(
     }
 }
 
+/// The privacy impact a pair of differential-privacy parameters would have: what each
+/// aggregation function would be able to run under a budget configured with them.
+///
+/// The same utility the budget itself reports ([`aggregations_admitted`]), under the shape
+/// the PREVIEW answers with (`DifferentialPrivacyPrivacyImpact`, whose aggregations carry
+/// `maxCount` and no remaining count). A preview reads nothing of the collaboration's own
+/// budgets and writes nothing — "this does not change the privacy budget"
+/// (`PreviewPrivacyImpactOutput$privacyImpact`) — so the parameters in the request are the
+/// whole input to it, and previewing the parameters a template already carries reports
+/// what that template's budget reports.
+pub fn differential_privacy_privacy_impact(
+    epsilon: i32,
+    users_noise_per_query: i32,
+) -> DifferentialPrivacyPrivacyImpact {
+    let max_count = aggregations_admitted(epsilon, users_noise_per_query);
+    DifferentialPrivacyPrivacyImpact {
+        aggregations: DIFFERENTIAL_PRIVACY_AGGREGATION_TYPE_VALUES
+            .iter()
+            .map(|aggregation| DifferentialPrivacyPreviewAggregation {
+                r#type: (*aggregation).to_string(),
+                max_count,
+            })
+            .collect(),
+    }
+}
+
 /// How many aggregation functions a differential-privacy budget admits.
 ///
 /// `epsilon` is the whole budget and `usersNoisePerQuery` "governs the rate at which the
@@ -299,15 +326,14 @@ pub fn differential_privacy_budget(
 /// either buys more queries and the utility is stated as their product.
 ///
 /// The factor is the EMULATOR's own: AWS publishes the two parameters and the fact that
-/// they decide the utility, not the arithmetic between them. It is computed from the stored
+/// they decide the utility, not the arithmetic between them. It is computed from those two
 /// parameters and from nothing else, so a template configured with more epsilon or more
-/// noise reports more utility, and a template whose parameters are updated reports the
-/// utility of its new ones. Both parameters are bounded by the model (epsilon 1..20, users
+/// noise reports more utility, a template whose parameters are updated reports the utility
+/// of its new ones, and a PREVIEW of a pair of parameters reports what a budget configured
+/// with them would be worth. Both parameters are bounded by the model (epsilon 1..20, users
 /// noise 10..100), so the product is bounded too.
-fn aggregations_admitted(parameters: &DifferentialPrivacyTemplateParametersOutput) -> i32 {
-    parameters
-        .epsilon
-        .saturating_mul(parameters.users_noise_per_query)
+fn aggregations_admitted(epsilon: i32, users_noise_per_query: i32) -> i32 {
+    epsilon.saturating_mul(users_noise_per_query)
 }
 
 /// The access budget the budget parameters of a template configure: one detail per budget

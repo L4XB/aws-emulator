@@ -2712,6 +2712,29 @@ pub fn membership_not_found_message(membership_id: &str, account_id: &str) -> St
     format!("No such membership: {membership_id} for account {account_id}")
 }
 
+/// The message a membership-scoped operation reports when the account's membership in the
+/// collaboration is no longer ACTIVE.
+///
+/// A membership outlives what takes its account out of the collaboration — the deletion of
+/// the collaboration itself ([`MEMBERSHIP_STATUS_COLLABORATION_DELETED`]) and the removal
+/// of that account from it ([`MEMBERSHIP_STATUS_REMOVED`]) — so the membership still
+/// resolves while the authorization it carried does not. Composed from the resolved caller
+/// account and the collaboration the membership was joined with, since those are the two
+/// facts that say which authorization is missing.
+pub fn inactive_membership_message(account_id: &str, collaboration_id: &str) -> String {
+    format!(
+        "Account {account_id} does not have an active membership in collaboration \
+         {collaboration_id}."
+    )
+}
+
+/// Whether a membership is ACTIVE: the one status in which the account behind it is still
+/// part of the collaboration it was joined with (model shape `MembershipStatus`: ACTIVE |
+/// REMOVED | COLLABORATION_DELETED).
+pub fn membership_is_active(membership: &Membership) -> bool {
+    membership.status == MEMBERSHIP_STATUS_ACTIVE
+}
+
 /// Whether a protected query has settled: its status is one of
 /// [`PROTECTED_QUERY_TERMINAL_STATUSES`], so the run is over and nothing moves it again.
 pub fn protected_query_is_terminal(status: &str) -> bool {

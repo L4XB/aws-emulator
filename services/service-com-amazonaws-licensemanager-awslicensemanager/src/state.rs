@@ -146,6 +146,9 @@ pub const GLOBAL_ARN_REGION: &str = "";
 /// The prefix of a license id.
 pub const LICENSE_ID_PREFIX: &str = "l-";
 
+/// Number of hex characters after [`LICENSE_ID_PREFIX`] in a license id.
+pub const LICENSE_ID_HEX_LEN: usize = 32;
+
 /// The region used when a request carries no SigV4 credential scope to read one
 /// from; the emulator's documented default region.
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -2825,6 +2828,22 @@ pub fn license_arn(id: &str) -> String {
         GLOBAL_ARN_REGION,
         &format!("{LICENSE_ARN_RESOURCE_PREFIX}{id}"),
     )
+}
+
+/// Whether `arn` is spelled like a license ARN this service mints: one whose
+/// resource part is [`LICENSE_ARN_RESOURCE_PREFIX`] followed by a
+/// [`LICENSE_ID_PREFIX`] id of [`LICENSE_ID_HEX_LEN`] hex characters.
+///
+/// It says nothing about whether the store HOLDS one — that is
+/// [`ComAmazonawsLicensemanagerAwslicensemanagerState::license`]'s answer. What it
+/// is for, exactly as for [`is_configuration_arn`]: text this service hands a caller
+/// and reads back, where only a complete ARN can have come from here.
+pub fn is_license_arn(arn: &str) -> bool {
+    let resource = format!("{LICENSE_ARN_RESOURCE_PREFIX}{LICENSE_ID_PREFIX}");
+    arn.starts_with("arn:")
+        && arn.split_once(&resource).is_some_and(|(_, id)| {
+            id.len() == LICENSE_ID_HEX_LEN && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 /// The instant reported for a clock reading this emulator cannot render: the epoch,

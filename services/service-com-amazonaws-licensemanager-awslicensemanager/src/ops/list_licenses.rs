@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListLicenses
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListLicenses`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the licenses [`crate::state`] holds, one page at a time, scoped by the
+//! requested ARNs and by the documented filters. A pure read: it writes nothing.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListLicenses::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Every element is the same `License` projection `GetLicense` reports, so the status
+//! and the version a listed license carries are the ones a read of it reports —
+//! including the terminal status the clock owes a license a delete has been recorded
+//! for, which is why `Status` is one of the filters this operation scopes on.
 //!
 //! ## Shape of an operation
 //!
@@ -81,6 +79,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use std::collections::BTreeSet;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -119,6 +118,191 @@ impl From<ListLicensesErrorModeled> for ListLicensesError {
     }
 }
 
+/// The names `Filters` accepts, and what each one scopes on.
+///
+/// The catalog comes from the `Filters` member's own documentation
+/// (`smithy_query(query="doc",shape="ListLicensesRequest",member="Filters")`), which
+/// lists exactly `Beneficiary`, `ProductSKU`, `Fingerprint` and `Status`. Filter
+/// names are case-sensitive, and one value may be given per filter
+/// (`smithy_query(query="shape",shape="Filter")`).
+const FILTER_BENEFICIARY: &str = "Beneficiary";
+const FILTER_PRODUCT_SKU: &str = "ProductSKU";
+const FILTER_FINGERPRINT: &str = "Fingerprint";
+const FILTER_STATUS: &str = "Status";
+
+/// Every filter name this operation accepts, in the order the documentation lists
+/// them.
+const FILTER_NAMES: &[&str] = &[
+    FILTER_BENEFICIARY,
+    FILTER_PRODUCT_SKU,
+    FILTER_FINGERPRINT,
+    FILTER_STATUS,
+];
+
+/// The most filters one request may carry. Emulator resource guard: the model
+/// publishes no length for `FilterList`, and there are only [`FILTER_NAMES`] names to
+/// scope on, so a request carrying more than a couple of each is refused rather than
+/// walked. This operation models no filter-limit error, so the refusal is the
+/// modelled 400 it does declare for a parameter value it will not accept.
+const MAX_FILTERS: usize = 8;
+
+/// The wire name of the member that asks for a page size, as the refusal states it.
+const MAX_RESULTS_MEMBER: &str = "MaxResults";
+
+/// The wire name of the member that scopes the walk to named ARNs, as the refusal
+/// states it.
+const LICENSE_ARNS_MEMBER: &str = "LicenseArns";
+
+/// The wire name of the member a page token travels in, as the refusal states it.
+const NEXT_TOKEN_MEMBER: &str = "nextToken";
+
+/// The page size the request asked for, refused when it is outside the range this
+/// service pages in ([`crate::state::requested_page_size`], the one bound every list
+/// operation of this service shares — the same 1 to 100 this operation's own
+/// `MaxSize100` member declares).
+fn page_size(max_results: Option<i32>) -> Result<usize, ListLicensesError> {
+    crate::state::requested_page_size(MAX_RESULTS_MEMBER, max_results).map_err(invalid_parameter)
+}
+
+/// A page token naming the ARN the NEXT page starts at, bound to the scope the page
+/// was issued under.
+///
+/// `NextToken` is modelled opaque, so the token is hex-encoded rather than handed
+/// back in the clear. That makes it opaque to a caller, not secret: hex is trivially
+/// reversible and the token carries nothing beyond a fingerprint of the request's own
+/// scope and an ARN the caller just saw. The fingerprint is what makes a page a
+/// continuation of THIS query: presenting the token with other `Filters` or
+/// `LicenseArns` is refused rather than silently resuming a different walk at this
+/// ARN.
+fn encode_page_token(fingerprint: u64, arn: &str) -> String {
+    hex::encode(format!("{fingerprint:016x}:{arn}"))
+}
+
+/// The ARN a page token names, or a modelled 400 when the token is not one this
+/// operation issued for this scope.
+fn decode_page_token(token: &str, fingerprint: u64) -> Result<String, ListLicensesError> {
+    hex::decode(token)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|decoded| {
+            let (issued_for, arn) = decoded.split_once(':')?;
+            // Both halves have to be ones this operation wrote: the scope it issued
+            // the token under, and a WHOLE license ARN. A token cut short would
+            // otherwise name an ARN prefix and resume the walk somewhere no page ever
+            // ended.
+            (issued_for == format!("{fingerprint:016x}") && crate::state::is_license_arn(arn))
+                .then(|| arn.to_string())
+        })
+        .ok_or_else(|| invalid_parameter(crate::state::invalid_parameter_message(NEXT_TOKEN_MEMBER)))
+}
+
+/// A fingerprint of everything that scopes a walk, so a page token can be bound to
+/// the query it was issued for.
+///
+/// Only an equality check is ever made against it, and it travels inside a token the
+/// caller already holds the inputs of, so a non-cryptographic hash is what this
+/// needs; `DefaultHasher` is seeded identically on every call, so the same scope
+/// always fingerprints the same way within one emulator.
+fn scope_fingerprint(requested_arns: Option<&BTreeSet<String>>, filters: &[ScopedFilter]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    match requested_arns {
+        None => 0u8.hash(&mut hasher),
+        Some(arns) => {
+            1u8.hash(&mut hasher);
+            for arn in arns {
+                arn.hash(&mut hasher);
+            }
+        }
+    }
+    for filter in filters {
+        (&filter.name, &filter.value).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// One filter, reduced to the documented name it scopes on and the single value it
+/// scopes by. Every filter of this operation compares a license member to a value
+/// verbatim, so the name is enough to pick the member out at match time.
+struct ScopedFilter {
+    /// One of [`FILTER_NAMES`].
+    name: String,
+    /// The one value the filter carries, case-sensitive.
+    value: String,
+}
+
+/// The requested filters, refused when a name is not in [`FILTER_NAMES`], when a
+/// filter does not carry exactly one value, or when the `Status` filter names a value
+/// outside the modelled `LicenseStatus` catalog.
+fn scoped_filters(filters: Option<Vec<Filter>>) -> Result<Vec<ScopedFilter>, ListLicensesError> {
+    let filters = filters.unwrap_or_default();
+    if filters.len() > MAX_FILTERS {
+        return Err(invalid_parameter(format!(
+            "the request carries {} filters, more than the {MAX_FILTERS} this service accepts",
+            filters.len()
+        )));
+    }
+
+    filters
+        .into_iter()
+        .map(|filter| {
+            let name = filter.name.unwrap_or_default();
+            if !FILTER_NAMES.contains(&name.as_str()) {
+                return Err(invalid_parameter(crate::state::unsupported_filter_message(
+                    &name,
+                )));
+            }
+            // "You can only specify one value for the filter" — the `Values`
+            // member's own documentation.
+            let mut values = filter.values.unwrap_or_default();
+            if values.len() != 1 {
+                return Err(invalid_parameter(format!(
+                    "filter '{name}' must carry exactly one value, got {}",
+                    values.len()
+                )));
+            }
+            let value = values.remove(0);
+            // `Status` scopes on a license's status, and the model publishes the
+            // statuses a license can carry (`LicenseStatus`), so a value outside that
+            // catalog is refused rather than quietly matching nothing.
+            if name == FILTER_STATUS && !LICENSE_STATUS_VALUES.contains(&value.as_str()) {
+                return Err(invalid_parameter(format!(
+                    "filter '{name}' must name one of [{}], got '{value}'",
+                    LICENSE_STATUS_VALUES.join(", ")
+                )));
+            }
+            Ok(ScopedFilter { name, value })
+        })
+        .collect()
+}
+
+/// Whether `license` satisfies every requested filter.
+///
+/// Each documented name scopes on the member of the license it is named for, compared
+/// to the filter's value verbatim — the `Status` on the status a READ of the license
+/// reports, so a license whose recorded deletion has fallen due is scoped as the
+/// deleted license it now is.
+fn matches_filters(license: &crate::state::StoredLicense, filters: &[ScopedFilter]) -> bool {
+    filters.iter().all(|filter| {
+        let scoped_on = match filter.name.as_str() {
+            FILTER_BENEFICIARY => license.beneficiary.clone(),
+            FILTER_PRODUCT_SKU => license.product_sku.clone(),
+            FILTER_FINGERPRINT => license.issuer.key_fingerprint.clone().unwrap_or_default(),
+            _ => license.current_status(),
+        };
+        scoped_on == filter.value
+    })
+}
+
+/// The modelled 400 this service answers for a parameter value it will not accept.
+fn invalid_parameter(message: impl Into<String>) -> ListLicensesError {
+    ListLicensesErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
 /// The `ListLicenses` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -155,18 +339,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListLicenses` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListLicensesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListLicenses"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListLicensesErrorModeled::ServerInternalException(ServerInternalException {
+                message: Some("the license store is unavailable".to_string()),
+            })
+        })?;
+
+        let filters = scoped_filters(input.filters)?;
+        // `LicenseArns` scopes the result to the ARNs named. The model bounds the list
+        // at no length, so the size this service accepts is checked here: a request
+        // that carries the member has to carry a usable selection, and one outside the
+        // range is refused rather than served a page.
+        if let Some(arns) = input.license_arns.as_deref() {
+            if let Some(why) =
+                crate::state::selection_list_size_rejection(LICENSE_ARNS_MEMBER, arns.len())
+            {
+                return Err(invalid_parameter(why));
+            }
+        }
+        let requested: Option<BTreeSet<String>> =
+            input.license_arns.map(|arns| arns.into_iter().collect());
+        let fingerprint = scope_fingerprint(requested.as_ref(), &filters);
+
+        let page_size = page_size(input.max_results)?;
+        let start = input
+            .next_token
+            .as_deref()
+            .map(|token| decode_page_token(token, fingerprint))
+            .transpose()?;
+
+        let store = state.lock();
+        // The selection names the licenses to report, so every ARN in it has to
+        // identify one this service holds: an element that identifies none is refused
+        // before any selection is made, rather than quietly leaving the caller a short
+        // page it would read as "that one is absent".
+        if let Some(wanted) = requested.as_ref() {
+            if !wanted.iter().all(|arn| store.license(arn.as_str()).is_some()) {
+                return Err(invalid_parameter(crate::state::invalid_arn_list_message(
+                    LICENSE_ARNS_MEMBER,
+                )));
+            }
+        }
+        // One stable, total order on every call: the store is keyed by ARN, so a token
+        // naming the ARN the next page starts at resumes exactly where the page ended.
+        let mut walk = match &start {
+            Some(arn) => store.licenses.range(arn.clone()..),
+            None => store.licenses.range::<String, _>(..),
+        }
+        .filter(|(arn, license)| {
+            requested
+                .as_ref()
+                .is_none_or(|wanted| wanted.contains(arn.as_str()))
+                && matches_filters(license, &filters)
+        });
+
+        let mut licenses = Vec::with_capacity(page_size.min(store.licenses.len()));
+        let mut next_token = None;
+        for (arn, license) in walk.by_ref() {
+            // The first license that does not fit becomes the next page's start, and
+            // only then is a `NextToken` emitted — the last page carries none.
+            if licenses.len() == page_size {
+                next_token = Some(encode_page_token(fingerprint, arn));
+                break;
+            }
+            licenses.push(license.wire());
+        }
+
+        Ok(ListLicensesOutput {
+            licenses: Some(licenses),
+            next_token,
+        })
     }
 }

@@ -146,52 +146,36 @@ impl<Op: Operation> ModelledRefusal<Op> {
 }
 
 impl<Op: Operation> ErasedOperation for ModelledRefusal<Op> {
+    /// Everything this wrapper needs the operation TYPE for is decided HERE, before the
+    /// future is built, and the future itself is the one [`answered`] returns.
+    ///
+    /// That split is deliberate: one of these wrappers is registered per operation, so an
+    /// `async` body in this position is an async state machine compiled once per operation
+    /// of this service. The part that depends on `Op` — reading the request against that
+    /// operation's own input shape — is a handful of calls; the part that does not is the
+    /// whole answer-or-delegate walk. The walk therefore lives in one non-generic place and
+    /// this generic body hands it values.
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
         req: &'r aws_smithy_runtime_api::http::Request,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
-        Box::pin(async move {
-            let started = std::time::Instant::now();
-            // The protocol is read, used and dropped inside this one block:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
-            // await below would make this future non-`Send`.
-            let refused = {
-                let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
-                // The violations of this request, from the framework's OWN machinery —
-                // the protocol's deserializer and the constraint walk over the built
-                // input — so this wrapper cannot find a different set from the sequence
-                // that follows it, and only the SHAPE and the WORDING of the answer are
-                // this service's.
-                let violations =
-                    ::service_common::validation::refusing_violations::<Op>(protocol, req);
-                stated(&violations)
-                    .and_then(|message| refusal_response(protocol, message, Op::NAME))
-            };
-            if let Some(response) = refused {
-                // The row the framework sequence would have recorded for this request, so
-                // a refused one is not a hole in the telemetry series.
-                record_refusal::<Op>(
-                    ctx,
-                    started.elapsed(),
-                    RESOURCE_NOT_FOUND_STATUS,
-                    RESOURCE_NOT_FOUND_EXCEPTION,
-                );
-                return response;
-            }
-            // Nothing to state: the request is served by the generated operation, which
-            // runs the whole framework sequence over the same bytes. Reached through the
-            // routing table rather than through `override_operation`, which would route
-            // straight back here.
-            match svc.definition().routing_table().get(Op::NAME) {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key
-                // the generated table registered. Answer the framework's own
-                // no-such-operation response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
-        })
+        let started = std::time::Instant::now();
+        // The protocol is read, used and dropped inside this one block:
+        // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await in
+        // [`answered`] would make that future non-`Send`.
+        let refused = {
+            let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
+            // The violations of this request, from the framework's OWN machinery —
+            // the protocol's deserializer and the constraint walk over the built
+            // input — so this wrapper cannot find a different set from the sequence
+            // that follows it, and only the SHAPE and the WORDING of the answer are
+            // this service's.
+            let violations = ::service_common::validation::refusing_violations::<Op>(protocol, req);
+            stated(&violations).and_then(|message| refusal_response(protocol, message, Op::NAME))
+        };
+        answered(svc, req, ctx, Op::NAME, started, refused)
     }
 
     /// `None` — the framework reads the schemes off the MODELLED operation the request's
@@ -234,14 +218,57 @@ fn refusal_response(
         .ok()
 }
 
+/// The answer to a request this wrapper has already judged: the refusal it found, or the
+/// generated operation's own answer.
+///
+/// Non-generic on purpose — see [`ModelledRefusal::run`]: this is the whole walk, and it is
+/// compiled once for the service rather than once per operation. `operation` is the name the
+/// model gives the operation the request named, which is the routing key and the telemetry
+/// handle both.
+fn answered<'r>(
+    svc: &'r dyn Service,
+    req: &'r aws_smithy_runtime_api::http::Request,
+    ctx: &'r OperationContext<'r>,
+    operation: &'static str,
+    started: std::time::Instant,
+    refused: Option<aws_smithy_runtime_api::http::Response>,
+) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+    Box::pin(async move {
+        if let Some(response) = refused {
+            // The row the framework sequence would have recorded for this request, so
+            // a refused one is not a hole in the telemetry series.
+            record_refusal(
+                ctx,
+                operation,
+                started.elapsed(),
+                RESOURCE_NOT_FOUND_STATUS,
+                RESOURCE_NOT_FOUND_EXCEPTION,
+            );
+            return response;
+        }
+        // Nothing to state: the request is served by the generated operation, which runs
+        // the whole framework sequence over the same bytes. Reached through the routing
+        // table rather than through `override_operation`, which would route straight back
+        // here.
+        match svc.definition().routing_table().get(operation) {
+            Some(served) => served.run(svc, req, ctx).await,
+            // Unreachable in practice: this wrapper is only reachable under the key the
+            // generated table registered. Answer the framework's own no-such-operation
+            // response rather than inventing one.
+            None => svc.definition().routing_error_response(req),
+        }
+    })
+}
+
 /// Record the refusal answered above as the operation row the framework sequence would
 /// have recorded, so a request refused by the wrapper is not a hole in the telemetry
 /// series: the same classification (from the refusal's status and error shape), the same
 /// folded handle (this service's signing name and the operation's own name), and the same
 /// already-sanitized request metadata. Everything is gated on a client collecting,
 /// exactly as the framework gates it.
-fn record_refusal<Op: Operation>(
+fn record_refusal(
     ctx: &OperationContext<'_>,
+    operation: &'static str,
     latency: std::time::Duration,
     status: u16,
     code: &str,
@@ -249,8 +276,10 @@ fn record_refusal<Op: Operation>(
     if !::emulator_telemetry::recording_active() {
         return;
     }
-    let handle =
-        ::emulator_telemetry::OperationHandle::folded(ctx.identity().signing_name_static(), Op::NAME);
+    let handle = ::emulator_telemetry::OperationHandle::folded(
+        ctx.identity().signing_name_static(),
+        operation,
+    );
     ::emulator_telemetry::record_generated_operation_with_handle(
         &handle,
         latency,

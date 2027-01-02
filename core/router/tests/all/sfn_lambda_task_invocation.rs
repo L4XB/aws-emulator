@@ -28,11 +28,12 @@
 //! * that Lambda meters every invocation it admits as one `Invocations` datapoint of that
 //!   function's own series, whatever surface started it, is Lambda's own
 //!   `services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/invocation_count_series.rs`,
-//!   with `tests/all/invocation_outcome_series.rs` for how the run closed.
-//!
-//! What is knowingly given up: the invocation and the metering read in ONE process from the same
-//! run. A neighbour's header that cites this file for "the task's invocation happens at all" is
-//! served by the Step Functions suites named above.
+//!   with `tests/all/invocation_outcome_series.rs` for how the run closed;
+//! * and the invocation and the metering read in ONE process from the same run — the one thing
+//!   retiring this file gave up — are Step Functions' own
+//!   `services/service-com-amazonaws-sfn-awsstepfunctions/tests/all/lambda_task_invocation_series.rs`,
+//!   which mounts the four services this file mounted on one shared engine in that crate's own
+//!   test target instead of in this one.
 //!
 //! Why it is empty: this crate's one integration-test target links every service crate of the
 //! workspace and every suite of this directory, and the x86-64 release refuses to link a binary

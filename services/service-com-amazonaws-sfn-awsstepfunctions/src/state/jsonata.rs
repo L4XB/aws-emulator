@@ -291,11 +291,13 @@ impl Budget {
 /// Whether `text` is ONE whole JSONata expression — the only form a field's value is
 /// evaluated in, since the language delimits an expression with [`OPEN`] and
 /// [`CLOSE`] and a field carrying anything else is the literal it is written as.
+///
+/// The marks are the text's own FIRST and LAST characters: a value the language reads as
+/// an expression "must start with {% and end with %}", so text carrying anything outside
+/// them — whitespace included — is not one, which is what the definition's own reading of
+/// such a string reports ([`super::asl::MALFORMED_JSONATA_STRING_MESSAGE`]).
 pub fn is_expression(text: &str) -> bool {
-    let trimmed = text.trim();
-    trimmed.len() > OPEN.len() + CLOSE.len()
-        && trimmed.starts_with(OPEN)
-        && trimmed.ends_with(CLOSE)
+    text.len() > OPEN.len() + CLOSE.len() && text.starts_with(OPEN) && text.ends_with(CLOSE)
 }
 
 /// The expression inside the delimiters of `text`, for a `text` [`is_expression`]

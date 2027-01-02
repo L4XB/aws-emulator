@@ -260,15 +260,47 @@ const DEFINITION_NOT_JSON: &str = "The state definition must be valid JSON";
 /// not among the types the operation tests ([`MOCK_ONLY_STATE_TYPES_REFUSAL`]).
 const MOCK_ONLY_STATE_TYPES: &[&str] = &["Map", "Parallel"];
 
-/// What this operation answers for a [`MOCK_ONLY_STATE_TYPES`] state it was given no
-/// mocked outcome for: the two types it does not test, and the types it does.
+/// The state types this operation TESTS, in the order its own refusals list them.
+///
+/// RECORDED order, and the ONE list both of those refusals name: the two types it tests
+/// only through a mocked outcome ([`MOCK_ONLY_STATE_TYPES`]) are outside it, and so is a
+/// `Type` naming a state the language defines none of.
+const TESTED_STATE_TYPES: &[&str] = &["Task", "Wait", "Pass", "Succeed", "Fail", "Choice"];
+
+/// What this operation answers for a state whose type it does not test — a
+/// [`MOCK_ONLY_STATE_TYPES`] state it was given no mocked outcome for, and a `Type`
+/// naming a state the language defines none of: the two types it does not test, and the
+/// types it does.
 ///
 /// RECORDED text, and a FIXED sentence — the state under test is not named in it,
 /// because what the caller is told is which types this API tests rather than anything
 /// about the state it sent.
-const MOCK_ONLY_STATE_TYPES_REFUSAL: &str =
-    "TestState API does not support Map or Parallel states. Supported state types include: \
-     [Task, Wait, Pass, Succeed, Fail, Choice]";
+fn mock_only_state_types_refusal() -> String {
+    format!(
+        "TestState API does not support Map or Parallel states. Supported state types include: \
+         [{}]",
+        TESTED_STATE_TYPES.join(", ")
+    )
+}
+
+/// What this operation answers for a state whose `Type` is no STRING at all: the value
+/// the member carried, and the types this API tests.
+///
+/// RECORDED text: the sentence quotes the value as the JSON it was written as and then
+/// states the member's requirement — a string, out of the same list
+/// [`mock_only_state_types_refusal`] names — so a caller that sent a figure, a boolean or
+/// a document where the type belongs is told both what it sent and what the member takes.
+/// The value is the caller's own, so it is clipped by [`asl::echoed`] like every other
+/// caller value this crate quotes: a document written where the type belongs cannot
+/// amplify one request into a much larger refusal.
+fn type_is_not_a_string(written: &Value) -> String {
+    format!(
+        "'Type' has unexpected value {}. The field 'Type' must be a String with one of the \
+         following values: [{}]",
+        asl::echoed(&written.to_string()),
+        TESTED_STATE_TYPES.join(", ")
+    )
+}
 
 /// What this operation answers for a `mock` supplied for a state type that takes
 /// none: the type of the state under test, which is the only variable part.
@@ -337,24 +369,32 @@ const PARALLEL_STATE_TYPE: &str = "Parallel";
 /// The state type whose own work is an ITERATION over the items its data flow derives.
 const MAP_STATE_TYPE: &str = "Map";
 
-/// What this operation answers a mocked result standing in for a `Map` state's iterations
-/// that is no array at all.
+/// The state types whose own work produces an ARRAY — a `Map`'s iterations, one element
+/// each, and a `Parallel`'s branches, one element each — so a mocked result standing in
+/// for that work is an array or it stands in for nothing the state could have produced.
+const ARRAY_RESULT_STATE_TYPES: &[&str] = &[MAP_STATE_TYPE, PARALLEL_STATE_TYPE];
+
+/// What this operation answers a mocked result standing in for work that produces an
+/// array ([`ARRAY_RESULT_STATE_TYPES`]) that is no array at all.
 ///
-/// RECORDED text, and a FIXED sentence: a `Map` state's own result is the array of what
-/// its iterations produced, one element each, so a mocked result of any other type stands
-/// in for no iteration of the state — and the sentence states that rule rather than the
-/// type the mock carried.
+/// RECORDED text, and a FIXED sentence: such a state's own result is the array of what its
+/// units of work produced, one element each, so a mocked result of any other type stands
+/// in for none of them — and the sentence states that rule rather than the type the mock
+/// carried.
 const MOCK_RESULT_NOT_AN_ARRAY: &str = "Mocked result must be an array.";
 
 /// The member a `Parallel` state declares the state machines it runs in.
 const PARALLEL_BRANCHES_MEMBER: &str = "Branches";
 
 /// What this operation answers a mocked result standing in for a `Parallel` state's
-/// branches that does not carry one item per branch the state declares.
+/// branches that IS an array and does not carry one item per branch the state declares.
 ///
 /// RECORDED text, and a FIXED sentence: neither the number of items the mock carried
 /// nor the number of branches the state declares is interpolated into it, so a client
-/// matching on the text reads the same sentence whichever mock it sent.
+/// matching on the text reads the same sentence whichever mock it sent. It is told from
+/// the sentence a mock that is no array at all earns ([`MOCK_RESULT_NOT_AN_ARRAY`]): a
+/// document of another type carries no items to count, so what is wrong with it is its
+/// TYPE and not how many branches it stands in for.
 const MOCK_RESULT_PARALLEL_BRANCH_ARITY: &str =
     "Mocked result must contain the same number of items as number of Parallel branches.";
 
@@ -384,10 +424,11 @@ const MOCK_RESULT_NOT_JSON: &str = "Mocked result must be valid JSON";
 ///
 /// A `Parallel` state's own result is a JSON array holding one element per branch it
 /// runs, in branch order, so a mock standing in for that invocation has to be an array
-/// of exactly that length: a document that is no array carries no branch output at all,
-/// and an array of another length stands for a fan-out this state could not have run.
-/// Only the state's own branch list decides it, so the rule holds for every `Parallel`
-/// state under test whatever its branches or the mocked items are.
+/// of exactly that length: an array of another length stands for a fan-out this state
+/// could not have run. A document that is no array at all is refused for the type it is
+/// before this is read ([`MOCK_RESULT_NOT_AN_ARRAY`]), so what is weighed here is the
+/// length of an array. Only the state's own branch list decides it, so the rule holds for
+/// every `Parallel` state under test whatever its branches or the mocked items are.
 fn mocked_branch_arity_violated(state: &serde_json::Map<String, Value>, result: &Value) -> bool {
     let branches = state
         .get(PARALLEL_BRANCHES_MEMBER)
@@ -747,6 +788,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok(document) => document,
             Err(_) => return Err(invalid_definition_sentence(DEFINITION_NOT_JSON)),
         };
+        // A document of another JSON TYPE is no definition of a state either — a state
+        // "is represented by an object" — so it is refused by the same sentence rather
+        // than by the rules of a state: an array, a string, a figure or a null declares
+        // no state for any of them to be read against. It is the SINGLE-state form this
+        // holds for; a request that names a `stateName` carries "a fully-formed state
+        // machine definition", judged as the state machine it is.
+        if input.state_name.is_none() && !document.is_object() {
+            return Err(invalid_definition_sentence(DEFINITION_NOT_JSON));
+        }
+        // And the TYPE of the state the definition IS is judged against the types this
+        // API tests before the state's own schema is: "TestState only supports the
+        // following when a mock is specified: Activity tasks, .sync or
+        // .waitForTaskToken service integration patterns, Parallel, or Map states", so
+        // the operation tests the six types its own sentences name
+        // ([`TESTED_STATE_TYPES`]) plus those two. Each way of naming none of them is
+        // answered in the sentence for it:
+        //
+        // * a `Type` that is no STRING names no type at all, so the value is quoted back
+        //   with the requirement the member carries ([`type_is_not_a_string`]);
+        // * a `Type` naming a state the LANGUAGE defines none of is outside every type
+        //   this API could test — there is no state of that type for any rule of the
+        //   language to judge — so what the caller is told is which types it does test,
+        //   in the sentence the two mock-only types earn below.
+        //
+        // A state carrying no `Type` at all is a member the request's own object is
+        // missing, reported as that member by the walk below.
+        if input.state_name.is_none() {
+            match document.get("Type") {
+                Some(written) if !written.is_string() => {
+                    return Err(invalid_definition_sentence(&type_is_not_a_string(written)))
+                }
+                Some(written)
+                    if !asl::STATE_TYPES.contains(&written.as_str().unwrap_or_default()) =>
+                {
+                    return Err(invalid_definition_sentence(&mock_only_state_types_refusal()))
+                }
+                _ => {}
+            }
+        }
 
         // What is left is the SHAPE of the definition: with a `stateName` it is a
         // fully-formed state machine, refused in the words every state machine
@@ -849,23 +929,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // own result schema before the state is tested against it: a result
                 // AWS refuses is no result to compute an answer from.
                 if let asl::Mock::Result(result) = &read {
-                    // A `Parallel` state's invocation is its branches, and what it
-                    // produces is one element per branch: the mock stands in for THAT
-                    // fan-out, so a result carrying another number of items is refused
-                    // before the state is tested against it, whatever the items are.
+                    // A `Map` state's invocation is its ITERATIONS and a `Parallel`'s is
+                    // its BRANCHES, and what each produces is one element per unit of that
+                    // work: the mock stands in for THAT array, so a result that is no
+                    // array carries the outcome of none of them and is refused for the
+                    // type it is — before any count is weighed, since a document of
+                    // another type carries no items to count.
+                    if ARRAY_RESULT_STATE_TYPES.contains(&state_type) && !result.is_array() {
+                        return Err(refuse(MOCK_RESULT_NOT_AN_ARRAY.to_string()));
+                    }
+                    // And a `Parallel` state declares HOW MANY elements that array owes:
+                    // one per branch, so an array of another length stands in for a
+                    // fan-out this state could not have run, whatever the items are. How
+                    // many items a `Map`'s array owes is the state's own items' count,
+                    // which the trial weighs once it has derived them.
                     if state_type == PARALLEL_STATE_TYPE
                         && mocked_branch_arity_violated(state, result)
                     {
                         return Err(refuse(MOCK_RESULT_PARALLEL_BRANCH_ARITY.to_string()));
-                    }
-                    // A `Map` state's invocation is its ITERATIONS, and what it produces
-                    // is one element per iteration: the mock stands in for THAT array, so
-                    // a result that is no array carries the outcome of no iteration at
-                    // all and is refused before the state is tested against it. How many
-                    // items such an array owes is the state's own items' count, which the
-                    // trial weighs once it has derived them.
-                    if state_type == MAP_STATE_TYPE && !result.is_array() {
-                        return Err(refuse(MOCK_RESULT_NOT_AN_ARRAY.to_string()));
                     }
                     // And a `Task` state's invocation is ONE call, whose result is that
                     // call's answer document: a mocked result that is no JSON object
@@ -888,7 +969,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state's own work, so without a mock standing in for their outcome those two
         // types are not among the ones the operation tests at all.
         if mock.is_none() && MOCK_ONLY_STATE_TYPES.contains(&state_type) {
-            return Err(invalid_definition_sentence(MOCK_ONLY_STATE_TYPES_REFUSAL));
+            return Err(invalid_definition_sentence(&mock_only_state_types_refusal()));
         }
 
         // "The number of retry attempts that have occurred for the state's Retry that

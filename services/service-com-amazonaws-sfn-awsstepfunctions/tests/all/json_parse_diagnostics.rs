@@ -86,9 +86,15 @@ fn unrecognized_token(token: &str) -> Expected {
 }
 
 /// The diagnostic for a character where a value was expected.
+///
+/// RECORDED text: the service answers `Unexpected character ('}' (code 125)): expected a
+/// value` for an object entry carrying no value, which is the same clause its
+/// end-of-input reading of a value position carries — so this suite fails if the two are
+/// worded differently. The value CLASSES are listed only where the parse stopped on a
+/// word ([`unrecognized_token`]).
 fn not_a_value(character: char) -> Expected {
     Expected::Exact(format!(
-        "Unexpected character ({}): was expecting a valid value ({VALUE_CLASSES})",
+        "Unexpected character ({}): expected a value",
         named(character)
     ))
 }

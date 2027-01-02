@@ -601,12 +601,17 @@ fn expression_at(state: &Value, field: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// The state types this operation does not test are refused in its own sentences: a
-/// `mock` for a type that takes none names that type, and a `Map` or `Parallel` with
-/// no mock standing in for its own work is told which types the API does test.
+/// `mock` for a type that takes none names that type, a state whose type this API does
+/// not test — a `Map` or `Parallel` with no mock standing in for its own work, or a
+/// `Type` the language defines no state of at all — is told which types the API does
+/// test, and a `Type` that is no string at all is quoted back with that same list.
 ///
 /// Rows span every state type a `mock` may not be specified for, both types that need
-/// one, and — as the counter-case — the three types a mock IS specified for, which are
-/// tested rather than refused.
+/// one, the forms a `Type` outside the language's own catalogue takes (an unknown name,
+/// a defined name in the wrong case, one carrying whitespace), the JSON types a `Type`
+/// can be instead of a string (a figure, a boolean, a null, a document, a list) and — as
+/// the counter-case — the types a mock IS specified for, which are tested rather than
+/// refused.
 #[tokio::test]
 async fn the_state_types_test_state_does_not_test_are_refused_in_its_own_words() {
     const SUPPORTED_WITHOUT_A_MOCK: &str =
@@ -617,7 +622,7 @@ async fn the_state_types_test_state_does_not_test_are_refused_in_its_own_words()
     const TASK: &str = r#"{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"greet"},"End":true}"#;
 
     // (case, the state under test, the mocked result sent (if any), the error, the message)
-    let cases: [(&str, &str, Option<&str>, &str, &str); 9] = [
+    let cases: [(&str, &str, Option<&str>, &str, &str); 13] = [
         (
             "a mock for a Choice state",
             r#"{"Type":"Choice","Choices":[{"Variable":"$.n","NumericEquals":1,"Next":"P"}],"Default":"D"}"#,
@@ -673,6 +678,59 @@ async fn the_state_types_test_state_does_not_test_are_refused_in_its_own_words()
         // produced.
         ("a Map state with a mock", MAP, Some("[]"), "", ""),
         ("a Task state with a mock", TASK, Some("{}"), "", ""),
+        // A `Type` the LANGUAGE defines no state of is outside the types this API tests
+        // too, and is told the same thing: there is no state of that type for any rule
+        // of the language to judge it by.
+        (
+            "a Type the language has no state for",
+            r#"{"Type":"Teleport","End":true}"#,
+            None,
+            "InvalidDefinition",
+            SUPPORTED_WITHOUT_A_MOCK,
+        ),
+        (
+            "a defined type in the wrong case",
+            r#"{"Type":"pass","End":true}"#,
+            None,
+            "InvalidDefinition",
+            SUPPORTED_WITHOUT_A_MOCK,
+        ),
+        (
+            "a defined type carrying whitespace",
+            r#"{"Type":" Pass","End":true}"#,
+            None,
+            "InvalidDefinition",
+            SUPPORTED_WITHOUT_A_MOCK,
+        ),
+        (
+            // The same, with a mock: which types the API tests is decided by the type
+            // rather than by the mock, and no mock stands in for the work of a state
+            // the language declares nothing about.
+            "a Type the language has no state for, with a mock",
+            r#"{"Type":"Teleport","End":true}"#,
+            Some("{}"),
+            "InvalidDefinition",
+            SUPPORTED_WITHOUT_A_MOCK,
+        ),
+    ];
+
+    // A `Type` that is no STRING names no type at all: the value is quoted back with the
+    // same list of types, which is the other sentence this API states about the member.
+    // The rows are the JSON types a `Type` can be instead of a string.
+    let unexpected: [(&str, &str, &str); 5] = [
+        ("a figure", r#"{"Type":7,"End":true}"#, "7"),
+        ("a boolean", r#"{"Type":true,"End":true}"#, "true"),
+        ("a null", r#"{"Type":null,"End":true}"#, "null"),
+        (
+            "a document",
+            r#"{"Type":{"name":"Pass"},"End":true}"#,
+            r#"{"name":"Pass"}"#,
+        ),
+        (
+            "a list of the types",
+            r#"{"Type":["Pass"],"End":true}"#,
+            r#"["Pass"]"#,
+        ),
     ];
 
     let emulator = Emulator::new();
@@ -700,6 +758,46 @@ async fn the_state_types_test_state_does_not_test_are_refused_in_its_own_words()
             "case {case:?}: expected the message {message:?}, got {body:?}"
         );
     }
+
+    for (case, definition, written) in unexpected {
+        let (status, body) = emulator
+            .call("TestState", &traced(definition, "{}"))
+            .await;
+        let expected = format!(
+            "'Type' has unexpected value {written}. The field 'Type' must be a String with one \
+             of the following values: [Task, Wait, Pass, Succeed, Fail, Choice]"
+        );
+        assert_eq!(
+            (
+                status,
+                error_code(&body).as_str(),
+                body.get("message").and_then(Value::as_str)
+            ),
+            (400, "InvalidDefinition", Some(expected.as_str())),
+            "case {case:?}: expected the message {expected:?}, got {status} with {body:?}"
+        );
+    }
+
+    // The value is the caller's own, so a document written where the type belongs is
+    // quoted back CLIPPED: one request cannot be amplified into a much larger refusal.
+    let written = json!({ "Type": vec!["Pass"; 200], "End": true }).to_string();
+    let (status, body) = emulator.call("TestState", &traced(&written, "{}")).await;
+    let message = body
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        status == 400 && message.starts_with("'Type' has unexpected value ["),
+        "case \"a document of many members\": expected the value quoted back, got {status} with \
+         {body:?}"
+    );
+    assert!(
+        message.len() < written.len(),
+        "case \"a document of many members\": expected the quoted value to be clipped, got a \
+         message of {} characters for a value of {}",
+        message.len(),
+        written.len()
+    );
 }
 
 // ---------------------------------------------------------------------------

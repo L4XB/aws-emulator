@@ -584,11 +584,22 @@ pub(super) struct GivenDocuments {
 impl GivenDocuments {
     /// Install `supplied` as the documents the walk about to run on this thread was
     /// given.
+    ///
+    /// The DIGITS the numbers of those documents were written with are installed with
+    /// them ([`ParsedNumbers`]): a figure inside a document this walk was GIVEN as text is
+    /// a figure this service was given the spelling of, so it is reported with that
+    /// spelling wherever a document the walk BUILT carries it — the same reading a number
+    /// parsed out of a string gets, which is how a whole number written `-0` is reported
+    /// as the zero it denotes while a double written `-0.0` keeps its sign.
     pub(super) fn of(supplied: &Supplied) -> Self {
-        Self {
+        let installed = Self {
             restored: GIVEN.with(|given| given.replace(supplied.clone())),
             restored_numbers: PARSED.with(|parsed| parsed.take()),
+        };
+        for text in supplied.texts.values() {
+            remember_number_literals(text);
         }
+        installed
     }
 }
 

@@ -937,6 +937,9 @@ async fn a_location_is_bounded_however_deeply_the_definition_nests() {
 /// the field and the language that field belongs to, located at the state that carries it.
 /// A member the type declares in NEITHER language is the unsupported field it is, reported
 /// in that sentence instead (`definition_field_schema.rs` pins that rule).
+///
+/// `query_language_field_compatibility` spans the first sentence over both directions of
+/// the rule; the rows here are the JSONPath members of a `Pass` state.
 #[tokio::test]
 async fn a_jsonata_state_carrying_a_jsonpath_member_is_a_schema_error() {
     let emulator = Emulator::new();

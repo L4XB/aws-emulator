@@ -16,8 +16,8 @@
 //!    literal or another invocation);
 //! 2. an EXPRESS definition performs no work that waits for an answer from outside the
 //!    execution, so a `Task` naming an ACTIVITY is refused where it is submitted;
-//! 3. a state is written in ONE query language, and a member of the other is a field the
-//!    schema does not declare at that position;
+//! 3. a state is written in ONE query language, and a member of the other is a field that
+//!    language does not give it, refused in a sentence naming both languages;
 //! 4. a `Choice` rule nested under a boolean combinator is a CONDITION of the rule that
 //!    holds it and declares no transition of its own;
 //! 5. a literal timestamp conforms to the RFC 3339 profile, whose date and time are
@@ -310,8 +310,9 @@ async fn an_express_definition_refuses_a_task_that_names_an_activity() {
 }
 
 /// Rule 3: a state is written in ONE query language, and a member of the other is a field
-/// the schema does not declare at that position — reported in the one sentence such a
-/// field is reported with, located at the state that carries it.
+/// that language does not give it — reported in the sentence naming the language in force,
+/// the member and the language that member belongs to, located at the state that carries
+/// it.
 ///
 /// The rows differ along the language the state is written in and along the member of the
 /// other language it carries, in BOTH directions.
@@ -370,6 +371,8 @@ async fn a_state_carrying_a_member_of_the_other_query_language_is_refused() {
             &format!("language-{index}"),
             &definition,
             (
+                // RECORDED text: the member IS supported at that position, under the
+                // other query language, so the sentence states both languages.
                 &format!(
                     "The QueryLanguage is set to '{language}', but field '{member}' is only \
                      supported for the '{belongs_to}' QueryLanguage"

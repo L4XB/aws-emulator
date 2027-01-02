@@ -6,8 +6,9 @@
 //!
 //! The rule under test: a `Parallel` state's own result is a JSON array holding one
 //! element per branch it runs, so a `mock.result` standing in for that invocation has to
-//! be an array of exactly that length — anything else is refused 400
-//! `ValidationException` in the service's fixed sentence for it, before the state is
+//! be an array — refused 400 `ValidationException` for the TYPE it is when it is none —
+//! and an array of exactly that length — refused 400 `ValidationException` in the
+//! service's fixed sentence for the count when it is another one — before the state is
 //! simulated. The mock's `fieldValidationMode` does not decide it: that member sets "the
 //! level of strictness when validating mocked results against their respective API
 //! models" (`smithy_query(query="shape",shape="MockInput")`), and a `Parallel` state
@@ -31,6 +32,11 @@ use crate::state_machine_lifecycle::{error_code, Emulator, ROLE_ARN};
 /// number of items the mock carried nor the number of branches the state declares.
 const BRANCH_ARITY_REFUSAL: &str =
     "Mocked result must contain the same number of items as number of Parallel branches.";
+
+/// RECORDED text, and the whole message: what a mocked result standing in for work that
+/// produces an ARRAY earns when it is no array at all. The type it IS carries no items to
+/// count, so it is refused for that type rather than for the count the branches owe.
+const NOT_AN_ARRAY_REFUSAL: &str = "Mocked result must be an array.";
 
 /// One branch of a `Parallel` state: a state machine carrying its input through, since
 /// what is under test is the state around the branches.
@@ -71,12 +77,13 @@ struct ArityCase {
     result: &'static str,
     /// The `fieldValidationMode` the mock asks for, where it names one.
     mode: Option<&'static str>,
-    /// Whether the request is refused for the branch count.
-    refused: bool,
+    /// The sentence the request is refused with, and `None` for a mock the state is
+    /// tested against.
+    refusal: Option<&'static str>,
 }
 
-/// A mocked result standing in for a `Parallel` state's branches is refused unless it
-/// carries exactly one item per declared branch.
+/// A mocked result standing in for a `Parallel` state's branches is an ARRAY, and one
+/// carrying exactly one item per declared branch.
 ///
 /// Rows vary along the branch count (1, 2, 3 and 5), along how the mocked item count
 /// differs from it (none, fewer, more, one item holding the others), along the JSON TYPE
@@ -90,107 +97,108 @@ async fn a_mocked_parallel_result_must_carry_one_item_per_branch() {
             branches: 1,
             result: r#"[{"b":1}]"#,
             mode: None,
-            refused: false,
+            refusal: None,
         },
         ArityCase {
             case: "one branch, no item",
             branches: 1,
             result: "[]",
             mode: None,
-            refused: true,
+            refusal: Some(BRANCH_ARITY_REFUSAL),
         },
         ArityCase {
             case: "one branch, two items",
             branches: 1,
             result: "[1,2]",
             mode: None,
-            refused: true,
+            refusal: Some(BRANCH_ARITY_REFUSAL),
         },
         ArityCase {
             case: "two branches, two items",
             branches: 2,
             result: r#"[{"b":1},{"b":2}]"#,
             mode: None,
-            refused: false,
+            refusal: None,
         },
         ArityCase {
             case: "two branches, one item",
             branches: 2,
             result: "[1]",
             mode: None,
-            refused: true,
+            refusal: Some(BRANCH_ARITY_REFUSAL),
         },
         ArityCase {
             case: "two branches, three items",
             branches: 2,
             result: "[1,2,3]",
             mode: None,
-            refused: true,
+            refusal: Some(BRANCH_ARITY_REFUSAL),
         },
         ArityCase {
             case: "two branches, one item holding two",
             branches: 2,
             result: "[[1,2]]",
             mode: None,
-            refused: true,
+            refusal: Some(BRANCH_ARITY_REFUSAL),
         },
         ArityCase {
             case: "three branches, three items of mixed types",
             branches: 3,
             result: r#"[null,"two",{"three":3}]"#,
             mode: None,
-            refused: false,
+            refusal: None,
         },
         ArityCase {
             case: "three branches, no item",
             branches: 3,
             result: "[]",
             mode: None,
-            refused: true,
+            refusal: Some(BRANCH_ARITY_REFUSAL),
         },
         ArityCase {
             case: "five branches, five items",
             branches: 5,
             result: "[1,2,3,4,5]",
             mode: None,
-            refused: false,
+            refusal: None,
         },
         ArityCase {
             case: "five branches, four items",
             branches: 5,
             result: "[1,2,3,4]",
             mode: None,
-            refused: true,
+            refusal: Some(BRANCH_ARITY_REFUSAL),
         },
         // A result that is no array carries no branch output at all, whichever JSON
-        // type it is.
+        // type it is — and is refused for the type it is rather than for a count it
+        // carries no items for.
         ArityCase {
             case: "two branches, an object for a result",
             branches: 2,
             result: r#"{"b":1}"#,
             mode: None,
-            refused: true,
+            refusal: Some(NOT_AN_ARRAY_REFUSAL),
         },
         ArityCase {
             case: "one branch, a string for a result",
             branches: 1,
             result: r#""one""#,
             mode: None,
-            refused: true,
+            refusal: Some(NOT_AN_ARRAY_REFUSAL),
         },
         ArityCase {
             case: "one branch, a number for a result",
             branches: 1,
             result: "1",
             mode: None,
-            refused: true,
+            refusal: Some(NOT_AN_ARRAY_REFUSAL),
         },
         ArityCase {
             case: "one branch, null for a result",
             branches: 1,
             result: "null",
             mode: None,
-            refused: true,
+            refusal: Some(NOT_AN_ARRAY_REFUSAL),
         },
         // The branch count is the state's own shape rather than an API model's field,
         // so the mode a mock asks for neither excuses a wrong count nor refuses a right
@@ -200,14 +208,14 @@ async fn a_mocked_parallel_result_must_carry_one_item_per_branch() {
             branches: 2,
             result: "[1]",
             mode: Some("NONE"),
-            refused: true,
+            refusal: Some(BRANCH_ARITY_REFUSAL),
         },
         ArityCase {
             case: "the strictest mode serves the right branch count",
             branches: 2,
             result: "[1,2]",
             mode: Some("STRICT"),
-            refused: false,
+            refusal: None,
         },
     ];
 
@@ -217,7 +225,7 @@ async fn a_mocked_parallel_result_must_carry_one_item_per_branch() {
         branches,
         result,
         mode,
-        refused,
+        refusal,
     } in cases
     {
         let mut mock = json!({ "result": result });
@@ -226,7 +234,7 @@ async fn a_mocked_parallel_result_must_carry_one_item_per_branch() {
         }
         let request = tested(&parallel_state(branches), mock);
         let (status, body) = emulator.call("TestState", &request).await;
-        if !refused {
+        let Some(refusal) = refusal else {
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the mocked branches to be tested, got {status} with \
@@ -247,7 +255,7 @@ async fn a_mocked_parallel_result_must_carry_one_item_per_branch() {
                 "case {case:?}: expected the mocked branches as the output, got {body:?}"
             );
             continue;
-        }
+        };
         assert_eq!(
             (status, error_code(&body).as_str()),
             (400, "ValidationException"),
@@ -255,8 +263,8 @@ async fn a_mocked_parallel_result_must_carry_one_item_per_branch() {
         );
         assert_eq!(
             body.get("message").and_then(Value::as_str),
-            Some(BRANCH_ARITY_REFUSAL),
-            "case {case:?}: expected the refusal {BRANCH_ARITY_REFUSAL:?}, got {body:?}"
+            Some(refusal),
+            "case {case:?}: expected the refusal {refusal:?}, got {body:?}"
         );
     }
 }
@@ -320,7 +328,7 @@ async fn only_a_mocked_parallel_result_is_judged_by_the_branch_count() {
             // The `Map` state's own sentence, never the branch count's.
             assert_eq!(
                 (status, body.get("message").and_then(Value::as_str)),
-                (400, Some("Mocked result must be an array.")),
+                (400, Some(NOT_AN_ARRAY_REFUSAL)),
                 "case {case:?}: expected the Map state's own refusal, got {status} with {body:?}"
             );
             continue;

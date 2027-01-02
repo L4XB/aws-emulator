@@ -15,17 +15,19 @@
 //! are the shortest that read back as exactly that double either way, so a figure needing
 //! all seventeen significant digits keeps all seventeen.
 //!
-//! What is this service's own is the reading of a ZERO and of a whole number:
+//! What is this service's own is the reading of a whole number: it is not touched at all
+//! — a value the reader kept as an integer is written with the digits it holds, however
+//! wide, and the figures a walk computes are whole numbers wherever the arithmetic came
+//! out whole ([`super::json_number`]).
 //!
-//! * a NEGATIVE ZERO is written as the zero it denotes, because a zero carries no sign.
-//!   The way a reported document comes to hold one is a whole number written `-0`, which
-//!   this process's reader keeps as a double where the service keeps it as the integer
-//!   zero — the same reading [`super::echo`] already gives a `-0` it remembers the digits
-//!   of. The reader tells `-0` and `-0.0` apart in neither direction (both read as that
-//!   one double), so the whole-number reading is the one taken for both;
-//! * a whole number is not touched at all: a value the reader kept as an integer is
-//!   written with the digits it holds, however wide, and the figures a walk computes are
-//!   whole numbers wherever the arithmetic came out whole ([`super::json_number`]).
+//! A NEGATIVE ZERO is a double like any other, so its SIGN is written: negative zero is a
+//! number of its own, and a document of the state's data carries it through every stage of
+//! the data flow rather than being rewritten into the zero it is not. A figure written
+//! `-0`, with no point and no exponent, is a WHOLE number and is reported as the zero it
+//! denotes — the reading [`super::echo`] gives a `-0` it remembers the digits of — which
+//! is a rule about the digits the figure was written with rather than about the double the
+//! reader made of it, and so is not this writer's to apply: this process's reader tells
+//! `-0` and `-0.0` apart in neither direction (both read as that one double).
 
 use serde_json::Number;
 
@@ -38,12 +40,9 @@ pub(super) fn number_text(number: &Number) -> String {
     }
 }
 
-/// `figure` as this service writes a double: the workspace's own form, except for the
-/// signed zero this service reads as a whole one (the module header's rule).
+/// `figure` as this service writes a double: the workspace's own form, a negative zero's
+/// sign included (the module header's rule).
 pub(super) fn double_text(figure: f64) -> String {
-    if figure == 0.0 && figure.is_sign_negative() {
-        return "0".to_string();
-    }
     ::service_common::validation_message::float_value_text(figure)
 }
 
@@ -56,7 +55,7 @@ mod tests {
     /// carrying at least one fractional digit inside the plain band, scientific notation
     /// with one digit in front of the point, at least one behind it and an upper-case
     /// exponent mark outside it, the digits being the shortest that read back as that
-    /// double — except for the negative zero this service writes as the zero it denotes.
+    /// double — the sign of a negative zero included, since that is a number of its own.
     ///
     /// The rows differ along what the rule generalises over: the magnitude (inside the
     /// band, at each of its two edges, past each of them, far outside), the sign, how
@@ -77,7 +76,7 @@ mod tests {
             ("a millionth", 0.000_001, "1.0E-6"),
             ("a negative millionth", -0.000_001, "-1.0E-6"),
             ("a zero", 0.0, "0.0"),
-            ("a negative zero", -0.0, "0"),
+            ("a negative zero", -0.0, "-0.0"),
             ("a figure needing every significant digit", 0.1 + 0.2, "0.30000000000000004"),
             ("a root inside the band", ::std::f64::consts::SQRT_2, "1.4142135623730951"),
             ("a tenth", 0.1, "0.1"),
@@ -99,6 +98,11 @@ mod tests {
 
     /// RULE: a number the reader kept as an INTEGER is written with the digits it holds,
     /// and only a double is written in the form above.
+    ///
+    /// A figure written `-0` is one this process's reader does NOT keep as an integer, so
+    /// it is written as the double it was read as; the whole-number reading of those digits
+    /// is [`super::echo`]'s, which remembers the digits a document's figures were written
+    /// with.
     #[test]
     fn a_whole_number_is_written_with_the_digits_it_holds() {
         // (case, the JSON the number was read from, the text it is written as)
@@ -108,7 +112,7 @@ mod tests {
             ("a zero", "0", "0"),
             ("a whole number past a double's 53 bits", "9007199254740993", "9007199254740993"),
             ("the same written with a point", "9007199254740993.0", "9.007199254740992E15"),
-            ("a signed zero", "-0", "0"),
+            ("a signed zero, which this reader keeps as a double", "-0", "-0.0"),
         ];
 
         for (case, written, expected) in rows {

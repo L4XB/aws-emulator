@@ -39,10 +39,10 @@ pub(super) fn diagnose_jsonata_state(
     for member in into.order().names(here, state) {
         // A `"<name>.$"` member is a JSONPath reference field, which is how that
         // language — and only that one — spells a member read from the state's data. A
-        // member outside the state type's own set is already reported as the field the
-        // language does not declare there ([`super::diagnose_state`]), in these very
-        // words, so it is not reported twice: what is left here is a member the TYPE
-        // declares and this query language does not.
+        // member outside the state type's own set is reported as the field the language
+        // does not declare there at all ([`super::diagnose_state`]), so it is not
+        // reported twice: what is left here is a member the TYPE declares and this query
+        // language does not.
         if !state_fields(state_type).contains(&member.as_str()) {
             continue;
         }
@@ -92,6 +92,11 @@ pub(super) fn diagnose_jsonata_state(
                 ));
             }
         }
+        // The member a state puts its data out through takes a value of ANY JSON type
+        // ("Output […] can be any JSON value"), so no shape is declared for it and a
+        // string there is the literal the state puts out unless it carries the marks an
+        // expression is embedded between — which the walk below reads, as it does for
+        // every other member.
         // Every field of this member whose text OPENS a JSONata expression without
         // being one: the language embeds an expression as the WHOLE value of a field,
         // between `{%` and `%}`, so a value that carries those marks anywhere else is
@@ -161,10 +166,11 @@ pub(super) fn diagnose_jsonata_rule(
         return;
     };
     for (member, value) in into.order().members(here, rule) {
-        // A member outside the rule's own closed set is already reported as the field
-        // the language does not declare there ([`super::diagnose_choice_rules`]), in
-        // these very words, so it is not reported twice: what is left here is a member
-        // a rule declares and this query language does not.
+        // A member outside the rule's own closed set is reported as the field the
+        // language does not declare there at all ([`super::diagnose_choice_rules`]), so
+        // it is not reported twice: what is left here is a member a rule declares and
+        // this query language does not — `Variable` names the value a JSONPath rule
+        // tests, where a JSONata one states its test in its own `Condition`.
         if member == CHOICE_VARIABLE_MEMBER {
             into.push(error(
                 SCHEMA_VALIDATION_FAILED,
@@ -435,7 +441,6 @@ pub(super) fn malformed_expressions(
 /// Whether `text` carries the marks an embedded JSONata expression is delimited by
 /// without being one whole expression between them.
 pub(super) fn is_malformed_expression(text: &str) -> bool {
-    let text = text.trim();
     let opens = text.contains(EXPRESSION_OPEN);
     if !opens && !text.contains(EXPRESSION_CLOSE) {
         return false;

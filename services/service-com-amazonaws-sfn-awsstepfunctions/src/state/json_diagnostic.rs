@@ -131,6 +131,18 @@ pub fn definition_source_location(document: &str, error: &serde_json::Error) -> 
     located_clause(document, error, &quoted_source(document))
 }
 
+/// The clause this service's diagnostics state where the parse stopped where a VALUE
+/// belongs.
+///
+/// RECORDED text, and the reading this service's front door words that position in: the
+/// service answers `Unexpected character ('}' (code 125)): expected a value` for a
+/// document whose entry carries none, which is the SAME clause its end-of-input reading
+/// of that position carries (`Unexpected end-of-input: expected a value`) — one parser,
+/// one wording, whether the document stopped on a character or ran out. The classes a
+/// value may begin with are listed only where the parse stopped on a WORD
+/// ([`diagnostic`]), which is the other reading this service is recorded answering.
+const VALUE_POSITION: &str = "expected a value";
+
 /// The sentence both refusals state, with every location clause in it rendering the
 /// source it was reading as `source`.
 fn framed(document: &str, error: &serde_json::Error, source: &str) -> String {
@@ -140,7 +152,7 @@ fn framed(document: &str, error: &serde_json::Error, source: &str) -> String {
             super::asl::echoed(word),
             fault::VALUE_CLASSES
         ),
-        None => fault::unexpected_input(document, error),
+        None => fault::unexpected_input_stating(document, error, VALUE_POSITION),
     };
     match fault::unclosed_container_start(document, error) {
         Some((line, column)) => format!(

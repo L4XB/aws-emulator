@@ -777,8 +777,9 @@ pub(crate) const JSONPATH_ONLY_MEMBERS: &[&str] = &[
 /// The two sets are read the same way and for the same reason ([`super::state_fields`]
 /// declares a type's fields as the UNION of what the two languages give it, so WHICH of
 /// them a state may carry is decided by the language that state is written in): a member
-/// of the language the state does not use is a field the schema does not declare at that
-/// position, reported in the one sentence such a field is reported with.
+/// of the language the state is not written in is a field that query language does not
+/// declare there, reported in the one sentence such a field is reported with
+/// ([`super::field_of_other_query_language_message`], which names both languages).
 ///
 /// A `Map` state's `Items` is NOT one of them: the member carries the array the state
 /// iterates, which a definition written in either language may state inline, and only the

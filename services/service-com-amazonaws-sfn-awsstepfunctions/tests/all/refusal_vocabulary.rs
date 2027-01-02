@@ -730,8 +730,8 @@ async fn a_state_machine_object_reports_its_required_and_unsupported_fields() {
 // Rule 6: what `TestState` says about its own members
 // ---------------------------------------------------------------------------
 
-/// A `definition` this operation cannot read as JSON is refused in ONE fixed
-/// sentence about the state definition, carrying nothing of the document.
+/// A `definition` this operation cannot read as the definition of a state is refused in
+/// ONE fixed sentence about the state definition, carrying nothing of the document.
 ///
 /// The rows differ along the KIND of malformation and along whether the request
 /// names a `stateName` — a state machine definition and a single state alike are
@@ -768,6 +768,22 @@ async fn test_state_refuses_a_definition_that_is_not_json_in_one_sentence() {
                 "case {case:?}: expected the message {NOT_JSON:?}, got {message:?}"
             );
         }
+    }
+
+    // The same sentence for a document that IS JSON and is not the OBJECT a state is
+    // written as: this operation "accepts the definition of a single state", and none of
+    // these declares one, so there is no state for the language's rules to be read
+    // against. The rows are the JSON types a document can be instead of an object.
+    for document in ["[]", r#"["Pass"]"#, r#""Pass""#, "5", "null", "true"] {
+        let case = format!("the JSON document {document:?}, which is no state object");
+        let body = json!({ "definition": document });
+        let (status, code, message) = failure(&emulator, &case, "TestState", &body).await;
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (400, "InvalidDefinition", NOT_JSON),
+            "case {case:?}: expected 400 InvalidDefinition {NOT_JSON:?}, got {status} {code} with \
+             {message:?}"
+        );
     }
 
     // The control: a definition that IS JSON is read, so the sentence is about a

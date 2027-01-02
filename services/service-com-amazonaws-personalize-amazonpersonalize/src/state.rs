@@ -14,6 +14,7 @@
 //! ARN minting, the create-status clock, the page/token codec and the shared value
 //! checks — so the handlers of the dataset-group lifecycle cannot drift from each other.
 
+pub mod batch_segments;
 pub mod export;
 pub mod import;
 pub mod ingested;
@@ -171,6 +172,8 @@ pub struct ComAmazonawsPersonalizeAmazonpersonalizeState {
     pub recommenders: BTreeMap<String, recommenders::RecommenderRecord>,
     /// Metric attributions, keyed by `metricAttributionArn`.
     pub metric_attributions: BTreeMap<String, metric_attribution::MetricAttributionRecord>,
+    /// Batch segment jobs, keyed by `batchSegmentJobArn`.
+    pub batch_segment_jobs: BTreeMap<String, batch_segments::BatchSegmentJobRecord>,
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
@@ -340,6 +343,7 @@ pub enum MissingResource {
     EventTracker,
     Recommender,
     MetricAttribution,
+    BatchSegmentJob,
 }
 
 /// What a lookup that READS or merely REFERENCES a resource answers for `arn`, in the
@@ -358,6 +362,7 @@ pub fn resource_not_found_message(resource: MissingResource, arn: &str) -> Strin
         MissingResource::DatasetImportJob => kind_not_found_message("dataset import job", arn),
         MissingResource::Filter => kind_not_found_message("filter", arn),
         MissingResource::MetricAttribution => kind_not_found_message("metric attribution", arn),
+        MissingResource::BatchSegmentJob => kind_not_found_message("batch segment job", arn),
         // Every other kind this service addresses by ARN reads the same sentence: the
         // ARN the caller named is its one variable part. A solution VERSION is among
         // them — Amazon Personalize words a version lookup Arn-generically even though

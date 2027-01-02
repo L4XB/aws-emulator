@@ -75,6 +75,8 @@ fn held_resource(
         Some(MissingResource::Filter)
     } else if state.recommenders.contains_key(arn) {
         Some(MissingResource::Recommender)
+    } else if state.batch_segment_jobs.contains_key(arn) {
+        Some(MissingResource::BatchSegmentJob)
     } else {
         None
     }
@@ -98,6 +100,7 @@ fn stored_tags<'a>(
         MissingResource::Campaign => &state.campaigns.get(arn)?.tags,
         MissingResource::Filter => &state.filters.get(arn)?.tags,
         MissingResource::Recommender => &state.recommenders.get(arn)?.tags,
+        MissingResource::BatchSegmentJob => &state.batch_segment_jobs.get(arn)?.tags,
         // A metric attribution holds no tags: `CreateMetricAttribution` takes no `tags`
         // member and no tagging call reaches one, so [`held_resource`] never answers this
         // kind and the arm resolves to the missing-resource answer every unaddressed ARN
@@ -127,6 +130,7 @@ pub fn tags_mut<'a>(
         MissingResource::Campaign => &mut state.campaigns.get_mut(arn)?.tags,
         MissingResource::Filter => &mut state.filters.get_mut(arn)?.tags,
         MissingResource::Recommender => &mut state.recommenders.get_mut(arn)?.tags,
+        MissingResource::BatchSegmentJob => &mut state.batch_segment_jobs.get_mut(arn)?.tags,
         // See [`stored_tags`]: a metric attribution keeps no tag list to hand out.
         MissingResource::MetricAttribution => return None,
     })
@@ -180,6 +184,7 @@ pub fn resource_kind(arn: &str) -> Option<MissingResource> {
         "event-tracker" => Some(MissingResource::EventTracker),
         "dataset-import-job" => Some(MissingResource::DatasetImportJob),
         "dataset-export-job" => Some(MissingResource::DatasetExportJob),
+        "batch-segment-job" => Some(MissingResource::BatchSegmentJob),
         _ => None,
     }
 }

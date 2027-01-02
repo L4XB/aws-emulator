@@ -53,6 +53,13 @@ mod recipe_catalog;
 #[path = "inference_pipeline/dataset_import_job_modelled_outcomes.rs"]
 mod dataset_import_job_modelled_outcomes;
 
+/// Batch SEGMENT jobs: the audience a job generates for every record it reads out of
+/// object storage, over the pipeline this harness provisions through real imports. It needs
+/// only the services this harness mounts, and a child module for the same reason as the
+/// three above it.
+#[path = "inference_pipeline/batch_segment_jobs.rs"]
+mod batch_segment_jobs;
+
 /// The region every request is signed for, and every minted ARN is scoped to.
 const REGION: &str = "us-east-1";
 /// The account id every emulated ARN carries (`emulator_server::EMULATOR_ACCOUNT_ID`).

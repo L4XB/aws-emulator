@@ -378,7 +378,11 @@ pub fn render_csv(schema_fields: &[String], rows: &[Row]) -> Result<String, Stri
 /// (`DatasetExportJob$jobOutput` doc) — and the same folder is written with or without that
 /// delimiter, so the delimiter is supplied where the value left it out. A path naming the
 /// bucket alone is the bucket root, below which a key stands with no prefix at all.
-fn destination_prefix(location: &S3Location) -> String {
+///
+/// Every job of this service that is pointed at an output path composes its keys below the
+/// same prefix ([`crate::state::batch_segments::output_object_key`]), so the composition is
+/// stated here once.
+pub fn destination_prefix(location: &S3Location) -> String {
     let prefix = location.key.trim_start_matches('/');
     if prefix.is_empty() || prefix.ends_with(KEY_DELIMITER) {
         return prefix.to_string();

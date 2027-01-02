@@ -1,0 +1,64 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudformation__license-manager.deploy-license-manager-license-round-trip-checkout-then-stack-delete cloudformation__license-manager.deploy-license-manager-license-unknown-entitlement-unit-rejected
+Issue-Key: cloudformation__license-manager.deploy-license-manager-license-round-trip-checkout-then-stack-delete|run#52|AssertionError|assert err == _DEAD_CHECKOUT, (
+Issue-Key: cloudformation__license-manager.deploy-license-manager-license-unknown-entitlement-unit-rejected|run#23|AssertionError|assert got == _REFUSED, f"handler reason {got!r}, expected {_REFUSED!r}"
+Issue-Finder-Service: com.amazonaws.licensemanager#AWSLicenseManager
+Issue-Trace-Services: com.amazonaws.cloudformation#CloudFormation com.amazonaws.licensemanager#AWSLicenseManager
+Issue-Commit: b841106bda6d9e082eee4173c6aed8d9e5c0c91f
+
+# cloudformation__license-manager: 2 net-new causes — CheckoutLicense against a DELETED license is refused ResourceNotFoundException/'Invalid value of keyFingerprint.' instead of NoEntitlementsAllowedException, and the AWS::LicenseManager::License CREATE_FAILED handler reason drops CloudFormation's 'Invalid request provided: Couldn't create <Type> due to error: ' prefix
+
+> _Note: this issue was identified against the code base at commit `b841106bda6d9e082eee4173c6aed8d9e5c0c91f`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CheckoutLicense
+
+## Description
+Two independent root causes found by replaying the cloudformation__license-manager behavioral checks. Both are emulator defects; both are reported here because both checks are listed by the suite under the single service heading `### cloudformation__license-manager`.
+
+Cause 1 of 2: CheckoutLicense against a license whose CloudFormation stack has been deleted (license Status DELETED) is refused with the wrong error class and a message about the key fingerprint, even though the very same KeyFingerprint was accepted by a successful checkout moments earlier in the same check.
+Failing check: cloudformation__license-manager.deploy-license-manager-license-round-trip-checkout-then-stack-delete
+  AWS:      CheckoutLicense models NoEntitlementsAllowedException (Smithy: CheckoutLicense errors include NoEntitlementsAllowedException, errorKind client, httpError 400; also AccessDeniedException 401, AuthorizationException 403, InvalidParameterValueException 400, RateLimitExceededException 429, RedirectException 308, ResourceNotFoundException 400, ServerInternalException 500, UnsupportedDigitalSignatureMethodException 400, ValidationException 400). Recorded behavior: once the license backing the requested ProductSKU is DELETED there are no entitlements left to draw on, so AWS answers HTTP 400 NoEntitlementsAllowedException with the message `No Entitlements Allowed.` — that message is entirely fixed text for this error class; it carries no value from the request or from state. The request identifies the license by ProductSKU + KeyFingerprint + Entitlements + ClientToken + Beneficiary, exactly as in the checkout that succeeded while the license was AVAILABLE.
+  Emulator: answers ResourceNotFoundException with the message `Invalid value of keyFingerprint.` — the wrong modeled error class, and a message blaming the issuer key fingerprint instead of stating that no entitlements are allowed. The fingerprint is the one GetLicense itself reported for the license's Issuer, and the emulator accepted it for an earlier PROVISIONAL checkout on the same license, so the fingerprint is not in fact invalid: the emulator appears to resolve a license by (SKU, fingerprint), find no non-deleted row, and report that lookup miss as a fingerprint problem.
+  Why:      A client that distinguishes "this license has no seats/entitlements left for me" (NoEntitlementsAllowedException — retry later, check in a seat, or provision more) from "my signing key is wrong" (a configuration error) takes the wrong branch: an exhausted/deleted license looks like a broken issuer key, so the client stops re-trying, re-keys, or escalates a credential problem that does not exist. Error-class switch statements keyed on NoEntitlementsAllowedException never fire.
+  Fix:      The CheckoutLicense handler's license-resolution and refusal classification: a SKU that resolves to a license in the DELETED status (or to no entitlement capacity) must raise NoEntitlementsAllowedException with AWS's fixed message, and the fingerprint-validity refusal must be reserved for a fingerprint that really does not match the resolved license's issuer.
+  Traces:   cloudformation__license-manager.deploy-license-manager-license-round-trip-checkout-then-stack-delete (positive leg of the same check — create via CloudFormation, field-for-field GetLicense, checkout, usage, check-in — passes; only the post-delete refusal diverges).
+
+Cause 2 of 2: the CloudFormation stack-event ResourceStatusReason for an AWS::LicenseManager::License whose create handler refused the request omits CloudFormation's handler-error prefix, so only the raw downstream service sentence is reported.
+Failing check: cloudformation__license-manager.deploy-license-manager-license-unknown-entitlement-unit-rejected
+  AWS:      recorded behavior only (the reason string is not modeled). For a registry resource handler that refuses a create, CloudFormation writes the failed resource's ResourceStatusReason as `Resource handler returned message: "<message>" (RequestToken: <uuid>, HandlerErrorCode: <code>)`, and for an invalid-input refusal `<message>` is itself CloudFormation's wrapped form: `Invalid request provided: Couldn't create <ResourceType> due to error: <service sentence> (Service: <ServiceId>, Status Code: <status>, Request ID: <uuid>) (SDK Attempt Count: <n>)`. The fixed text is `Invalid request provided: Couldn't create `, ` due to error: `, and the SDK-rendered ` (Service: …, Status Code: …, Request ID: …) (SDK Attempt Count: …)` suffix; the variable parts are the resource type (here AWS::LicenseManager::License), the service's own refusal sentence (here `Invalid parameter value <unit> for entitlements.<n>.member.unit`, whose value and index come from the template's Entitlements entry), the service id, status code, request id and attempt count. HandlerErrorCode is `InvalidRequest`.
+  Emulator: emits the outer `Resource handler returned message: "…" (RequestToken: …, HandlerErrorCode: InvalidRequest)` envelope correctly and the SDK-rendered suffix correctly, but the inner message is only `Invalid parameter value <unit> for entitlements.<n>.member.unit (Service: LicenseManager, Status Code: 400, Request ID: <id>) (SDK Attempt Count: <n>)` — the entire `Invalid request provided: Couldn't create AWS::LicenseManager::License due to error: ` prefix is missing. The stack does roll back to ROLLBACK_COMPLETE, early template validation correctly stays silent, and the refused SKU correctly materializes no license, so the defect is confined to how the reason is composed.
+  Why:      Operators and tooling that parse or match on CloudFormation's documented handler-reason form cannot tell which resource type and which lifecycle action the downstream refusal belongs to — the reason no longer names `Couldn't create AWS::LicenseManager::License`. Log scrapers, incident runbooks and tests that assert on CloudFormation's wrapped wording all diverge for every License Manager resource refused by its create handler (the same composition is used by the registry handler path generally).
+  Fix:      The CloudFormation provisioning path that turns a downstream service error into a resource-handler failure reason — it must prepend `Invalid request provided: Couldn't create <ResourceType> due to error: ` to the service sentence before wrapping it in the `Resource handler returned message: "…"` envelope. Related but distinct, and not covering this: 20261228T131146Z-cloudformation-glue-kms-logs-s3-2-net-new.md and 20261230T102751Z-cloudformation-glue-iam-kinesisanalytics-the-create-failed-handler-reason-for-a-kda.md both concern the SDK-rendered suffix being DROPPED; here the suffix is present and the CFN prefix is missing.
+  Traces:   cloudformation__license-manager.deploy-license-manager-license-unknown-entitlement-unit-rejected (its positive control with a valid Unit deploys CREATE_COMPLETE and reads the unit back, so only the refusal's reason text diverges).
+
+## Evidence
+Cause 1 — check deploy-license-manager-license-round-trip-checkout-then-stack-delete, assertion at line 330 of the check:
+  AssertionError: checkout on the deleted license gave ('ResourceNotFoundException', 'Invalid value of keyFingerprint.'), expected ('NoEntitlementsAllowedException', 'No Entitlements Allowed.')
+  Expected: HTTP 400, Error.Code = NoEntitlementsAllowedException, Error.Message = "No Entitlements Allowed." (fully fixed text).
+  Actual:   Error.Code = ResourceNotFoundException, Error.Message = "Invalid value of keyFingerprint.".
+  Context: the identical CheckoutLicense call (same ProductSKU, same KeyFingerprint taken from GetLicense's License.Issuer.KeyFingerprint, same Entitlements [{Name, Unit: Count, Value: "1"}], CheckoutType PROVISIONAL) SUCCEEDED earlier in the same check while the license was AVAILABLE, and GetLicense after the stack delete reports Status DELETED with the same LicenseArn and ProductSKU.
+
+Cause 2 — check deploy-license-manager-license-unknown-entitlement-unit-rejected, assertion at line 281 of the check (values masked by the harness: <id>, <n>, <name>):
+  AssertionError: handler reason ('Invalid parameter value Parsecs for entitlements.1.member.unit (Service: LicenseManager, Status Code: 400, Request ID: <id>) (SDK Attempt Count: <n>)', 'InvalidRequest'),
+  expected ("Invalid request provided: Couldn't create AWS::LicenseManager::License due to error: Invalid parameter value Parsecs for entitlements.1.member.unit (Service: LicenseManager, Status Code: 400, Request ID: <id>) (SDK Attempt Count: <n>)", 'InvalidRequest')
+  So the delta is exactly the missing leading fixed text: "Invalid request provided: Couldn't create AWS::LicenseManager::License due to error: ". HandlerErrorCode InvalidRequest matches; the outer `Resource handler returned message: "…" (RequestToken: …, HandlerErrorCode: …)` envelope matches; the SDK suffix matches. `Parsecs` and `entitlements.1.member.unit` are the request-derived parts (the template's Entitlements[0].Unit and its 1-based wire path) and are reproduced correctly.
+
+## Steps to Reproduce
+Cause 1:
+1. CreateStack with a template declaring one AWS::LicenseManager::License (LicenseName/ProductName/ProductSKU/Issuer.Name unique, HomeRegion {Ref: AWS::Region}, Beneficiary {Ref: AWS::AccountId}, Validity now..now+2d, Entitlements [{Name: <E>, Unit: Count, MaxCount: 3, Overage: false, AllowCheckIn: true}], ConsumptionConfiguration {RenewType: None, ProvisionalConfiguration {MaxTimeToLiveInMinutes: 30}}); wait for CREATE_COMPLETE.
+2. GetLicense(LicenseArn) and keep License.Issuer.KeyFingerprint.
+3. CheckoutLicense(ProductSKU=<sku>, CheckoutType=PROVISIONAL, KeyFingerprint=<that fingerprint>, Entitlements=[{Name: <E>, Unit: Count, Value: "1"}], ClientToken=<uuid>, Beneficiary=<account>) — succeeds. CheckInLicense the returned LicenseConsumptionToken.
+4. DeleteStack and wait for DELETE_COMPLETE; poll GetLicense until License.Status == DELETED.
+5. Repeat the CheckoutLicense of step 3 with a fresh ClientToken.
+   Expected: HTTP 400 NoEntitlementsAllowedException, message "No Entitlements Allowed.".
+   Actual:   ResourceNotFoundException, message "Invalid value of keyFingerprint.".
+
+Cause 2:
+1. CreateStack with a template declaring one AWS::LicenseManager::License whose Entitlements[0].Unit is a value License Manager does not define (e.g. "Parsecs"), everything else valid (Validity now..now+1d, MaxCount 10, ConsumptionConfiguration {RenewType: Monthly, ProvisionalConfiguration {MaxTimeToLiveInMinutes: 45}}). The same template with Unit "Gigabytes" must deploy CREATE_COMPLETE as the control.
+2. Wait for ROLLBACK_COMPLETE; confirm DescribeStackEvents shows no early template-validation refusal.
+3. Read the failed resource's ResourceStatusReason from DescribeStackEvents for the license's logical id and parse it as `Resource handler returned message: "<message>" (RequestToken: …, HandlerErrorCode: …)`.
+   Expected <message>: "Invalid request provided: Couldn't create AWS::LicenseManager::License due to error: Invalid parameter value Parsecs for entitlements.1.member.unit (Service: LicenseManager, Status Code: 400, Request ID: <uuid>) (SDK Attempt Count: <n>)".
+   Actual <message>: the same sentence WITHOUT the leading "Invalid request provided: Couldn't create AWS::LicenseManager::License due to error: ".

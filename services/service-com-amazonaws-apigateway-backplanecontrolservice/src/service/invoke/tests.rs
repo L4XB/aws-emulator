@@ -662,23 +662,27 @@ fn customization(
 }
 
 /// RULE: the default body of a refusal the endpoint renders ITSELF is the document that
-/// refusal's own serialization produces followed by whatever its CLASS sends past it — the
-/// single line terminator a CREDENTIAL refusal of the missing-token class carries, and nothing
+/// refusal's own serialization produces followed by whatever the REFUSAL sends past it — the
+/// single line terminator a CREDENTIAL refusal of the missing-token class carries, the one the
+/// refusal of a route a CUSTOM DOMAIN NAME's leg could place no method for carries, and nothing
 /// at all for every other class — whatever status the api answers the type under, while a body
 /// an api's own `responseTemplates` entry rendered is served exactly as the template wrote it;
 /// the `Content-Length` the answer announces counts whatever was sent ([`served_body`]).
 ///
-/// Two refusals of ONE response type are what this is about: a request whose method needed a
+/// Refusals of ONE response type are what this is about: a request whose method needed a
 /// credential it did not carry and a request the deployment places no route for are both
 /// answered through `MISSING_AUTHENTICATION_TOKEN`, under one status, one sentence and one
 /// exception class — so the ending is the only thing that differs between them, and nothing
-/// downstream of the refusal itself can tell them apart.
+/// downstream of the refusal itself can tell them apart. The unplaceable route is itself two
+/// refusals for the same reason: the LEG the request arrived on is all that separates the one
+/// the api's own `execute-api` endpoint answers from the one a custom domain name of the
+/// account answers ([`unplaceable_route`]).
 ///
 /// Rows span what the rule generalises over: WHICH refusal of that one type earned the answer,
-/// what the api declares for it (nothing, a status code ALONE, and a template of its own), and
-/// the neighbouring classes the same stage answers a request through — under the compact
-/// template rendering, under the envelope the service serializes itself, and under the one
-/// refusal it states as text.
+/// which leg an unplaceable route arrived on, what the api declares for it (nothing, a status
+/// code ALONE, and a template of its own), and the neighbouring classes the same stage answers
+/// a request through — under the compact template rendering, under the envelope the service
+/// serializes itself, and under the one refusal it states as text.
 #[test]
 fn a_default_refusal_body_carries_the_ending_its_class_states() {
     /// The status a developer's status-only customization answers the refused type under: a
@@ -714,9 +718,9 @@ fn a_default_refusal_body_carries_the_ending_its_class_states() {
             terminator: DOCUMENT_LINE_TERMINATOR,
         },
         Ended {
-            case: "a route the deployment holds no method for, of that same response type",
+            case: "a route the api's own endpoint holds no method for, of that same type",
             customizations: None,
-            refusal: MISSING_AUTHENTICATION_TOKEN,
+            refusal: unplaceable_route(false),
             document: missing_token.to_string(),
             terminator: NO_DOCUMENT_TERMINATOR,
         },
@@ -727,8 +731,42 @@ fn a_default_refusal_body_carries_the_ending_its_class_states() {
                 None,
                 Some(DEVELOPER_STATUS),
             )),
-            refusal: MISSING_AUTHENTICATION_TOKEN,
+            refusal: unplaceable_route(false),
             document: missing_token.to_string(),
+            terminator: NO_DOCUMENT_TERMINATOR,
+        },
+        Ended {
+            // The same unplaceable route, arrived on a CUSTOM DOMAIN NAME of the account:
+            // one and the same type, status, sentence and class as the row above, ended one
+            // line terminator past its document.
+            case: "a route a custom domain name's leg holds no method for",
+            customizations: None,
+            refusal: unplaceable_route(true),
+            document: missing_token.to_string(),
+            terminator: DOCUMENT_LINE_TERMINATOR,
+        },
+        Ended {
+            case: "that custom-domain route refusal under a status code the api declared alone",
+            customizations: Some(customization(
+                MISSING_AUTHENTICATION_TOKEN_TYPE,
+                None,
+                Some(DEVELOPER_STATUS),
+            )),
+            refusal: unplaceable_route(true),
+            document: missing_token.to_string(),
+            terminator: DOCUMENT_LINE_TERMINATOR,
+        },
+        Ended {
+            // And under the api's own template for the type: a body a developer authored is
+            // served as the template wrote it on that leg too.
+            case: "that custom-domain route refusal under the api's own template for the type",
+            customizations: Some(customization(
+                MISSING_AUTHENTICATION_TOKEN_TYPE,
+                Some(r#"{"refused":"$context.error.message"}"#),
+                None,
+            )),
+            refusal: unplaceable_route(true),
+            document: r#"{"refused":"Missing Authentication Token"}"#.to_string(),
             terminator: NO_DOCUMENT_TERMINATOR,
         },
         Ended {

@@ -8,7 +8,8 @@
 //!
 //! * a request carrying NO credential authenticated nobody for a decision to be taken about:
 //!   `403` `{"message":"Missing Authentication Token"}`, the refusal API Gateway answers an
-//!   unplaceable request with;
+//!   unplaceable request with — whose body ends where the LEG the request arrived on ends it
+//!   ([`super::unplaceable_route`]);
 //! * a request carrying a SigV4 credential is AUTHORIZED before the method is resolved:
 //!   `execute-api:Invoke` on the ARN built from the verb the request used and the path it
 //!   addressed, decided from the caller's own policies and the api's document exactly as a
@@ -37,8 +38,8 @@ use smithy_server_runtime::OperationContext;
 use super::super::resource_policy;
 use super::{
     access_denied, carries_sigv4_credential, execute_api_authorization, invalid_signature,
-    most_specific_match, sigv4_access_key_id, sigv4_authentication, source_address, DocumentEnding,
-    GatewayRefusal, MESSAGE_MEMBER, MISSING_AUTHENTICATION_TOKEN,
+    most_specific_match, sigv4_access_key_id, sigv4_authentication, source_address,
+    unplaceable_route, DocumentEnding, GatewayRefusal, MESSAGE_MEMBER,
 };
 use crate::state::DeploymentEntry;
 
@@ -103,6 +104,10 @@ pub(super) struct Unrouted<'a> {
     /// The interface VPC endpoint the request arrived through, when the endpoint it was
     /// addressed on names one.
     pub source_vpce: Option<&'a str>,
+    /// The CUSTOM DOMAIN NAME the request arrived on, and `None` for one that arrived on the
+    /// api's own default `execute-api` endpoint — which is what decides where the body of the
+    /// missing-token refusal below ends ([`unplaceable_route`]).
+    pub custom_domain: Option<&'a str>,
 }
 
 /// The refusal this stage answers `unrouted` with; see the module docs for the whole rule.
@@ -115,9 +120,10 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
 ) -> GatewayRefusal {
     // A request carrying no credential authenticated nobody, so there is no principal for a
     // policy to be read against: it is the missing-token refusal, which is what API Gateway
-    // answers an unplaceable request with.
+    // answers an unplaceable request with — stated for the leg it arrived on, which is what
+    // decides where that refusal's own default body ends.
     if !carries_sigv4_credential(req) {
-        return MISSING_AUTHENTICATION_TOKEN;
+        return unplaceable_route(unrouted.custom_domain.is_some());
     }
     // The credential is AUTHENTICATED before anything is decided about the principal it
     // speaks for, exactly as it is for a method the stage does serve.

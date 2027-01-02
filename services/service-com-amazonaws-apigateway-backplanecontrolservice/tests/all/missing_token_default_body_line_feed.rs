@@ -7,29 +7,31 @@
 //!
 //! > The default body of the gateway response type a request the endpoint can place no
 //! > credential or no route for is answered through is the document that type's own template
-//! > renders and nothing past it, and the `Content-Length` the answer announces counts exactly
-//! > those bytes. The body is THAT RESPONSE TYPE's own, so it
+//! > renders, followed by the single line terminator the CUSTOM DOMAIN NAME leg sends past it.
+//! > The body is THAT RESPONSE TYPE's own document on that leg, so it
 //! > does not depend on the path asked for, on which of the record's mappings answered it, on
-//! > the address the client stated, or on which host the request arrived on — the api's own
-//! > `execute-api` endpoint and a custom domain name of the account answer the same bytes for
-//! > the same refusal — and an answer a METHOD served is the integration's own.
+//! > the address the client stated, or on how deep the path runs — and the `Content-Length` the
+//! > answer announces counts exactly the bytes sent, terminator included. An answer a METHOD
+//! > served is the integration's own, with nothing appended to it.
 //!
 //! Why it matters: a client that compares the refusal body byte for byte, hashes it, or reads
-//! `Content-Length` (or the stage's own `$context.responseLength`) off it reads one byte more
-//! than the service sends for every byte appended to the end of that body — and a renderer that
-//! terminated one host's answer and not the other's would make the host a client happened to use
-//! decide whether its fixture matched.
+//! `Content-Length` (or the stage's own `$context.responseLength`) off it reads one byte fewer
+//! than the service sends for every byte dropped from the end of that body — and a renderer that
+//! terminated one path's answer and not another's would make the path a client happened to ask
+//! for decide whether its fixture matched.
 //!
 //! The sibling suites span the refusal CLASSES of one stage
 //! ([`crate::served_refusal_body_terminator_by_class`]), what an api DECLARES for the refused
 //! type ([`crate::default_gateway_response_body_terminator`],
-//! [`crate::default_body_terminator_beside_other_customizations`]) and the classes one custom
-//! domain name answers ([`crate::custom_domain_refusal_body_terminator`]). The rows here span the
+//! [`crate::default_body_terminator_beside_other_customizations`]), the classes one custom
+//! domain name answers ([`crate::custom_domain_refusal_body_terminator`]) and the LEG a request
+//! arrived on ([`crate::unplaceable_route_body_by_arrival_leg`], which reads the same
+//! unplaceable route on this leg and on the api's own endpoint). The rows here span the
 //! dimension none of them does: WHICH PATH under a custom domain name earned that one class — a
 //! single segment under the mapping that claims every path no base path does, a path under a
 //! BASE PATH no mapping of the record claims (the request of the recorded instance), and a
 //! deeper path carrying a query string under a named base path — crossed with the address the
-//! client stated, and weighed against the same refusal on the api's own endpoint byte for byte.
+//! client stated.
 //!
 //! Recorded behaviour of the `execute-api` data plane, which no Smithy model covers: the model
 //! carries the gateway-response SURFACE only (`smithy_query(query="shape",
@@ -61,9 +63,12 @@ const NAMED_BASE_PATH: &str = "v2";
 /// The exception class the endpoint reports the refused class under.
 const REFUSED_CLASS: &str = "MissingAuthenticationTokenException";
 
-/// The document that response type's own default template renders, which is the WHOLE default
-/// body it is served as: nothing stands past it.
-const MISSING_TOKEN_BODY: &str = "{\"message\":\"Missing Authentication Token\"}";
+/// The document that response type's own default template renders, and the single line
+/// terminator the custom domain name's leg sends past it — which together are the whole default
+/// body on this leg ([`crate::unplaceable_route_body_by_arrival_leg`] reads the same refusal on
+/// the api's own endpoint, where nothing stands past the document).
+const MISSING_TOKEN_DOCUMENT: &str = "{\"message\":\"Missing Authentication Token\"}";
+const ONE_LINE_TERMINATOR: &str = "\n";
 
 /// The status every refusal of this suite is answered under.
 const REFUSED_STATUS: u16 = 403;
@@ -86,8 +91,10 @@ struct Row {
     stated: Stated,
     /// The path asked for under the host.
     path: &'static str,
-    /// The body VERBATIM, which ends at the class's own rendered document.
-    body: &'static str,
+    /// The DOCUMENT the answer carries, which its own ending follows.
+    document: &'static str,
+    /// What the endpoint sends PAST that document on this leg.
+    ending: &'static str,
     /// The exception class the answer names, or `None` for an answer a method served.
     class: Option<&'static str>,
     status: u16,
@@ -98,7 +105,8 @@ const ROWS: &[Row] = &[
         case: "a path the mapped stage holds no method for, under the (none) mapping",
         stated: Stated::TheDomainName,
         path: "/nowhere",
-        body: MISSING_TOKEN_BODY,
+        document: MISSING_TOKEN_DOCUMENT,
+        ending: ONE_LINE_TERMINATOR,
         class: Some(REFUSED_CLASS),
         status: REFUSED_STATUS,
     },
@@ -106,7 +114,8 @@ const ROWS: &[Row] = &[
         case: "a path under a base path no mapping of the record claims",
         stated: Stated::TheDomainName,
         path: "/v3/pets",
-        body: MISSING_TOKEN_BODY,
+        document: MISSING_TOKEN_DOCUMENT,
+        ending: ONE_LINE_TERMINATOR,
         class: Some(REFUSED_CLASS),
         status: REFUSED_STATUS,
     },
@@ -114,7 +123,8 @@ const ROWS: &[Row] = &[
         case: "a deeper unmatched path carrying a query string, under the named base path",
         stated: Stated::TheDomainName,
         path: "/v2/nowhere/deeper?page=2",
-        body: MISSING_TOKEN_BODY,
+        document: MISSING_TOKEN_DOCUMENT,
+        ending: ONE_LINE_TERMINATOR,
         class: Some(REFUSED_CLASS),
         status: REFUSED_STATUS,
     },
@@ -122,7 +132,8 @@ const ROWS: &[Row] = &[
         case: "that same class addressed by the address the record published",
         stated: Stated::ThePublishedAddress,
         path: "/nowhere",
-        body: MISSING_TOKEN_BODY,
+        document: MISSING_TOKEN_DOCUMENT,
+        ending: ONE_LINE_TERMINATOR,
         class: Some(REFUSED_CLASS),
         status: REFUSED_STATUS,
     },
@@ -130,19 +141,20 @@ const ROWS: &[Row] = &[
         case: "the method the mapped stage does serve, under the (none) mapping",
         stated: Stated::TheDomainName,
         path: "/pets",
-        body: STAGE_BODY,
+        document: STAGE_BODY,
+        ending: "",
         class: None,
         status: 200,
     },
 ];
 
-/// RULE: the `MISSING_AUTHENTICATION_TOKEN` default body is the rendered document and nothing
-/// past it, under the length the answer announces and beside its own exception class, whichever
-/// path under a custom domain name earned it and whichever address the client stated — and they
-/// are the bytes the api's own `execute-api` endpoint answers the same refusal with, while the
-/// method the stage serves answers the integration's own document.
+/// RULE: the `MISSING_AUTHENTICATION_TOKEN` default body on a custom domain name is the rendered
+/// document followed by that leg's single line terminator, under the length the answer announces
+/// and beside its own exception class, whichever path under the record earned it and whichever
+/// address the client stated — while the method the stage serves answers the integration's own
+/// document with nothing appended to it.
 #[tokio::test]
-async fn the_default_missing_token_body_ends_at_its_document_on_every_path() {
+async fn the_default_missing_token_body_ends_the_same_way_on_every_path() {
     let gateway = Gateway::new();
     let api = deployed_api(&gateway, "missing-token-line-feed", false).await;
     let published = fronted_by(
@@ -158,6 +170,7 @@ async fn the_default_missing_token_body_ends_at_its_document_on_every_path() {
             Stated::TheDomainName => DOMAIN_NAME.to_string(),
             Stated::ThePublishedAddress => published.clone(),
         };
+        let expected = format!("{}{}", row.document, row.ending);
         let answer = exchange(row.case, &published, &plain_get(&host, row.path)).await;
         assert!(
             answer.starts_with(&format!("HTTP/1.1 {}", row.status)),
@@ -167,25 +180,24 @@ async fn the_default_missing_token_body_ends_at_its_document_on_every_path() {
         );
         assert_eq!(
             body_of(&answer),
-            row.body,
-            "case {:?}: expected the body {:?} byte for byte, got {:?}",
+            expected,
+            "case {:?}: expected the body {expected:?} byte for byte, got {:?}",
             row.case,
-            row.body,
             body_of(&answer)
         );
         let served = body_of(&answer);
+        let past = &served[served.trim_end().len()..];
         assert_eq!(
-            served.trim_end(),
-            served,
-            "case {:?}: expected nothing past the document, got {served:?}",
-            row.case
+            past, row.ending,
+            "case {:?}: expected {:?} past the document, got {past:?}",
+            row.case, row.ending
         );
         assert_eq!(
             header_value(&answer, "content-length"),
-            Some(row.body.len().to_string().as_str()),
+            Some(expected.len().to_string().as_str()),
             "case {:?}: expected the announced length {}, got {:?}",
             row.case,
-            row.body.len(),
+            expected.len(),
             header_value(&answer, "content-length")
         );
         assert_eq!(
@@ -198,14 +210,15 @@ async fn the_default_missing_token_body_ends_at_its_document_on_every_path() {
         );
     }
 
-    // The SAME api on its own `execute-api` endpoint: one renderer answers both hosts, so the
-    // bytes and the announced length are the ones every row above read.
+    // The SAME refusal on the api's own `execute-api` endpoint, which ends AT its document: the
+    // ending is the leg's, and the contrast is read across both legs by the sibling suite
+    // `crate::unplaceable_route_body_by_arrival_leg`.
     let on_the_api = invoke(&gateway, &api, "GET", &format!("/{STAGE}/nowhere"), &[]).await;
     assert_answered(
         "the same unplaceable route on the api's own execute-api endpoint",
         &on_the_api,
         REFUSED_STATUS,
-        MISSING_TOKEN_BODY,
+        MISSING_TOKEN_DOCUMENT,
         Some(REFUSED_CLASS),
     );
     // And the control on that host: the method the deployment serves answers the integration's

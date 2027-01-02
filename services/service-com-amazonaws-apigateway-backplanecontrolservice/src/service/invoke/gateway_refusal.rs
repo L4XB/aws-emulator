@@ -75,8 +75,10 @@ pub struct GatewayRefusal {
     /// A property of the REFUSAL rather than of its response type, because two refusals of one
     /// type do not end alike: a request the endpoint can place no route for and one whose
     /// method needed a credential it did not carry are both answered through
-    /// [`MISSING_AUTHENTICATION_TOKEN_TYPE`], and only the second
-    /// ([`MISSING_AUTHENTICATION_CREDENTIAL`]) carries a terminator. It reaches the DEFAULT
+    /// [`MISSING_AUTHENTICATION_TOKEN_TYPE`], and the second
+    /// ([`MISSING_AUTHENTICATION_CREDENTIAL`]) carries a terminator wherever it arrived while
+    /// the first carries one everywhere but on the api's own default endpoint
+    /// ([`unplaceable_route`]). It reaches the DEFAULT
     /// body alone — a body an api's own `responseTemplates` rendered is sent exactly as the
     /// template wrote it ([`refusal_rendering`]).
     pub(super) document_ending: DocumentEnding,
@@ -93,7 +95,8 @@ pub(super) enum DocumentEnding {
     /// one below.
     AtTheDocument,
     /// One line terminator past the document, which the credential refusal of the missing-token
-    /// class carries ([`MISSING_AUTHENTICATION_CREDENTIAL`]).
+    /// class carries ([`MISSING_AUTHENTICATION_CREDENTIAL`]) and which the refusal of a route a
+    /// CUSTOM DOMAIN NAME's leg could place no method for carries too ([`unplaceable_route`]).
     OneLineTerminator,
 }
 
@@ -238,8 +241,10 @@ pub(super) const FORBIDDEN: GatewayRefusal = GatewayRefusal {
 
 /// Nothing in the DEPLOYMENT matches the path and verb: `403`
 /// `{"message":"Missing Authentication Token"}`, which is what API Gateway answers a request
-/// it can place no route for. The body ENDS AT that document — the endpoint appends no byte
-/// of its own to the refusal of an ADDRESS it cannot place.
+/// it can place no route for, AS THE API'S OWN `execute-api` ENDPOINT answers it. The body ENDS
+/// AT that document — that endpoint appends no byte of its own to the refusal of an ADDRESS it
+/// cannot place. The same route on a CUSTOM DOMAIN NAME of the account ends one terminator past
+/// it ([`unplaceable_route`], which is how every caller states this refusal).
 pub(super) const MISSING_AUTHENTICATION_TOKEN: GatewayRefusal = GatewayRefusal {
     response_type: MISSING_AUTHENTICATION_TOKEN_TYPE,
     message: Some(Cow::Borrowed("Missing Authentication Token")),
@@ -249,6 +254,30 @@ pub(super) const MISSING_AUTHENTICATION_TOKEN: GatewayRefusal = GatewayRefusal {
     document_ending: DocumentEnding::AtTheDocument,
 };
 
+/// The refusal of an unplaceable ROUTE as the LEG the request arrived on answers it: the body
+/// above, ending one line terminator past its document for a request that arrived on a CUSTOM
+/// DOMAIN NAME of the account ([`DOCUMENT_LINE_TERMINATOR`]) and at the document for one that
+/// arrived on the api's own `execute-api` endpoint.
+///
+/// Where this class's default body ends is the ARRIVAL LEG's and not the response type's,
+/// because that is the one thing the two recorded answers to an unplaceable route differ on:
+/// the status, the sentence, the exception class and the response type are the same on both,
+/// and the request is the same unsigned `GET` of a path the mapped stage holds no method for.
+/// So the terminator cannot be a property of the type, of the class or of one shared body
+/// constant — the one refusal of this class that ends at its document is the one the api's own
+/// default endpoint answers, and every other carries the terminator
+/// ([`MISSING_AUTHENTICATION_CREDENTIAL`]).
+pub(super) fn unplaceable_route(arrived_on_a_custom_domain_name: bool) -> GatewayRefusal {
+    GatewayRefusal {
+        document_ending: if arrived_on_a_custom_domain_name {
+            DocumentEnding::OneLineTerminator
+        } else {
+            DocumentEnding::AtTheDocument
+        },
+        ..MISSING_AUTHENTICATION_TOKEN
+    }
+}
+
 /// The method's own authorization needs a CREDENTIAL the request did not carry — an `AWS_IAM`
 /// method reached with no SigV4 credential at all — which API Gateway answers through the same
 /// `403` `{"message":"Missing Authentication Token"}` gateway response as the unplaceable
@@ -256,10 +285,10 @@ pub(super) const MISSING_AUTHENTICATION_TOKEN: GatewayRefusal = GatewayRefusal {
 ///
 /// What differs is where the default body ENDS: the recorded answer to a credential refusal
 /// of this class carries a single line terminator past its document
-/// ([`DOCUMENT_LINE_TERMINATOR`]), while the refusal of an unplaceable route ends at the
-/// document. The two are told apart here, at the refusal, because nothing downstream can tell
-/// them apart: the response type, the status, the sentence and the exception class are one and
-/// the same.
+/// ([`DOCUMENT_LINE_TERMINATOR`]) on either leg, while the refusal of an unplaceable route
+/// ends at the document on the api's own endpoint alone ([`unplaceable_route`]). The two are
+/// told apart here, at the refusal, because nothing downstream can tell them apart: the
+/// response type, the status, the sentence and the exception class are one and the same.
 pub(super) const MISSING_AUTHENTICATION_CREDENTIAL: GatewayRefusal = GatewayRefusal {
     response_type: MISSING_AUTHENTICATION_TOKEN_TYPE,
     message: Some(Cow::Borrowed("Missing Authentication Token")),

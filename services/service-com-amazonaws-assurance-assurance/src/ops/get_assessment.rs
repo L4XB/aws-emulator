@@ -6,7 +6,8 @@
 //! already made due ([`crate::state::assessments`]), so a run that has finished reports what it
 //! found and one still running reports that it is running. An environment, a framework version, a
 //! project, a control or an assessment nothing created is the modelled
-//! `ResourceNotFoundException`.
+//! `ResourceNotFoundException`, and an `assessmentId` not in the form an assessment is named by is
+//! the modelled `ValidationException`, judged before anything is looked up.
 //!
 //! ## Shape of an operation
 //!
@@ -201,6 +202,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into()
         };
 
+        // The identifier is judged BEFORE anything is looked up: a value no assessment of this
+        // service could carry ([`assessments::names_an_assessment`]) is a malformed request rather
+        // than a record this service does not hold, and a reader has to be able to tell the two
+        // apart.
+        if !assessments::names_an_assessment(&input.assessment_id) {
+            return Err(GetAssessmentErrorModeled::ValidationException(ValidationException {
+                message: assessments::invalid_assessment_id_message(),
+            })
+            .into());
+        }
+
         // The instant this emulator's owed transitions are measured against, read before the store
         // is locked.
         let now = ::service_common::clock::now(&*self.engine);
@@ -247,11 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.control_id,
                 &input.assessment_id,
             ))
-            .ok_or_else(|| {
-                not_found(assessments::assessment_not_found_message(
-                    &input.assessment_id,
-                ))
-            })?;
+            .ok_or_else(|| not_found(assessments::assessment_not_found_message()))?;
 
         // The record as the run left it: the identity it was addressed by, the state it is in and
         // the score it calculated — absent while it is still running, and absent for a run that
@@ -264,11 +272,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             control_id: input.control_id,
             project: input.project,
             status: assessment.status.clone(),
-            // "The detailed result of the assessment" (`GetAssessmentOutput$result`): no modelled
-            // member and no document states what that text holds, and a run of this emulator
-            // produces its outcome per requirement — `GetControlStatus` reports each one's
-            // explanation — so there is no detailed result to report beside them.
-            result: None,
+            // "The detailed result of the assessment" (`GetAssessmentOutput$result`): what the run
+            // worded for the outcomes it produced ([`assessments::assessment_result`]), and absent
+            // while it is still running — there is no result of a run that has produced none.
+            result: assessment.result.clone(),
             outcome_percentage: assessment.outcome_percentage,
             context: assessment.context.clone(),
             created_at: assessment.created_at,

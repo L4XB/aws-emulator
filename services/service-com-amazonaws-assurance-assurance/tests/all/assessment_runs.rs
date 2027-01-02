@@ -18,8 +18,8 @@
 //!   run that finds the same gap leaves that task alone;
 //! * a run that has not reached its due instant is in progress and has produced no outcome, so the
 //!   control is still NOT_ASSESSED;
-//! * a start that names no control covers every leaf control of the framework version, under one
-//!   assessment identifier;
+//! * a start that names no control covers every leaf control of the framework version, as one
+//!   assessment of each carrying an identifier of its own;
 //! * an environment, a framework version, a project or a control nothing created is reported as
 //!   not found, and a framework version the project does not enable is refused.
 
@@ -39,22 +39,22 @@ use service_com_amazonaws_assurance_assurance::state;
 use crate::environment_and_project_lifecycle::{assert_envelope, assert_failure, Answer, Assurance};
 
 /// The project every case assesses.
-const PROJECT: &str = "payments-prod";
+pub(crate) const PROJECT: &str = "payments-prod";
 
 /// The framework every case assesses against.
-const FRAMEWORK: &str = "payments-controls";
+pub(crate) const FRAMEWORK: &str = "payments-controls";
 
 /// That framework's version.
-const VERSION: &str = "2024.1";
+pub(crate) const VERSION: &str = "2024.1";
 
 /// The control group the controls hang off.
 const GROUP_ID: &str = "PAY-1";
 
 /// The control every single-control case assesses.
-const CONTROL_ID: &str = "PAY-1.1";
+pub(crate) const CONTROL_ID: &str = "PAY-1.1";
 
 /// A second leaf control of the same version, for the cases about a run that names none.
-const OTHER_CONTROL_ID: &str = "PAY-1.2";
+pub(crate) const OTHER_CONTROL_ID: &str = "PAY-1.2";
 
 /// The error class a refused request is answered with.
 const VALIDATION: &str = "ValidationException";
@@ -63,7 +63,7 @@ const VALIDATION: &str = "ValidationException";
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// Assert one call was served, so a later read is about what it stored.
-fn assert_served(case: &str, what: &str, answer: &Answer) {
+pub(crate) fn assert_served(case: &str, what: &str, answer: &Answer) {
     assert_eq!(
         answer.status,
         200,
@@ -95,7 +95,7 @@ fn requirements_of(control_id: &str, requirements: usize) -> Option<Vec<Requirem
 /// One environment with [`PROJECT`] under it and [`FRAMEWORK`] at [`VERSION`] published and
 /// enabled for that project, holding one leaf control per entry of `controls` — each `(controlId,
 /// how many requirements it has)`. Answers the environment's ARN.
-async fn governed_project(
+pub(crate) async fn governed_project(
     emulator: &Assurance,
     case: &str,
     controls: &[(&str, usize)],
@@ -201,7 +201,7 @@ async fn governed_project(
 }
 
 /// Add one evidence document to [`PROJECT`], linked to `control_id` of the framework version.
-async fn link_evidence(emulator: &Assurance, case: &str, environment: &str, control_id: &str) {
+pub(crate) async fn link_evidence(emulator: &Assurance, case: &str, environment: &str, control_id: &str) {
     let added = emulator
         .call(
             "PutEvidence",
@@ -252,7 +252,7 @@ async fn exclude_requirement(
 
 /// Start one run, as a case addresses it: of `control_id`, or of the whole framework version when
 /// it is `None`.
-async fn start_assessment(
+pub(crate) async fn start_assessment(
     emulator: &Assurance,
     environment: &str,
     control_id: Option<&str>,
@@ -299,7 +299,7 @@ async fn start_ok(emulator: &Assurance, case: &str, environment: &str, control_i
 }
 
 /// Cross the span a run takes, by moving this emulator's own clock rather than by waiting for it.
-fn finish_runs(emulator: &Assurance) {
+pub(crate) fn finish_runs(emulator: &Assurance) {
     ::service_common::clock::advance(
         emulator.engine(),
         state::assessments::ASSESSMENT_RUN_SPAN,
@@ -308,7 +308,7 @@ fn finish_runs(emulator: &Assurance) {
 }
 
 /// Read one assessment record of [`PROJECT`] back.
-async fn get_assessment(
+pub(crate) async fn get_assessment(
     emulator: &Assurance,
     environment: &str,
     control_id: &str,
@@ -331,7 +331,7 @@ async fn get_assessment(
 }
 
 /// That read, served, as the record it reports.
-async fn assessment_ok(
+pub(crate) async fn assessment_ok(
     emulator: &Assurance,
     case: &str,
     environment: &str,
@@ -611,8 +611,9 @@ async fn a_run_produces_its_outcome_only_once_it_is_due() {
     );
 }
 
-/// RULE: a start that names no control covers every leaf control of the framework version, under
-/// the one assessment identifier it answers.
+/// RULE: a start that names no control covers every leaf control of the framework version — one
+/// assessment of each, carrying an identifier of its own — so it has no single assessment
+/// identifier to answer and reports none.
 #[tokio::test]
 async fn a_start_that_names_no_control_covers_the_whole_framework_version() {
     let case = "frameworkwide";
@@ -626,7 +627,14 @@ async fn a_start_that_names_no_control_covers_the_whole_framework_version() {
     // Evidence for one of the two controls only, so the two controls cannot be telling one story.
     link_evidence(&emulator, case, &environment, OTHER_CONTROL_ID).await;
 
-    let assessment_id = start_ok(&emulator, case, &environment, None).await;
+    let answered = start_assessment(&emulator, &environment, None).await;
+    assert_served(case, "the start", &answered);
+    let started = answered.decode::<StartAssessmentOutput>(case);
+    assert_eq!(
+        started.assessment_id, None,
+        "case {case:?}: expected a frameworkwide dispatch to answer no assessment identifier, got \
+         {started:?}"
+    );
     finish_runs(&emulator);
 
     // (the control, the status it reports, the score it reports)
@@ -634,18 +642,33 @@ async fn a_start_that_names_no_control_covers_the_whole_framework_version() {
         (CONTROL_ID, "NEEDS_ATTENTION", Some(0.0)),
         (OTHER_CONTROL_ID, "COMPLIANT", Some(100.0)),
     ];
+    let mut identifiers: Vec<String> = Vec::new();
     for (control_id, expected_status, expected_score) in expected {
         let status = status_ok(&emulator, case, &environment, control_id).await;
         assert_eq!(
-            (
-                status.status.as_str(),
-                status.outcome_percentage,
-                status.last_assessment_id.as_deref()
-            ),
-            (expected_status, expected_score, Some(assessment_id.as_str())),
-            "case {case:?}: expected {control_id} to be covered by the run, got {status:?}"
+            (status.status.as_str(), status.outcome_percentage),
+            (expected_status, expected_score),
+            "case {case:?}: expected {control_id} to be covered by the dispatch, got {status:?}"
         );
+        let assessment_id = status.last_assessment_id.clone().unwrap_or_else(|| {
+            panic!("case {case:?}: expected {control_id} to report the assessment of it, got {status:?}")
+        });
+        // The assessment the dispatch started for this control is a record of its own, readable by
+        // the identifier it carries.
+        let record = assessment_ok(&emulator, case, &environment, control_id, &assessment_id).await;
+        assert_eq!(
+            (record.control_id.as_str(), record.assessment_id.as_str()),
+            (control_id, assessment_id.as_str()),
+            "case {case:?}: expected the record of {control_id} to be read back by its own \
+             identifier, got {record:?}"
+        );
+        identifiers.push(assessment_id);
     }
+    assert!(
+        identifiers.iter().collect::<std::collections::BTreeSet<_>>().len() == identifiers.len(),
+        "case {case:?}: expected every control of the dispatch to carry an identifier of its own, \
+         got {identifiers:?}"
+    );
 }
 
 /// RULE: a later run that finds the same gap leaves the remediation task the project already holds
@@ -784,15 +807,15 @@ async fn the_record_a_start_minted_is_read_back() {
          {finished:?}"
     );
 
-    // An identifier no start minted names no record of this project.
-    let missing = "a0000099-0000-4000-8000-000000000099";
+    // A well-formed identifier no start minted names no record of this project.
+    let missing = "1000000000000";
     let answered = get_assessment(&emulator, &environment, CONTROL_ID, missing).await;
     assert_failure(
         "unknown-assessment",
         &answered,
         404,
         NOT_FOUND,
-        &state::assessments::assessment_not_found_message(missing),
+        &state::assessments::assessment_not_found_message(),
     );
 }
 

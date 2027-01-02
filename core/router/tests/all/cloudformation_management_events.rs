@@ -19,7 +19,7 @@
 //!   assembled router — the request-id join and a query-protocol service's fault-shape naming
 //!   included — is pinned by the siblings of this family that stay, among them
 //!   [`crate::iam_management_events`], [`crate::ec2_management_events`],
-//!   [`crate::sts_management_events`] and [`crate::kms_management_events`].
+//!   [`crate::sts_management_events`] and [`crate::ssm_management_events`].
 //!
 //! Why it is empty: this one test target links every service crate of the workspace, and the
 //! x86-64 release refuses to link a binary whose code reaches further than the limit the merge

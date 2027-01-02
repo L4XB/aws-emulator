@@ -17,8 +17,8 @@
 //! * THAT a serving service's records are reported by `cloudtrail:LookupEvents` over the
 //!   assembled router, under either lookup attribute a client audits with, is pinned by the
 //!   siblings of this family that stay — among them [`crate::iam_management_events`],
-//!   [`crate::ec2_management_events`], [`crate::kms_management_events`] and
-//!   [`crate::cloudtrail_lambda_management_events`] — which drive it over the query, the
+//!   [`crate::ec2_management_events`], [`crate::ssm_management_events`] and
+//!   [`crate::cloudtrail_s3_management_events`] — which drive it over the query, the
 //!   `awsJson1_1` and the `restJson1` protocols alike.
 //!
 //! Why it is empty: this one test target links every service crate of the workspace, and the

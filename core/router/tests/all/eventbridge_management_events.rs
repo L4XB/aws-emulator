@@ -20,7 +20,7 @@
 //! * THAT a serving service's records are reported by `cloudtrail:LookupEvents` over the
 //!   assembled router is pinned by the siblings of this family that stay, among them
 //!   [`crate::iam_management_events`], [`crate::ec2_management_events`],
-//!   [`crate::kms_management_events`] and [`crate::cloudtrail_lambda_management_events`]; that the
+//!   [`crate::ssm_management_events`] and [`crate::cloudtrail_s3_management_events`]; that the
 //!   two endpoints sharing one SigV4 signing name are each claimed by exactly one service is
 //!   [`crate::events_signing_name_routing`], which stays.
 //!

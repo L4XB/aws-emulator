@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartAssessment
-//! IMPLEMENTED: starts one assessment run for a project — one record per control it covers, in
-//! progress until its outcome falls due — and answers the identifier the run was minted with. A
-//! run that named no control covers every leaf control of the framework version. What the run
-//! scores, and the remediation tasks its gaps open in the project, live in
+//! IMPLEMENTED: starts one assessment run for a project — one assessment per control it covers, in
+//! progress until its outcome falls due — and answers the identifier of the assessment it started.
+//! A run that named no control covers every leaf control of the framework version, as one
+//! assessment of each with an identity of its own, so such a dispatch has no single identifier to
+//! answer and the optional member is omitted. What the run scores, and the remediation tasks its
+//! gaps open in the project, live in
 //! [`crate::state::assessments`]; an environment, a framework version, a project or a control
 //! nothing created is the modelled `ResourceNotFoundException`, and a framework version the
 //! project does not enable, or a project already holding as many assessments as it may, is the
@@ -175,7 +177,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into()
         };
 
-        let started_at = crate::state::now();
+        let started_at_millis = crate::state::now_millis();
+        let started_at = ::aws_smithy_types::DateTime::from_millis(started_at_millis);
         // The instant a run of this emulator is measured against, read before the store is locked.
         let now = ::service_common::clock::now(&*self.engine);
         let mut store = state.lock();
@@ -260,29 +263,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Minted only once the start is going to be served, so no identifier is spent on a refused
-        // one.
-        let (sequence, assessment_id) = store.next_assessment_identity();
+        // one. Each control the run covers is an assessment of its own, with an identity of its
+        // own, so a frameworkwide dispatch mints one per control rather than naming them all by a
+        // single value.
+        let started: Vec<assessments::StartedAssessment> = control_ids
+            .into_iter()
+            .map(|control_id| {
+                let (sequence, assessment_id) =
+                    store.next_assessment_identity(started_at_millis);
+                assessments::StartedAssessment {
+                    control_id,
+                    assessment_id,
+                    sequence,
+                }
+            })
+            .collect();
+        // "The identifier of the newly started assessment" (`StartAssessmentOutput$assessmentId`)
+        // is an OPTIONAL member because there is one to answer only when the start named the one
+        // control it assesses: a start that named none dispatches an assessment per control of the
+        // framework version, so it has no single identifier to report.
+        let answered = input
+            .control_id
+            .as_ref()
+            .and_then(|_| started.first())
+            .map(|assessment| assessment.assessment_id.clone());
         let project = store
             .environment_mut(&input.environment_arn)
             .and_then(|environment| environment.projects.get_mut(&input.project))
             .ok_or_else(|| not_found(crate::state::project_not_found_message(&input.project)))?;
         project.start_assessment(assessments::AssessmentRun {
-            assessment_id: assessment_id.clone(),
             framework: input.framework,
             framework_version: input.framework_version,
-            control_ids,
+            started,
             context: input.context,
             started_at,
             // "The assessment is running" (`AssessmentStatus$IN_PROGRESS`) until this instant, at
             // which the outcome of every record of the run falls due.
             finishes_at: now + assessments::ASSESSMENT_RUN_SPAN,
-            sequence,
         });
 
-        // "The identifier of the newly started assessment" (`StartAssessmentOutput$assessmentId`),
-        // which is what every record of this run is addressed by.
         Ok(StartAssessmentOutput {
-            assessment_id: Some(assessment_id),
+            assessment_id: answered,
         })
     }
 }

@@ -174,17 +174,6 @@ pub(crate) fn error_message(body: &Value) -> String {
         .to_string()
 }
 
-/// A top-level string member of an answer, or the empty string when the answer carries none.
-///
-/// Shared with the sibling SageMaker suites, so one reading of a response member serves them
-/// all.
-pub(crate) fn str_field(body: &Value, member: &str) -> String {
-    body.get(member)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
-}
-
 /// A trust policy with one statement, built from the pieces that vary between rows.
 ///
 /// Written compactly and with no `&`, `=`, `+` or `%`, so it travels in an `awsQuery` form
@@ -198,8 +187,8 @@ pub(crate) fn trust_policy(effect: &str, action: &str, service: &str) -> String 
 
 /// One IAM role a suite needs, as `CreateRole` parameters.
 ///
-/// Shared with the sibling SageMaker suites (`sagemaker_pipeline_role_resolution`), so a
-/// role fixture is declared and held one way across them.
+/// Shared with the sibling SageMaker suites (`sagemaker_benchmark_job_reference_before_role`),
+/// so a role fixture is declared and held one way across them.
 pub(crate) struct RoleFixture {
     pub(crate) role_name: &'static str,
     pub(crate) path: Option<&'static str>,
@@ -321,8 +310,8 @@ fn role_cases() -> Vec<RoleCase> {
 /// ACCEPTING a role this account's IAM holds nothing under, so that operation refuses only
 /// what a STORED trust document withholds.
 ///
-/// The AutoML creates word it the same way, so `sagemaker_automl_job_role_admission` asserts
-/// against this one sentence rather than restating it.
+/// Every create family whose refusal is worded this way asserts against this one sentence
+/// rather than restating it.
 pub(crate) fn could_not_assume(role_arn: &str) -> String {
     format!(
         "Could not assume role {role_arn}. Please ensure that the role exists and allows \
@@ -355,8 +344,7 @@ fn image_uri(repository: &str, tag: &str) -> String {
 /// instance then settles into the modelled `Failed` status, which the SageMaker crate's
 /// `model_artifact_admission` suite drives. Neither is
 /// `CreatePipeline`: registering a pipeline assumes nothing, so it resolves no role at all
-/// and the resolution belongs to the run that performs a step as it — driven by
-/// `sagemaker_pipeline_role_resolution`.
+/// and the resolution belongs to the run that performs a step as it.
 fn creates_under_a_role() -> Vec<CreateUnderARole> {
     vec![
         CreateUnderARole {

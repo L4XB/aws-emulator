@@ -10,7 +10,9 @@
 //! (`smithy_query(query="operation",operation="GetAssessment")`: every one of them is
 //! `@required`). `AssessmentSummary$controlId` is `@required` too, so a run that names no control
 //! scores one record per leaf control of the version rather than one frameworkwide record, and
-//! every record of that run carries the one identifier the start answered.
+//! each of those records is an assessment of its own control with an identifier of its own — which
+//! is why `StartAssessmentOutput$assessmentId` is optional and a frameworkwide dispatch answers no
+//! identifier at all.
 //!
 //! What a run SCORES is the project's own state. `EvidencePurpose$CONTROL_EVIDENCE` is "evidence
 //! that supports controls. It can be linked to controls, manually or automatically, and
@@ -84,6 +86,10 @@ pub const COMPLIANCE_NEEDS_ATTENTION: &str = "NEEDS_ATTENTION";
 /// The outcome of a requirement a run showed to be met
 /// (`RequirementComplianceStatus$MET`: "The requirement is met").
 pub const REQUIREMENT_MET: &str = "met";
+
+/// The outcome of a requirement a run showed to be partly met
+/// (`RequirementComplianceStatus$PARTIAL`: "The requirement is partially met").
+pub const REQUIREMENT_PARTIAL: &str = "partial";
 
 /// The outcome of a requirement a run did not show to be met
 /// (`RequirementComplianceStatus$NOT_MET`: "The requirement isn't met").
@@ -215,6 +221,10 @@ pub struct StoredAssessment {
     pub outcome_percentage: Option<f32>,
     /// The outcome of each requirement the run scored — empty until the run produced them.
     pub requirement_outcomes: Vec<RequirementOutcome>,
+    /// "The detailed result of the assessment" (`GetAssessmentOutput$result`), as the run that
+    /// produced the outcomes above counted them — `None` until the run has produced an outcome at
+    /// all.
+    pub result: Option<String>,
     /// The instant this run's outcome falls due, and `None` once it has been materialised.
     pub finishes_at: Option<Instant>,
 }
@@ -228,6 +238,7 @@ impl StoredAssessment {
 
     /// Record what the run found, which is what every later read of it reports.
     pub fn finish(&mut self, scored: ScoredControl, at: ::aws_smithy_types::DateTime) {
+        self.result = Some(assessment_result(&scored));
         self.status = scored.status;
         self.outcome_percentage = scored.outcome_percentage;
         self.requirement_outcomes = scored.requirement_outcomes;
@@ -243,53 +254,61 @@ impl StoredAssessment {
     }
 }
 
-/// One run as a start asks for it: the identifier it was minted with, the framework version it is
-/// against, the controls it scores and when it started.
+/// One assessment a start begins: the control it scores and the identity it was minted with.
+#[derive(Debug, Clone)]
+pub struct StartedAssessment {
+    /// The control this assessment scores.
+    pub control_id: String,
+    /// The identifier this assessment is addressed by.
+    pub assessment_id: String,
+    /// Where it sits in the order this store's runs were started in.
+    pub sequence: u64,
+}
+
+/// One run as a start asks for it: the framework version it is against, the assessments it begins
+/// and when it started.
 #[derive(Debug, Clone)]
 pub struct AssessmentRun {
-    /// The identifier every record of this run carries.
-    pub assessment_id: String,
     /// The framework the run is against.
     pub framework: String,
     /// That framework's version.
     pub framework_version: String,
-    /// The controls the run scores: the one the start named, or every leaf control of the version
-    /// when it named none.
-    pub control_ids: Vec<String>,
+    /// What the run begins: one assessment of the control the start named, or one assessment of
+    /// each leaf control of the version when it named none.
+    pub started: Vec<StartedAssessment>,
     /// The context the start supplied.
     pub context: Option<String>,
     /// When the run started.
     pub started_at: ::aws_smithy_types::DateTime,
     /// The instant its outcome falls due.
     pub finishes_at: Instant,
-    /// Where the run sits in the order this project's runs were started in.
-    pub sequence: u64,
 }
 
 impl Project {
     /// Record `run`: one assessment of each control it covers, each in progress until its outcome
     /// falls due.
     pub fn start_assessment(&mut self, run: AssessmentRun) {
-        for control_id in run.control_ids {
+        for started in run.started {
             let key = assessment_key(
                 &run.framework,
                 &run.framework_version,
-                &control_id,
-                &run.assessment_id,
+                &started.control_id,
+                &started.assessment_id,
             );
             self.assessments.insert(
                 key,
                 StoredAssessment {
-                    assessment_id: run.assessment_id.clone(),
-                    control_id,
+                    assessment_id: started.assessment_id,
+                    control_id: started.control_id,
                     context: run.context.clone(),
                     trigger: TRIGGER_USER_ACTION.to_string(),
                     created_at: run.started_at,
                     updated_at: run.started_at,
-                    sequence: run.sequence,
+                    sequence: started.sequence,
                     status: STATUS_IN_PROGRESS.to_string(),
                     outcome_percentage: None,
                     requirement_outcomes: Vec::new(),
+                    result: None,
                     finishes_at: Some(run.finishes_at),
                 },
             );
@@ -448,6 +467,42 @@ pub fn unmet_rationale(control_id: &str) -> String {
     )
 }
 
+/// "The detailed result of the assessment" (`GetAssessmentOutput$result`) a settled run reports:
+/// how many of the requirements it scored were met, how many only partly, and how many remediation
+/// tasks its gaps leave open — the summary the model's own published example of this member words
+/// ("1 of 2 requirements met, 1 partially met; one open remediation task remains."), with every
+/// count taken from the outcomes this run produced.
+///
+/// A run that has produced no outcome has none of those counts, so it reports no detailed result
+/// at all ([`StoredAssessment::finish`] is what words one).
+pub fn assessment_result(scored: &ScoredControl) -> String {
+    let total = scored.requirement_outcomes.len();
+    let met = scored
+        .requirement_outcomes
+        .iter()
+        .filter(|outcome| outcome.status() == REQUIREMENT_MET)
+        .count();
+    // `RequirementComplianceStatus$PARTIAL` ("the requirement is partially met") is a state a
+    // requirement can be reported in, so the summary counts it; an outcome of this emulator is met
+    // or not met, which is what makes the count what it is.
+    let partial = scored
+        .requirement_outcomes
+        .iter()
+        .filter(|outcome| outcome.status() == REQUIREMENT_PARTIAL)
+        .count();
+    let open = scored
+        .requirement_outcomes
+        .iter()
+        .filter(|outcome| outcome.task_id.is_some())
+        .count();
+    let tasks = match open {
+        0 => "no open remediation tasks remain".to_string(),
+        1 => "one open remediation task remains".to_string(),
+        open => format!("{open} open remediation tasks remain"),
+    };
+    format!("{met} of {total} requirements met, {partial} partially met; {tasks}.")
+}
+
 /// The title of the remediation task a gap opens: the requirement it is about, which is what the
 /// task references it by.
 pub fn remediation_task_title(requirement_id: &str) -> String {
@@ -466,14 +521,36 @@ pub fn no_assessable_controls_message(framework: &str, version: &str) -> String 
     format!("Framework {framework} version {version} holds no controls to assess.")
 }
 
+/// Whether `assessment_id` is in the form an assessment of this service is named by.
+///
+/// `AssessmentId` is `@length 1..128, @pattern ^[a-zA-Z0-9][a-zA-Z0-9\-_]*$`
+/// (`smithy_query(query="shape",shape="AssessmentId")`), but the identifier an assessment actually
+/// carries is the all-digit number its start minted — the form the model's own examples of
+/// `StartAssessment`, `GetAssessment` and `ListAssessments` all show
+/// (`crate::state::ComAmazonawsAssuranceAssuranceState::next_assessment_identity`) — so a value the
+/// modelled pattern admits but no assessment could ever carry is MALFORMED rather than absent — a
+/// distinction a reader has to be able to make.
+pub fn names_an_assessment(assessment_id: &str) -> bool {
+    !assessment_id.is_empty() && assessment_id.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// How this service states that the identifier a read addressed an assessment by is not in the
+/// form an assessment is named by.
+///
+/// The whole sentence is fixed text for this error class: `assessmentId` is the input member the
+/// rule is about, and nothing of the request — in particular not the rejected value — is part of
+/// it.
+pub fn invalid_assessment_id_message() -> String {
+    "Invalid assessmentId format".to_string()
+}
+
 /// How this service states that the assessment a read addressed is none this project holds.
 ///
-/// AWS's template for a resource that was not found: the fixed text naming the kind of resource,
-/// then the identifier the request asked for — which for an assessment is the one member of its
-/// identity the rest of the request does not already name, the other members being reported as
-/// their own resources when THEY are missing.
-pub fn assessment_not_found_message(assessment_id: &str) -> String {
-    format!("Assessment not found: {assessment_id}")
+/// The sentence is fixed in full and names no identifier: the members of an assessment's identity
+/// are reported as their own resources when THEY are missing, and which identifier was asked for
+/// is the request's own, not something the answer restates.
+pub fn assessment_not_found_message() -> String {
+    "Assessment not found".to_string()
 }
 
 /// How this service states that a project holds as many assessment records as it may.
@@ -825,7 +902,7 @@ mod tests {
     fn a_run_is_due_only_once_its_instant_has_arrived() {
         let started = Instant::now();
         let mut assessment = StoredAssessment {
-            assessment_id: "a0000001-0000-4000-8000-000000000001".to_string(),
+            assessment_id: "1700000000000".to_string(),
             control_id: "PAY-1.1".to_string(),
             context: None,
             trigger: TRIGGER_USER_ACTION.to_string(),
@@ -835,6 +912,7 @@ mod tests {
             status: STATUS_IN_PROGRESS.to_string(),
             outcome_percentage: None,
             requirement_outcomes: Vec::new(),
+            result: None,
             finishes_at: Some(started + ASSESSMENT_RUN_SPAN),
         };
 

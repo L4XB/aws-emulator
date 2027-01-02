@@ -16,7 +16,7 @@
 //! * THAT a serving service's records are reported by `cloudtrail:LookupEvents` over the
 //!   assembled router — an authorization refusal and the request-id join included — is pinned by
 //!   the siblings of this family that stay, among them [`crate::iam_management_events`],
-//!   [`crate::kms_management_events`] and [`crate::cloudtrail_lambda_management_events`].
+//!   [`crate::ssm_management_events`] and [`crate::cloudtrail_s3_management_events`].
 //!
 //! Why it is empty: this one test target links every service crate of the workspace, and the
 //! x86-64 release refuses to link a binary whose code reaches further than the limit the merge

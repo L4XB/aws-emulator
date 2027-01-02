@@ -12,30 +12,27 @@
 //! resource and a different request count per row — beside reads keyed by every OTHER
 //! dimension set, which hold no datapoint of a REST api's traffic.
 //!
-//! Who holds that rule now: [`crate::apigateway_stage_request_metrics`], which states the same
-//! publication — one `Count`, one of each error counter with the published zero, one `Latency`
-//! sample and one `IntegrationLatency` sample for a request an integration answered, in that
-//! namespace under those two dimension sets — and drives it over the status class the stage
-//! answered with (a success, a client error, a server error, and a refusal the api words
-//! itself), how many requests each row drives, whether a deployed method served the request at
-//! all, which stage of the api served it, whether that stage turns
-//! `MethodSetting$metricsEnabled` on for the method, and a stage the api does not hold. Every
-//! assertion there reads the outcome back through CloudWatch's own reader too, and its second
-//! test drives the chain the series exist for: an alarm over one stage's `5XXError` crossing
-//! into `ALARM` and recording that crossing.
+//! Who holds that rule now: API Gateway's own crate, which drives what a stage publishes for
+//! each request it answered — one `Count`, one of each error counter with the published zero,
+//! one `Latency` sample and, for a request an integration answered, one `IntegrationLatency`
+//! sample, in that namespace under those two name-keyed dimension sets — and the per-method
+//! `MethodSetting$metricsEnabled` opt-in, over the services it mounts itself; and CloudWatch's
+//! own crate, which drives what its readers report of a published series and what an alarm over
+//! one does. The sibling [`crate::apigateway_stage_request_metrics`], which held the same
+//! publication in this target, is a husk beside this one for the same reason.
 //!
 //! What is knowingly given up, stated plainly rather than claimed away: the NEGATIVE half this
 //! file drove — that a read keyed by the `{ApiId, Stage}` pair an HTTP API's series use, by the
 //! id alone, or by either slot filled with the other's value holds nothing of a REST api's
 //! traffic — and the observations taken over a method whose integration really RAN, whose
 //! `IntegrationLatency` is therefore a measurement of a relayed call rather than of an answer
-//! the gateway made itself. The sibling states that sample as part of its rule and publishes the
-//! same two name-keyed sets; what no longer runs is the reading that NO other set answers.
+//! the gateway made itself.
 //!
 //! Why it is empty rather than deleted: this crate's one integration-test target links every
 //! service crate of the workspace and every router suite, and the x86-64 release refuses to
 //! link a binary whose code reaches further than the limit the merge gate measures — a binary
 //! that does not link blocks every release, and the gate refuses every fix until that reach
-//! comes down. A second driving of a rule a sibling already pins over a wider table is where
-//! the reach is bought most cheaply, which is why so many files beside this one are husks too.
-//! It asserts nothing, on purpose, and is to be removed by any change that can delete a path.
+//! comes down. A second driving of a rule the owning crate already pins over a wider table is
+//! where the reach is bought most cheaply, which is why so many files beside this one are husks
+//! too. It asserts nothing, on purpose, and is to be removed by any change that can delete a
+//! path.

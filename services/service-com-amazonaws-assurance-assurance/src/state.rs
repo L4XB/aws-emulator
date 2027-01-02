@@ -638,9 +638,12 @@ pub struct ComAmazonawsAssuranceAssuranceState {
     /// The number of environments minted so far, which the next `environmentId` is
     /// derived from.
     next_environment_seq: u64,
-    /// The number of assessment runs started so far, which the next `assessmentId` is derived
-    /// from and which orders the runs of one project ([`assessments::StoredAssessment::sequence`]).
+    /// The number of assessment runs started so far, which orders the runs of one project
+    /// ([`assessments::StoredAssessment::sequence`]).
     next_assessment_seq: u64,
+    /// The last `assessmentId` this store minted, which the next one is issued above so that two
+    /// runs of one millisecond still get identifiers of their own.
+    last_assessment_id: u64,
 }
 
 impl ComAmazonawsAssuranceAssuranceState {
@@ -705,22 +708,26 @@ impl ComAmazonawsAssuranceAssuranceState {
     /// runs of this store were started in.
     ///
     /// `AssessmentId` is `@length 1..128, @pattern ^[a-zA-Z0-9][a-zA-Z0-9\-_]*$`
-    /// (`smithy_query(query="shape",shape="AssessmentId")`), and AWS names a run with a UUID, so
-    /// the id is minted in that form from the sequence — which is what makes it unique within this
-    /// store without anything having to be scanned. The sequence is answered beside it because
-    /// "the most recent assessment of the control" (`GetControlStatusOutput$lastAssessmentId`) is
-    /// the LAST run started, a question the order settles whatever the clock reads.
-    pub fn next_assessment_identity(&mut self) -> (u64, String) {
+    /// (`smithy_query(query="shape",shape="AssessmentId")`), a pattern that admits several forms;
+    /// the form an assessment carries is the all-digit, millisecond-wide number the model's own
+    /// example of `StartAssessment` answers, and it is the only form `GetAssessment` accepts at all
+    /// ([`assessments::names_an_assessment`]). So a run is named by the millisecond instant it
+    /// started at — `started_at_millis`, the instant its record reports as `createdAt` — raised
+    /// above the last identifier this store minted when the clock has not moved since, which is
+    /// what makes every identifier of this store unique and ascending without anything having to be
+    /// scanned.
+    ///
+    /// The sequence is answered beside it because "the most recent assessment of the control"
+    /// (`GetControlStatusOutput$lastAssessmentId`) is the LAST run started, a question the order
+    /// settles whatever the clock reads.
+    pub fn next_assessment_identity(&mut self, started_at_millis: i64) -> (u64, String) {
         self.next_assessment_seq += 1;
         let sequence = self.next_assessment_seq;
-        (
-            sequence,
-            format!(
-                "a{:07x}-0000-4000-8000-{:012x}",
-                sequence & 0x0fff_ffff,
-                sequence & 0xffff_ffff_ffff
-            ),
-        )
+        let minted = u64::try_from(started_at_millis)
+            .unwrap_or_default()
+            .max(self.last_assessment_id.saturating_add(1));
+        self.last_assessment_id = minted;
+        (sequence, minted.to_string())
     }
 
     /// Mint an id for a new environment, and the ARN composed from it for `region`.
@@ -807,12 +814,18 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// Truncated so a stored timestamp survives the wire unchanged and a later read reports
 /// the same instant the create did.
 pub fn now() -> ::aws_smithy_types::DateTime {
-    let millis = ::std::time::SystemTime::now()
+    ::aws_smithy_types::DateTime::from_millis(now_millis())
+}
+
+/// That same instant as the number of milliseconds since the epoch, which is what an identifier
+/// minted from the instant a record was created is composed of
+/// ([`ComAmazonawsAssuranceAssuranceState::next_assessment_identity`]).
+pub fn now_millis() -> i64 {
+    ::std::time::SystemTime::now()
         .duration_since(::std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-        });
-    ::aws_smithy_types::DateTime::from_millis(millis)
+        })
 }
 
 /// How many projects to serve for a `ListProjects` whose `maxResults` member is

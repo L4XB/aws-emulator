@@ -275,6 +275,23 @@ const PUBLISHED_CACHE_POLICIES: &[PublishedEntry] = &[
         "Amplify cache policy for static content",
         None,
     ),
+    // The first of the pair for an origin that states its own caching directives, published
+    // WITHOUT the `Managed-` qualifier the entries above carry, and describing in a second
+    // sentence whether the query string is in the cache key.
+    //
+    // Its `-QueryStrings` companion (4cc15a8a-d715-48a4-82b8-cc0b614638fe, the entry after it) is
+    // deliberately NOT a row here: what the published listing reports for that entry's
+    // description is not to hand, so a row stating one would hold the catalogue to a sentence no
+    // listing states. Everything else that entry publishes — its name and its whole cache-key
+    // configuration — is held by [`crate::published_cache_key_parameters`], and its place by the
+    // whole-catalogue comparison below.
+    (
+        "83da9c7e-98b4-4e11-a168-04f0df8e2c65",
+        "UseOriginCacheControlHeaders",
+        "Policy for origins that return Cache-Control headers. Query strings are not included \
+         in the cache key.",
+        Some(13),
+    ),
 ];
 
 /// The published ORIGIN REQUEST policies whose description and place the catalogue states.
@@ -309,6 +326,19 @@ const PUBLISHED_ORIGIN_REQUEST_POLICIES: &[PublishedEntry] = &[
         "Managed-Elemental-MediaTailor-PersonalizedManifests",
         "Policy for Elemental MediaTailor Origin",
         Some(4),
+    ),
+    (
+        "33f36d7e-f396-46d9-90e0-52428a34d9dc",
+        "Managed-AllViewerAndCloudFrontHeaders-2022-06",
+        "Policy to forward all parameters in viewer requests and all CloudFront headers as of \
+         June 2022",
+        Some(5),
+    ),
+    (
+        "b689b0a8-53d0-40ab-baf2-68738e2966ac",
+        "Managed-AllViewerExceptHostHeader",
+        "Policy to forward all parameters in viewer requests except for the Host header",
+        Some(6),
     ),
 ];
 

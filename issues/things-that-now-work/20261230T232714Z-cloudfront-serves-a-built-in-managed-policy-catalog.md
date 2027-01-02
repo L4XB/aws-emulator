@@ -51,3 +51,30 @@ Replay of simparity-wire-aws-v1 (emulator_up=true, /__admin/health 200; 1942 ste
 2. Representative step: fixture cloudfront-catalog-list-cache-policies, step task#1 - GET /2020-05-31/cache-policy and read the summaries for ids 83da9c7e-98b4-4e11-a168-04f0df8e2c65 and 4cc15a8a-d715-48a4-82b8-cc0b614638fe: their Name carries a 'Managed-' prefix AWS does not use and their Comment/HeadersConfig/CookiesConfig are a different policy's configuration.
 3. cloudfront-catalog-list-origin-request-policies#task#1 - GET /2020-05-31/origin-request-policy and read OriginRequestPolicyList.Quantity: it is 7 where AWS returns 8, and the summary for id 33f36d7e-f396-46d9-90e0-52428a34d9dc has the wrong Comment text and lower-cased CloudFront-* header names.
 4. Compare only the catalog fields (ids, names, comments, header sets, quantity); LastModifiedTime is per-run.
+
+## Resolution
+
+Fixed, in the published catalogues the cloudfront crate's `state.rs` holds:
+
+- the two cache-policy entries for an origin that returns its own caching directives are served
+  under the names the published catalogue states for their ids — without the `Managed-` qualifier
+  this service had composed for them — keyed on the five cross-origin and method-override headers
+  that catalogue states, on every cookie, and on the query string only in the `-QueryStrings`
+  entry. The first entry's description is the published one; cache position 13 now replays clean;
+- the published origin-request entry for all viewer parameters and CloudFront's own headers states
+  the published description and every one of its 21 header names in the canonical form CloudFront
+  writes its namespace in, so a read of that entry reports the spelling the published catalogue
+  states rather than a normalised one. Origin-request position 5 now replays clean.
+
+Still open, carried by this report rather than closed:
+
+- the description of the `-QueryStrings` cache entry (cache position 14). The entry now states the
+  published sibling's sentence with the negation dropped — the one thing that differs between the
+  two — because the sentence the service publishes for that entry is quoted in no report and is in
+  no model; every other field of it is the published one;
+- the EIGHTH managed origin request policy, and with it `OriginRequestPolicyList.Quantity` 8. No
+  report quotes that entry's identifier, name or configuration, and no rule of the service produces
+  them, so adding it would mean minting a UUID and writing a guessed name and description into the
+  catalogue as if they were AWS's.
+
+Both are left as they are until the published values are available.

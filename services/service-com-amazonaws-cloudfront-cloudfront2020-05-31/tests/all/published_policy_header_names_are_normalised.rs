@@ -7,20 +7,21 @@
 //! client takes.
 //!
 //! The rule under test: a policy Amazon Web Services published is AWS's own configuration
-//! document, served back as it stands, and EVERY entry of the published origin-request-policy
-//! catalogue states the headers it forwards in the NORMALISED form of an HTTP field name —
-//! lowercase — so a client that compares a published policy's forwarded-header list byte for byte
-//! reads the same spelling the service reports, whichever read answers it. The names themselves
-//! are the ones the published catalogue states; what this suite holds them to is their SPELLING,
-//! which is why it asserts over every entry of the catalogue rather than over a chosen few. The
-//! published CACHE policies, whose Amplify family states its cache-key headers in the canonical
-//! casing instead, are [`crate::published_policy_header_names`]'s.
+//! document, served back as it stands, and every entry of the published origin-request-policy
+//! catalogue states the headers it forwards OF THE VIEWER'S REQUEST in the NORMALISED form of an
+//! HTTP field name — lowercase — so a client that compares a published policy's forwarded-header
+//! list byte for byte reads the same spelling the service reports, whichever read answers it. The
+//! names themselves are the ones the published catalogue states; what this suite holds them to is
+//! their SPELLING, which is why it asserts over every entry of the catalogue rather than over a
+//! chosen few. The headers CLOUDFRONT adds of its own are the other half of the rule: those are
+//! stated in the canonical form CloudFront writes its namespace in, which is
+//! [`crate::published_policy_header_names`]'s, as are the published CACHE policies whose Amplify
+//! family states its cache-key headers in the canonical casing.
 //!
 //! The rows differ along what the rule generalises over: the header behaviour that carries a list
-//! (`whitelist`, `allViewerAndWhitelistCloudFront`, `allExcept`), the length of the list (one
-//! name, a few, every CloudFront header a policy names) and the reader the list is read back
-//! through (the listing and the single-policy read). The spelled-out table below covers entries
-//! the issue that prompted this suite did not cite.
+//! of viewer headers (`whitelist`, `allExcept`), the length of the list (one name, a few) and the
+//! reader the list is read back through (the listing and the single-policy read). The spelled-out
+//! table below covers entries the issue that prompted this suite did not cite.
 //!
 //! Source of the table: the CloudFront Developer Guide's list of managed origin request policies
 //! ("Using the managed origin request policies") and the catalogue a recorded
@@ -32,7 +33,9 @@
 //! The wire harness is the one [`crate::distribution_lifecycle`] builds, and the catalogue
 //! readers are the ones [`crate::published_policy_header_names`] shares.
 
-use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::MANAGED_ORIGIN_REQUEST_POLICIES;
+use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
+    is_cloudfront_header, MANAGED_ORIGIN_REQUEST_POLICIES,
+};
 
 use crate::distribution_lifecycle::emulator;
 use crate::published_policy_header_names::{get_listing, header_names, is_field_name};
@@ -56,7 +59,8 @@ const PUBLISHED_HEADER_LISTS: &[(&str, &[&str])] = &[
 ];
 
 /// Every header name the published origin-request-policy catalogue states is a well-formed HTTP
-/// field name in the normalised form, as the state the listings read reports it.
+/// field name, and every one of them naming a header of the VIEWER's request is in the normalised
+/// form, as the state the listings read reports it.
 #[tokio::test]
 async fn every_published_origin_request_policy_names_its_headers_in_the_normalised_form() {
     for managed in MANAGED_ORIGIN_REQUEST_POLICIES {
@@ -66,6 +70,13 @@ async fn every_published_origin_request_policy_names_its_headers_in_the_normalis
                 "case {}: expected a well-formed HTTP field name, got {header:?}",
                 managed.name
             );
+            if is_cloudfront_header(header) {
+                // A header CloudFront adds of its own is stated in CloudFront's own casing, and
+                // the exact list and spelling of those is asserted by
+                // [`crate::published_policy_header_names`] — which is the check that replaces
+                // this one for them, so the exemption cannot widen without coverage.
+                continue;
+            }
             assert_eq!(
                 *header,
                 header.to_ascii_lowercase(),
@@ -76,7 +87,7 @@ async fn every_published_origin_request_policy_names_its_headers_in_the_normalis
     }
 }
 
-/// The listing that serves the published catalogue reports every header name in that same
+/// The listing that serves the published catalogue reports every viewer-header name in that same
 /// normalised form, over the wire.
 #[tokio::test]
 async fn a_published_catalogue_listing_reports_normalised_header_names() {
@@ -95,7 +106,7 @@ async fn a_published_catalogue_listing_reports_normalised_header_names() {
         "case the published origin request policies: expected the catalogue to name headers, got {}",
         listed.raw
     );
-    for name in &names {
+    for name in names.iter().filter(|name| !is_cloudfront_header(name)) {
         assert_eq!(
             name,
             &name.to_ascii_lowercase(),

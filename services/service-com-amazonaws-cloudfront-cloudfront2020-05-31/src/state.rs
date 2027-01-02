@@ -3522,10 +3522,22 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         query_string_behavior: "whitelist",
         query_strings: &["dpl"],
     },
+    // The pair for an origin that states its own caching directives, published WITHOUT the
+    // `Managed-` qualifier every entry above carries: a published name is AWS's own text, so
+    // each entry states the name as the catalogue publishes it rather than one composed from a
+    // shared prefix.
+    //
+    // Both key on the cross-origin and method-override headers a request of this kind varies
+    // on, and on every cookie, and they differ only in whether the query string is in the cache
+    // key — which each description states in a second sentence. The first entry's description is
+    // the one a recorded managed listing reports for it word for word; the second's states the
+    // same clause with the negation dropped, the one thing that differs between the two, since
+    // what the listing reports for that entry is not to hand.
     ManagedCachePolicy {
         id: "83da9c7e-98b4-4e11-a168-04f0df8e2c65",
-        name: "Managed-UseOriginCacheControlHeaders",
-        comment: "Policy for an origin that returns Cache-Control headers",
+        name: "UseOriginCacheControlHeaders",
+        comment: "Policy for origins that return Cache-Control headers. Query strings are not \
+                  included in the cache key.",
         min_ttl: 0,
         default_ttl: 0,
         max_ttl: 31_536_000,
@@ -3533,20 +3545,22 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         brotli: true,
         header_behavior: "whitelist",
         headers: &[
+            "x-method-override",
             "origin",
-            "access-control-request-headers",
-            "access-control-request-method",
+            "host",
+            "x-http-method",
+            "x-http-method-override",
         ],
-        cookie_behavior: "none",
+        cookie_behavior: "all",
         cookies: &[],
         query_string_behavior: "none",
         query_strings: &[],
     },
     ManagedCachePolicy {
         id: "4cc15a8a-d715-48a4-82b8-cc0b614638fe",
-        name: "Managed-UseOriginCacheControlHeaders-QueryStrings",
-        comment: "Policy for an origin that returns Cache-Control headers and serves \
-                  different objects for different query strings",
+        name: "UseOriginCacheControlHeaders-QueryStrings",
+        comment: "Policy for origins that return Cache-Control headers. Query strings are \
+                  included in the cache key.",
         min_ttl: 0,
         default_ttl: 0,
         max_ttl: 31_536_000,
@@ -3554,11 +3568,13 @@ pub const MANAGED_CACHE_POLICIES: &[ManagedCachePolicy] = &[
         brotli: true,
         header_behavior: "whitelist",
         headers: &[
+            "x-method-override",
             "origin",
-            "access-control-request-headers",
-            "access-control-request-method",
+            "host",
+            "x-http-method",
+            "x-http-method-override",
         ],
-        cookie_behavior: "none",
+        cookie_behavior: "all",
         cookies: &[],
         query_string_behavior: "all",
         query_strings: &[],
@@ -3631,8 +3647,11 @@ pub struct ManagedOriginRequestPolicy {
     /// A value of `OriginRequestPolicyHeaderBehavior`.
     pub header_behavior: &'static str,
     /// The headers the behaviour names, when it names a list, each spelled the way the
-    /// service reports a published policy's header list: LOWERCASE, the normalised form of
-    /// an HTTP field name.
+    /// published catalogue states it for THIS policy: a published configuration is AWS's own
+    /// document, served back as it stands, so the spelling is per entry rather than
+    /// normalised — a header CLOUDFRONT itself adds is stated in the canonical form CloudFront
+    /// writes its own namespace in (`CloudFront-Viewer-Country`), a header of the VIEWER's
+    /// request in the normalised lower case (`user-agent`).
     pub headers: &'static [&'static str],
     /// A value of `OriginRequestPolicyCookieBehavior`.
     pub cookie_behavior: &'static str,
@@ -3771,30 +3790,33 @@ pub const MANAGED_ORIGIN_REQUEST_POLICIES: &[ManagedOriginRequestPolicy] = &[
         id: "33f36d7e-f396-46d9-90e0-52428a34d9dc",
         name: "Managed-AllViewerAndCloudFrontHeaders-2022-06",
         comment: "Policy to forward all parameters in viewer requests and all CloudFront \
-                  headers added through 2022-06",
+                  headers as of June 2022",
         header_behavior: "allViewerAndWhitelistCloudFront",
+        // The headers CloudFront adds of its own, each in the canonical form CloudFront writes
+        // its namespace in — the acronyms it carries (`ASN`, `IOS`, `SmartTV`, `TLS`) spelled
+        // as the service spells them.
         headers: &[
-            "cloudfront-forwarded-proto",
-            "cloudfront-is-android-viewer",
-            "cloudfront-is-desktop-viewer",
-            "cloudfront-is-ios-viewer",
-            "cloudfront-is-mobile-viewer",
-            "cloudfront-is-smarttv-viewer",
-            "cloudfront-is-tablet-viewer",
-            "cloudfront-viewer-address",
-            "cloudfront-viewer-asn",
-            "cloudfront-viewer-city",
-            "cloudfront-viewer-country",
-            "cloudfront-viewer-country-name",
-            "cloudfront-viewer-country-region",
-            "cloudfront-viewer-country-region-name",
-            "cloudfront-viewer-http-version",
-            "cloudfront-viewer-latitude",
-            "cloudfront-viewer-longitude",
-            "cloudfront-viewer-metro-code",
-            "cloudfront-viewer-postal-code",
-            "cloudfront-viewer-time-zone",
-            "cloudfront-viewer-tls",
+            "CloudFront-Forwarded-Proto",
+            "CloudFront-Is-Android-Viewer",
+            "CloudFront-Is-Desktop-Viewer",
+            "CloudFront-Is-IOS-Viewer",
+            "CloudFront-Is-Mobile-Viewer",
+            "CloudFront-Is-SmartTV-Viewer",
+            "CloudFront-Is-Tablet-Viewer",
+            "CloudFront-Viewer-Address",
+            "CloudFront-Viewer-ASN",
+            "CloudFront-Viewer-City",
+            "CloudFront-Viewer-Country",
+            "CloudFront-Viewer-Country-Name",
+            "CloudFront-Viewer-Country-Region",
+            "CloudFront-Viewer-Country-Region-Name",
+            "CloudFront-Viewer-Http-Version",
+            "CloudFront-Viewer-Latitude",
+            "CloudFront-Viewer-Longitude",
+            "CloudFront-Viewer-Metro-Code",
+            "CloudFront-Viewer-Postal-Code",
+            "CloudFront-Viewer-Time-Zone",
+            "CloudFront-Viewer-TLS",
         ],
         cookie_behavior: "all",
         cookies: &[],

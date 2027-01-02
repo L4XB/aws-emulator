@@ -69,8 +69,8 @@ pub struct Page<Item> {
 /// Why a presented `NextToken` names no position in the view it was presented to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageRefusal {
-    /// No cursor could be read out of the token at all: one of the three steps of
-    /// unwrapping it failed ([`NextTokenRefusal`]), which is the pagination-token refusal
+    /// No cursor could be read out of the token at all: one of the steps of unwrapping it
+    /// failed ([`NextTokenRefusal`]), which is the pagination-token refusal
     /// ([`super::pagination_token_exception`]) rather than anything about the view.
     Unresolvable(NextTokenRefusal),
     /// A cursor WAS read, and the token was issued for ANOTHER view of this listing: the
@@ -407,8 +407,18 @@ mod tests {
         // A value no store sealed: no cursor at all, reported as the step that failed.
         for (case, token, refusal) in [
             (
-                "not the token encoding",
+                "characters outside the token encoding",
                 "!!!!",
+                NextTokenRefusal::Decoding,
+            ),
+            (
+                "a length no whole base64 group comes out of",
+                "A",
+                NextTokenRefusal::Decoding,
+            ),
+            (
+                "a decoded value too short to carry a schema version",
+                "AA==",
                 NextTokenRefusal::NoSchemaVersion,
             ),
             (
@@ -422,6 +432,94 @@ mod tests {
                 Err(PageRefusal::Unresolvable(refusal)),
                 "case {case}: expected the pagination-token refusal"
             );
+        }
+    }
+
+    /// RULE: every paginated listing refuses a `NextToken` it reads no cursor out of with
+    /// one sentence — the operation the token was presented to, then the STEP of reading it
+    /// back that failed — and a value nothing decodes out of at all failed at the DECODE,
+    /// which is what its refusal states, distinct from a value that DID decode and carried no
+    /// schema version, one under a foreign envelope, and one whose sealed payload does not
+    /// open. The token itself never travels in the sentence.
+    ///
+    /// The rows differ along the FORM of the presented value — characters outside the
+    /// encoding, a length no whole group comes out of, caller-assembled text, a decoded value
+    /// shorter than the schema version, a foreign envelope, and an issued token altered on
+    /// the way back — and each is put to two different operations, so a sentence written for
+    /// one operation or one form cannot pass.
+    #[test]
+    fn the_step_of_reading_a_token_back_that_failed_is_what_the_refusal_states() {
+        let key = key();
+        let view: Vec<&str> = vec!["a", "b", "c"];
+        let first = page_of(&view, &identity(), 1, key, None, "row", |row| row)
+            .unwrap_or_else(|refusal| panic!("expected a first page, got {refusal:?}"));
+        let issued = first
+            .next_token
+            .clone()
+            .unwrap_or_else(|| panic!("a partial view hands out a NextToken, got {first:?}"));
+        // The issued token with its last eight characters replaced: still the encoding, at
+        // the same length and under this service's own envelope, so only the sealed payload
+        // behind it fails to open.
+        let altered = format!("{}AAAAAAAA", &issued[..issued.len() - 8]);
+
+        // (case, the value presented, the reason clause the refusal owes it)
+        let rows: Vec<(&str, String, &str)> = vec![
+            (
+                "characters outside the token encoding",
+                "not a token!".to_string(),
+                "decoding error; possible tampering detected",
+            ),
+            (
+                "a length no whole base64 group comes out of",
+                "A".to_string(),
+                "decoding error; possible tampering detected",
+            ),
+            (
+                "caller-assembled text whose length leaves a lone character",
+                "unissued-00000000000000000000000000000000".to_string(),
+                "decoding error; possible tampering detected",
+            ),
+            (
+                // base64 of the single byte 0x00: one byte short of a schema version.
+                "a decoded value too short to carry a schema version",
+                "AA==".to_string(),
+                "invalid payload (no encryption schema version)",
+            ),
+            (
+                // base64 of the three bytes `zzz`, whose leading two read as 0x7a7a.
+                "an envelope schema this service never issues",
+                "enp6".to_string(),
+                "invalid payload wrapping schema 31354",
+            ),
+            (
+                "a token this service issued, with its tail altered",
+                altered,
+                "decryption error",
+            ),
+        ];
+
+        for (case, token, reason) in &rows {
+            for operation in ["ListChannelBans", "ListSubChannels"] {
+                let refusal = page_of(&view, &identity(), 1, key, Some(token), "row", |row| row)
+                    .err()
+                    .unwrap_or_else(|| panic!("case {case:?}: expected a refusal for {token:?}"));
+                let PageRefusal::Unresolvable(refusal) = refusal else {
+                    panic!("case {case:?}: expected the pagination-token refusal, got {refusal:?}");
+                };
+                let stated = crate::state::pagination_token_exception(operation, &refusal);
+                let expected = format!(
+                    "Pagination token exception in operation '{operation}': {reason}"
+                );
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?} at {operation}: expected {expected:?}, got {stated:?}"
+                );
+                assert!(
+                    !stated.contains(token.as_str()),
+                    "case {case:?} at {operation}: the token itself must not travel in the \
+                     sentence, got {stated:?}"
+                );
+            }
         }
     }
 

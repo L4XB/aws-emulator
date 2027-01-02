@@ -20,9 +20,9 @@
 //!   order nor a sorted one;
 //! * a value the boundary WITHHELD (a `@sensitive` member's) keeps a clause naming the member
 //!   and the requirement alone;
-//! * a `NextToken` carrying no encryption schema version at all is refused as that, and not
-//!   as a payload whose version names an envelope this service never issues or as one it did
-//!   not seal.
+//! * a `NextToken` nothing can be decoded out of at all is refused as a failed decode, and
+//!   not as a decoded payload carrying no schema version, one whose version names an envelope
+//!   this service never issues, or one it did not seal.
 //!
 //! Every case drives real HTTP through the production router — restJson1 both ways — and each
 //! table spans what its rule generalises over: the operation, the binding the member takes
@@ -420,13 +420,14 @@ async fn a_sensitive_members_clause_states_no_value() {
 }
 
 /// RULE: a `NextToken` this service cannot read a cursor out of is refused with the step it
-/// failed at, named as a function of the token presented: a value carrying no encryption
-/// schema version at all, one whose version names an envelope this service never issues, and
-/// a payload this store did not seal are three different refusals.
+/// failed at, named as a function of the token presented: a value nothing decodes out of at
+/// all, a decoded value carrying no encryption schema version, one whose version names an
+/// envelope this service never issues, and a payload this store did not seal are four
+/// different refusals.
 ///
-/// The rows span the three steps and the shapes a token arrives in — text outside the token
-/// encoding, a value too short to hold the version, a value whose version is another one, and
-/// an issued token altered on the way back.
+/// The rows span those steps and the shapes a token arrives in — text whose length leaves it
+/// outside the token encoding, a value too short to hold the version, a value whose version is
+/// another one, and an issued token altered on the way back.
 #[tokio::test]
 async fn an_unreadable_pagination_token_names_the_step_it_failed_at() {
     let emulator = Emulator::new();
@@ -471,7 +472,7 @@ async fn an_unreadable_pagination_token_names_the_step_it_failed_at() {
         (
             "text that is not the token encoding at all",
             "unissued-00000000000000000000000000000000",
-            "invalid payload (no encryption schema version)",
+            "decoding error; possible tampering detected",
         ),
         (
             // base64 of the single byte 0x00: too short to hold the version.

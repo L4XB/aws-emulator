@@ -3383,16 +3383,19 @@ pub fn sub_channels_unserved<E>(operation: &str) -> crate::scaffolded::Scaffolde
 
 /// Why a `NextToken` yielded no cursor — the REASON the refusal below names.
 ///
-/// A continuation token is a wrapped payload: the version of the encryption schema it was
-/// written under opens the wrapper, that version says how the payload behind it is read, and
-/// only then is the payload itself unsealed. A token fails at exactly one of those three
-/// steps, and which one it failed at is what the refusal reports — a function of the token
-/// presented, never of the rest of the request.
+/// A continuation token is a wrapped payload: the value is first DECODED back to the bytes it
+/// carries, the version of the encryption schema those bytes open with says how the payload
+/// behind it is read, and only then is the payload itself unsealed. A token fails at exactly
+/// one of those steps, and which one it failed at is what the refusal reports — a function of
+/// the token presented, never of the rest of the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NextTokenRefusal {
-    /// The value carries no encryption schema version at all: it is not the token encoding,
-    /// or it is too short to hold the version the wrapper opens with, so there is nothing to
-    /// say which envelope the payload behind it was written under.
+    /// The value does not DECODE at all: its characters, or the number of them, are not ones
+    /// a continuation token is written in, so no bytes come back out of it and nothing of the
+    /// wrapper behind them can be read.
+    Decoding,
+    /// The value decoded, and yielded fewer bytes than the encryption schema version takes,
+    /// so there is nothing to say which envelope the payload behind it was written under.
     NoSchemaVersion,
     /// The wrapper decoded, and names an envelope schema this service does not issue
     /// tokens under: the schema number the token itself carries, read as the SIGNED 16-bit
@@ -3409,12 +3412,21 @@ impl NextTokenRefusal {
     #[must_use]
     pub fn reason(&self) -> String {
         match self {
+            Self::Decoding => DECODING_REASON.to_string(),
             Self::NoSchemaVersion => "invalid payload (no encryption schema version)".to_string(),
             Self::WrappingSchema(schema) => format!("invalid payload wrapping schema {schema}"),
             Self::Decryption => "decryption error".to_string(),
         }
     }
 }
+
+/// The reason clause a `NextToken` nothing decodes out of carries
+/// ([`NextTokenRefusal::Decoding`]).
+///
+/// A value that yields no bytes at all is a value this service cannot have issued in that
+/// form — the decode itself is what failed — so the refusal states the failed decode and the
+/// meddling it cannot be told apart from, rather than a field of a wrapper it never read.
+const DECODING_REASON: &str = "decoding error; possible tampering detected";
 
 /// The `Message` a `NextToken` this service cannot resolve is refused with, beside HTTP 400
 /// `ValidationException`.
@@ -3547,19 +3559,19 @@ pub fn encode_next_token(key: ::service_common::page_tokens::PageTokenKey, curso
 
 /// The cursor inside a `NextToken`, or WHY the token yielded none.
 ///
-/// The three failures are the three steps of unwrapping it, and each is reported as its
-/// own [`NextTokenRefusal`]: a value carrying no encryption schema version at all (one whose
-/// characters are not the token encoding, or one too short to hold the version), a value
-/// wrapped under a version this service does not issue, and a payload this store's key did
-/// not seal — which is what an issued token altered on the way back comes out as.
+/// The failures are the steps of unwrapping it, and each is reported as its own
+/// [`NextTokenRefusal`]: a value nothing decodes out of at all (one whose characters, or the
+/// number of them, are not the token encoding), a decoded value carrying fewer bytes than the
+/// schema version takes, a value wrapped under a version this service does not issue, and a
+/// payload this store's key did not seal — which is what an issued token altered on the way
+/// back comes out as.
 pub fn decode_next_token(
     key: ::service_common::page_tokens::PageTokenKey,
     token: &str,
 ) -> Result<String, NextTokenRefusal> {
-    let wrapped = decode_token_bytes(token).ok_or(NextTokenRefusal::NoSchemaVersion)?;
-    // A value too short to carry an envelope id carries no schema version either, which is
-    // the same failure as one that does not decode: neither names the envelope its payload
-    // would have to be read under.
+    let wrapped = decode_token_bytes(token).ok_or(NextTokenRefusal::Decoding)?;
+    // A decoded value too short to carry an envelope id names no envelope its payload could
+    // be read under, which is the failure the version field's absence is reported as.
     let (envelope, payload) = wrapped
         .split_at_checked(NEXT_TOKEN_SCHEMA_BYTES)
         .ok_or(NextTokenRefusal::NoSchemaVersion)?;
@@ -3582,8 +3594,8 @@ pub fn decode_next_token(
 /// one a client re-encoded, still yields the bytes it was issued as — and a
 /// caller-assembled value made of those characters yields the bytes it spells, which the
 /// envelope schema those bytes name is then reported on, rather than being answered as a
-/// value that could not be read at all. Only a value carrying a character outside the
-/// alphabet is that.
+/// value that could not be read at all. A value carrying a character outside the alphabet,
+/// and one whose length leaves a group no octet comes out of, are that.
 fn decode_token_bytes(token: &str) -> Option<Vec<u8>> {
     let normalized: String = token
         .chars()

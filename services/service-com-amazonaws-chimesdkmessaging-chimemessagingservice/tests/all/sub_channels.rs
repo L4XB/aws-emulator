@@ -857,13 +857,13 @@ async fn the_sub_channel_listing_pages_in_a_stable_order_under_its_own_tokens() 
         .to_string();
     let altered = format!("{}AAAAAAAA", &issued[..issued.len() - 8]);
 
-    // (case, the token the request carries, the reason the refusal owes it) — the three
-    // steps of reading a token back, as this service words each one.
+    // (case, the token the request carries, the reason the refusal owes it) — the steps of
+    // reading a token back, as this service words each one.
     let unissued: [(&str, &str, &str); 4] = [
         (
             "text that is not a token encoding at all",
             "unissued-00000000000000000000000000000000",
-            "invalid payload (no encryption schema version)",
+            "decoding error; possible tampering detected",
         ),
         (
             "a token too short to carry a schema version",

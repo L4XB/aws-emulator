@@ -1773,10 +1773,11 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
     let rows: Vec<(&str, String, String)> = vec![
         (
             // The reader accepts both of base64's alphabets and does not require the
-            // padding, so only a character outside the alphabet makes a value unreadable.
+            // padding, so a value carrying a character outside the alphabet — like one whose
+            // length leaves a lone character — is one nothing decodes out of at all.
             "text carrying characters outside the token encoding",
             "not a token!".to_string(),
-            "invalid payload (no encryption schema version)".to_string(),
+            "decoding error; possible tampering detected".to_string(),
         ),
         (
             "a token too short to carry a schema version",

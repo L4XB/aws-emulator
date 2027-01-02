@@ -667,7 +667,7 @@ async fn a_next_token_this_store_did_not_issue_is_refused() {
         (
             "characters that are not the token encoding at all",
             "not a token!".to_string(),
-            "invalid payload (no encryption schema version)",
+            "decoding error; possible tampering detected",
         ),
         (
             "a payload another store sealed",

@@ -1097,9 +1097,13 @@ fn token_exception(operation: &str, reason: &str) -> String {
     format!("Pagination token exception in operation '{operation}': {reason}")
 }
 
-/// The reason clause a token carrying no encryption schema version at all is refused with —
-/// one whose characters are not the token encoding, or one too short to hold the version.
-const DECODING_REASON: &str = "invalid payload (no encryption schema version)";
+/// The reason clause a value nothing decodes out of at all is refused with — one whose
+/// characters are not the token encoding, or whose length leaves a group no octet comes out
+/// of.
+const DECODING_REASON: &str = "decoding error; possible tampering detected";
+/// The reason clause a value that DID decode, to fewer bytes than the schema version takes,
+/// is refused with.
+const NO_SCHEMA_VERSION_REASON: &str = "invalid payload (no encryption schema version)";
 /// The reason clause a token whose sealed payload does not open is refused with.
 const DECRYPTION_REASON: &str = "decryption error";
 
@@ -1240,7 +1244,7 @@ async fn an_unusable_next_token_is_refused_with_the_pagination_token_exception()
             "a token too short to carry an envelope id",
             // base64 of the single byte 0x00.
             "AA==",
-            DECODING_REASON,
+            NO_SCHEMA_VERSION_REASON,
         ),
         (
             "a token wrapped under an envelope schema this service never issues",

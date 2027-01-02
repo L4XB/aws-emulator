@@ -161,21 +161,6 @@ impl Plane {
         }
     }
 
-    /// How a request narrows this plane's search outside the query, for the sentence a
-    /// field that cannot be filtered on earns. `SearchEvents` takes both: "Use the
-    /// top-level `actorId` and `sessionIds`"; `SearchMemories` takes only the actor, and
-    /// "Searching memories doesn't filter by session".
-    fn narrowing(self) -> &'static str {
-        match self {
-            Self::Events => {
-                "Use the top-level actorId and sessionIds to filter by actor and session."
-            }
-            Self::Memories => {
-                "Use the top-level actorId to filter by actor. Searching memories doesn't \
-                 filter by session."
-            }
-        }
-    }
 }
 
 /// The field a query clause names, resolved against the fields a search can see.
@@ -603,14 +588,28 @@ fn malformed(message: impl Into<String>) -> ValidationException {
     refuse_query(message, "malformedQueryBody")
 }
 
-/// The refusal for a field a search can see but cannot filter on.
-fn non_filterable(field: &str, plane: Plane) -> ValidationException {
+/// The refusal for an actor or session field a search can see but can neither filter nor
+/// sort on. One wording covers BOTH placements: the field is refused for the same reason
+/// wherever a request referenced it, and a caller scopes by actor or session with the
+/// top-level parameters instead.
+fn non_filterable_message(field: &str) -> String {
+    format!(
+        "Field '{field}' cannot be referenced from within query or sort; scope by actor or \
+         session with the top-level actorId / sessionIds parameters instead."
+    )
+}
+
+/// That refusal, naming the `query` member a clause referenced the field from.
+fn non_filterable(field: &str) -> ValidationException {
+    refuse_query(non_filterable_message(field), "nonFilterableField")
+}
+
+/// The refusal a list of values past the bound that applies to it earns: how many values
+/// the request listed, and the bound it is held to.
+fn terms_list_too_large(count: usize, limit: usize) -> ValidationException {
     refuse_query(
-        format!(
-            "The field {field} can't be used in a query. {}",
-            plane.narrowing()
-        ),
-        "nonFilterableField",
+        format!("terms list has {count} values; at most {limit} are allowed."),
+        "queryBodyTooLarge",
     )
 }
 
@@ -766,9 +765,7 @@ fn parse_field(name: &str, plane: Plane) -> Result<Field, ValidationException> {
     match name {
         "system_metadata.created_at" => Ok(Field::CreatedAt),
         "system_metadata.updated_at" => Ok(Field::UpdatedAt),
-        "system_metadata.actor_id" | "system_metadata.session_id" => {
-            Err(non_filterable(name, plane))
-        }
+        "system_metadata.actor_id" | "system_metadata.session_id" => Err(non_filterable(name)),
         other => match other.strip_prefix("metadata.") {
             Some(key) if !key.is_empty() => Ok(Field::Metadata(key.to_string())),
             _ => {
@@ -1039,27 +1036,13 @@ fn collect_values(
     plane: Plane,
 ) -> Result<Vec<String>, ValidationException> {
     if items.len() > MAX_TERMS_VALUES {
-        return Err(refuse_query(
-            format!(
-                "A {query_type} query takes at most {MAX_TERMS_VALUES} values, but this one \
-                 carries {}.",
-                items.len()
-            ),
-            "queryBodyTooLarge",
-        ));
+        return Err(terms_list_too_large(items.len(), MAX_TERMS_VALUES));
     }
     // The tighter bound is `SearchEvents`'s own: "A `terms` clause on `event_ids` can list
     // up to 10 event IDs." Nothing bounds a search of memories by ID that way, so only the
     // general values bound above applies there.
     if plane == Plane::Events && *field == Field::Ids && items.len() > MAX_EVENT_ID_TERMS {
-        return Err(refuse_query(
-            format!(
-                "A {query_type} query on event_ids lists at most {MAX_EVENT_ID_TERMS} event \
-                 IDs, but this one lists {}.",
-                items.len()
-            ),
-            "queryBodyTooLarge",
-        ));
+        return Err(terms_list_too_large(items.len(), MAX_EVENT_ID_TERMS));
     }
     items
         .iter()
@@ -1587,7 +1570,7 @@ fn parse_sort_field(name: &str) -> Result<SortField, ValidationException> {
         "system_metadata.created_at" => Ok(SortField::CreatedAt),
         "system_metadata.updated_at" => Ok(SortField::UpdatedAt),
         "system_metadata.actor_id" | "system_metadata.session_id" => Err(refuse_sort(
-            format!("The field {name} can't be used to sort."),
+            non_filterable_message(name),
             "nonFilterableField",
         )),
         other => Err(refuse_sort(

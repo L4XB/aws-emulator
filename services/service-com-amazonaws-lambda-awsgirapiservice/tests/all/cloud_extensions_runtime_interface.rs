@@ -44,7 +44,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::event_source_mapping_role_access::given_role;
+use crate::event_source_mapping_role_access::{element, given_role, iam};
 use crate::event_source_mappings::{await_function_active, call, router_on};
 use crate::invoke_request_id::one_invocation_stream_at_a_time;
 use crate::synchronous_invoke_run::package;
@@ -198,6 +198,44 @@ def _signed(headers, method, path, signed_body, region):
     return headers
 
 
+def _through_the_sdk(event, region, url):
+    """The same read, made by an SDK CLIENT built with the interface's own endpoint.
+
+    Every AWS SDK sends the calls of a client built with an endpoint to THAT endpoint, so this
+    is how a handler reaches the extension without building or signing a request itself. The
+    answer is reported in the same two fields the request above reports, so one reader serves
+    both: the document a served call carries, and the class and sentence of a refusal.
+    """
+    import boto3
+    from botocore.exceptions import ClientError
+
+    answered = {"profile": os.environ.get("AWS_CLOUDEXTENSIONS_PROFILE", "")}
+    client = boto3.client("ssm", region_name=region, endpoint_url=url)
+    try:
+        if event.get("target") == "GetParameters":
+            read = client.get_parameters(Names=event["body"]["Names"])
+        else:
+            read = client.get_parameter(Name=event["body"]["Name"])
+        answered["served"] = True
+        answered["status"] = read["ResponseMetadata"]["HTTPStatusCode"]
+        read.pop("ResponseMetadata", None)
+        answered["body"] = json.dumps(read, default=str)
+    except ClientError as refused:
+        answered["served"] = False
+        answered["status"] = refused.response["ResponseMetadata"]["HTTPStatusCode"]
+        answered["body"] = json.dumps(
+            {
+                "__type": refused.response["Error"]["Code"],
+                "message": refused.response["Error"]["Message"],
+            }
+        )
+    except Exception as failed:
+        answered["served"] = False
+        answered["error"] = type(failed).__name__
+        answered["message"] = str(failed)
+    return answered
+
+
 def lambda_handler(event, context):
     region = os.environ.get("AWS_REGION", "us-east-1")
     host = "%s:%d" % (event.get("host", "localhost"), PORT)
@@ -205,6 +243,8 @@ def lambda_handler(event, context):
     sent_body = json.dumps(event.get("body", {})).encode("utf-8")
     signed_body = json.dumps(event.get("signed_body", event.get("body", {}))).encode("utf-8")
     url = "http://%s%s" % (host, path)
+    if event.get("sdk_client"):
+        return _through_the_sdk(event, region, url)
     headers = {
         "Content-Type": CONTENT_TYPE,
         "Host": host,
@@ -336,12 +376,14 @@ async fn cloud_extensions(
 
 /// Create the profile `name`, with `defaults` as its `extensionDefaults` where the row states
 /// any, and bind the Parameter Store extension to it with the capability its reads need
-/// approved. Answers the profile's name, which is what a function's environment carries.
+/// approved — under `execution_role` as the entry's `executionRole` where the row states one.
+/// Answers the profile's name, which is what a function's environment carries.
 async fn given_profile(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
     defaults: Option<Value>,
+    execution_role: Option<&str>,
 ) -> String {
     let mut input = json!({ "name": name });
     if let Some(defaults) = defaults {
@@ -352,14 +394,18 @@ async fn given_profile(
         status, 201,
         "case {case:?}: expected CreateProfile {name:?} to answer 201, got {status}: {created}"
     );
+    let mut entry = json!({
+        "extensionIdentifier": PARAMETER_STORE_EXTENSION,
+        "approve": [PARAMETER_STORE_CAPABILITY],
+    });
+    if let Some(role) = execution_role {
+        entry["executionRole"] = json!(role);
+    }
     let (status, entry) = cloud_extensions(
         router,
         "POST",
         &format!("/profiles/{name}/entries"),
-        Some(&json!({
-            "extensionIdentifier": PARAMETER_STORE_EXTENSION,
-            "approve": [PARAMETER_STORE_CAPABILITY],
-        })),
+        Some(&entry),
     )
     .await;
     assert_eq!(
@@ -563,7 +609,7 @@ async fn the_interface_serves_the_calls_the_profile_approves_to_the_clients_it_a
         }])),
     )
     .await;
-    let profile = given_profile(&router, setup, "cxsigned", None).await;
+    let profile = given_profile(&router, setup, "cxsigned", None, None).await;
     let layer_arn = runtime_layer_arn(&router, setup).await;
     let function = "cx-interface-probe";
     given_function(
@@ -866,6 +912,7 @@ async fn a_profile_that_authenticates_no_client_serves_an_unsigned_call() {
         Some(json!({
             "interfaceDefaults": { "http": { "authentication": { "none": true } } },
         })),
+        None,
     )
     .await;
     let (status, read) =
@@ -1052,4 +1099,368 @@ async fn an_environment_naming_a_profile_that_does_not_exist_serves_no_call() {
         json!([]),
         "case {case:?}: expected the named profile not to exist, got {listed}"
     );
+}
+
+/// The inline policy one role below carries, written through IAM's own `PutRolePolicy` so the
+/// document in force is the one that service resolves for the role.
+async fn given_role_policy(
+    router: &MultiServiceRouter,
+    case: &str,
+    role_name: &str,
+    statements: &Value,
+) {
+    let document = json!({ "Version": "2012-10-17", "Statement": statements }).to_string();
+    let (status, written) = iam(
+        router,
+        "PutRolePolicy",
+        &[
+            ("RoleName", role_name),
+            ("PolicyName", "extension-reads"),
+            ("PolicyDocument", &document),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected PutRolePolicy on {role_name:?} to answer 200, got {status}: \
+         {written}"
+    );
+}
+
+/// Create the role `name` TRUSTED BY `principal_arn` — the role whose sessions may assume it —
+/// carrying `statements` as its one inline policy, and answer the ARN IAM persisted.
+///
+/// Not [`given_role`]: that one is trusted by the Lambda service, which is what makes a role one
+/// `CreateFunction` accepts. An extension's execution role is assumed by the runtime's own
+/// principal instead ("The role must be assumable by the Cloud Extensions Runtime's principal"),
+/// which inside an execution environment is the session of the function's own role.
+async fn given_role_trusted_by(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    principal_arn: &str,
+    statements: &Value,
+) -> String {
+    let trust = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "AWS": principal_arn },
+            "Action": ["sts:AssumeRole", "sts:TagSession"],
+        }],
+    })
+    .to_string();
+    let (status, created) = iam(
+        router,
+        "CreateRole",
+        &[("RoleName", name), ("AssumeRolePolicyDocument", &trust)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateRole {name:?} to answer 200, got {status}: {created}"
+    );
+    given_role_policy(router, case, name, statements).await;
+    element(&created, "Arn")
+}
+
+/// The sentence a refusal the CALLED SERVICE worded carries. Such a document is handed back
+/// exactly as that service wrote it, so the key its sentence stands under is that service's own
+/// (`message`, and `Message` where its own model names it so) rather than the interface's.
+fn service_refusal_message(case: &str, document: &Value) -> String {
+    document
+        .get("message")
+        .or_else(|| document.get("Message"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a refusal sentence in {document}"))
+        .to_string()
+}
+
+/// The name the entry of every profile above carries, which is the name in the extension's own id
+/// ("Defaults to the name in the extension's id") — and so the name the runtime opens the session
+/// of that entry's execution role under.
+const ENTRY_NAME: &str = "parameterstore";
+
+/// The role names of the table below: the function's own, which carries no Parameter Store grant
+/// at all, and the profile entry's, which carries the only grant on the parameter it reads.
+const FUNCTION_ROLE: &str = "cx-role-fn";
+/// See [`FUNCTION_ROLE`].
+const EXTENSION_ROLE: &str = "cx-role-ext";
+
+/// The class and the sentence Parameter Store refuses a read no identity-based policy allows
+/// with, as IAM words one.
+const ACCESS_DENIED_TYPE: &str = "AccessDeniedException";
+
+/// RULE: a call the extension interface serves is made UNDER THE IAM ROLE the profile entry names
+/// as its `executionRole` — "The IAM role an extension assumes when calling AWS services" — so it
+/// is served exactly what THAT role's policies allow and refused what they withhold, with the
+/// refusal naming that role's own assumed-role session, whatever the calling function's own role
+/// allows; an entry naming no role is served as the calling function's identity instead.
+///
+/// The rows differ along what the rule generalises over: which parameter is read (one the entry's
+/// role allows, one it withholds), HOW the client reached the interface (a request the handler
+/// signed itself, and an SDK client built with the interface's own endpoint), what the role's
+/// policy says at the time of the read (withholding the parameter, then widened to it), and
+/// whether the entry names an execution role at all.
+#[tokio::test]
+async fn the_interface_calls_under_the_execution_role_the_profile_entry_names() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let setup = "the parameters, the two roles, the profile and the function of the role table";
+    let router = interface_router();
+
+    let allowed = format!("{PARAMETER_PREFIX}/allowed");
+    let allowed_value = "the value the entry's role may read";
+    let withheld = format!("{PARAMETER_PREFIX}/withheld");
+    let withheld_value = "the value only a widened policy reads";
+    let allowed_arn = given_parameter(&router, setup, &allowed, allowed_value).await;
+    let withheld_arn = given_parameter(&router, setup, &withheld, withheld_value).await;
+
+    // The EXTENSION role's ARN is known before it exists: it is what the function's own role is
+    // granted the assume on, and what the entry is created naming.
+    let account = engine::emulator_account_id();
+    let extension_arn = format!("arn:aws:iam::{account}:role/{EXTENSION_ROLE}");
+    // The function's own role: it may assume the extension's role and nothing else. It carries no
+    // Parameter Store grant at all, so every read the interface serves below is served on the
+    // entry's role rather than on this one.
+    let function_role = given_role(
+        &router,
+        setup,
+        FUNCTION_ROLE,
+        Some(json!([{
+            "Effect": "Allow",
+            "Action": ["sts:AssumeRole", "sts:TagSession"],
+            "Resource": extension_arn,
+        }])),
+    )
+    .await;
+    // The entry's own execution role: assumable by the function's role, and allowed the reads of
+    // exactly ONE of the two parameters.
+    let read_one = json!([{
+        "Effect": "Allow",
+        "Action": ["ssm:GetParameter", "ssm:GetParameters"],
+        "Resource": allowed_arn,
+    }]);
+    let extension_role = given_role_trusted_by(
+        &router,
+        setup,
+        EXTENSION_ROLE,
+        &function_role,
+        &read_one,
+    )
+    .await;
+    assert_eq!(
+        extension_role, extension_arn,
+        "case {setup:?}: expected IAM to hold the extension role at {extension_arn:?}, got \
+         {extension_role:?}"
+    );
+
+    let profile = given_profile(&router, setup, "cxassumed", None, Some(&extension_arn)).await;
+    let (status, entry) = cloud_extensions(
+        &router,
+        "GET",
+        &format!("/profiles/{profile}/entries/{ENTRY_NAME}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {setup:?}: expected GetProfileEntry to answer 200, got {status}: {entry}"
+    );
+    assert_eq!(
+        entry["executionRole"],
+        json!(extension_arn),
+        "case {setup:?}: expected the entry to project the role it was created with, got {entry}"
+    );
+    let layer_arn = runtime_layer_arn(&router, setup).await;
+    let function = "cx-assumed-probe";
+    given_function(&router, setup, function, &function_role, &layer_arn, &profile).await;
+
+    // The refusal the entry's role earns on the parameter its policy withholds: IAM's own
+    // sentence, naming the session of THAT role rather than the calling function's.
+    let refusal_naming = |role: &str, parameter: &str| {
+        format!(
+            "User: arn:aws:sts::{account}:assumed-role/{role}/{ENTRY_NAME} is not authorized to \
+             perform: ssm:GetParameter on resource: {parameter} because no identity-based policy \
+             allows the ssm:GetParameter action"
+        )
+    };
+
+    // The parameter the ENTRY's role allows is served — through a request the handler signed
+    // itself, and through an SDK client built with the interface's own endpoint — even though the
+    // function's own role carries no grant on it at all.
+    for (case, sdk_client) in [
+        ("a signed read of the parameter the entry's role allows", false),
+        ("the same read through an SDK client of the interface", true),
+    ] {
+        let answered = invoked(
+            &router,
+            case,
+            function,
+            &json!({
+                "target": "GetParameter",
+                "sdk_client": sdk_client,
+                "body": { "Name": allowed },
+            }),
+        )
+        .await;
+        let (status, document) = answered_document(case, &answered);
+        assert_eq!(
+            status, SERVED_STATUS,
+            "case {case:?}: expected HTTP 200, got {answered}"
+        );
+        assert_eq!(
+            document["Parameter"]["Value"],
+            json!(allowed_value),
+            "case {case:?}: expected the stored value, got {document}"
+        );
+        assert_eq!(
+            document["Parameter"]["ARN"],
+            json!(allowed_arn),
+            "case {case:?}: expected the ARN Parameter Store reports for it, got {document}"
+        );
+    }
+
+    // The parameter that role WITHHOLDS is refused, and the refusal names the entry's own role:
+    // the read was authorized against the role the extension assumed, not against the identity
+    // that asked for it.
+    for (case, sdk_client) in [
+        ("a signed read of the parameter the entry's role withholds", false),
+        ("the same withheld read through an SDK client", true),
+    ] {
+        let answered = invoked(
+            &router,
+            case,
+            function,
+            &json!({
+                "target": "GetParameter",
+                "sdk_client": sdk_client,
+                "body": { "Name": withheld },
+            }),
+        )
+        .await;
+        let (status, document) = answered_document(case, &answered);
+        assert_eq!(
+            status, REFUSED_STATUS,
+            "case {case:?}: expected HTTP 400, got {answered}"
+        );
+        assert_eq!(
+            document["__type"],
+            json!(ACCESS_DENIED_TYPE),
+            "case {case:?}: expected the class {ACCESS_DENIED_TYPE:?}, got {document}"
+        );
+        assert_eq!(
+            service_refusal_message(case, &document),
+            refusal_naming(EXTENSION_ROLE, &withheld_arn),
+            "case {case:?}: expected the refusal to name the entry's own role, got {document}"
+        );
+        let text = document.to_string();
+        for value in [withheld_value, FUNCTION_ROLE] {
+            assert!(
+                !text.contains(value),
+                "case {case:?}: expected the refusal to carry none of {value:?}, got {document}"
+            );
+        }
+    }
+
+    // WIDENED: the same read is served once the entry's role is allowed it, with nothing about
+    // the function, the profile or the entry changed.
+    let case = "the withheld read once the entry's role is allowed it";
+    given_role_policy(
+        &router,
+        case,
+        EXTENSION_ROLE,
+        &json!([{
+            "Effect": "Allow",
+            "Action": ["ssm:GetParameter", "ssm:GetParameters"],
+            "Resource": [allowed_arn, withheld_arn],
+        }]),
+    )
+    .await;
+    let answered = invoked(
+        &router,
+        case,
+        function,
+        &json!({
+            "target": "GetParameter",
+            "sdk_client": true,
+            "body": { "Name": withheld },
+        }),
+    )
+    .await;
+    let (status, document) = answered_document(case, &answered);
+    assert_eq!(
+        status, SERVED_STATUS,
+        "case {case:?}: expected HTTP 200, got {answered}"
+    );
+    assert_eq!(
+        document["Parameter"]["Value"],
+        json!(withheld_value),
+        "case {case:?}: expected the stored value, got {document}"
+    );
+
+    // And an entry naming NO execution role is served as the calling function's own identity —
+    // which here carries no Parameter Store grant, so the refusal names the FUNCTION's role and
+    // the session Lambda opens for it.
+    let case = "a read where the entry names no execution role";
+    let (status, cleared) = cloud_extensions(
+        &router,
+        "PATCH",
+        &format!("/profiles/{profile}/entries/{ENTRY_NAME}"),
+        Some(&json!({ "executionRole": "" })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected UpdateProfileEntry to answer 200, got {status}: {cleared}"
+    );
+    assert_eq!(
+        cleared.get("executionRole"),
+        None,
+        "case {case:?}: expected the cleared entry to name no role, got {cleared}"
+    );
+    let answered = invoked(
+        &router,
+        case,
+        function,
+        &json!({
+            "target": "GetParameter",
+            "sdk_client": true,
+            "body": { "Name": allowed },
+        }),
+    )
+    .await;
+    let (status, document) = answered_document(case, &answered);
+    assert_eq!(
+        status, REFUSED_STATUS,
+        "case {case:?}: expected HTTP 400, got {answered}"
+    );
+    assert_eq!(
+        document["__type"],
+        json!(ACCESS_DENIED_TYPE),
+        "case {case:?}: expected the class {ACCESS_DENIED_TYPE:?}, got {document}"
+    );
+    let message = service_refusal_message(case, &document);
+    assert!(
+        message.contains(&format!("assumed-role/{FUNCTION_ROLE}/"))
+            && !message.contains(EXTENSION_ROLE),
+        "case {case:?}: expected the refusal to name the function's own role, got {document}"
+    );
+
+    // The parameters are unchanged where their owner reads them: nothing the interface served or
+    // refused wrote anything.
+    for (name, value) in [(&allowed, allowed_value), (&withheld, withheld_value)] {
+        let held = ssm(
+            &router,
+            "the parameters after the reads",
+            "GetParameter",
+            &json!({ "Name": name }),
+        )
+        .await;
+        assert_eq!(
+            held["Parameter"]["Value"],
+            json!(value),
+            "case \"the parameters after the reads\": expected {name:?} to be unchanged, got \
+             {held}"
+        );
+    }
 }

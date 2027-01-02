@@ -22,7 +22,7 @@
 //! names in [`PROFILE_VARIABLE`] and serves what that profile's entries bind. The profile is
 //! read from the Cloud Extensions control plane itself, through the same in-process transport
 //! the handler's own calls travel ([`super::aws_api`]) and as the invocation's own identity, so
-//! three things come from the control plane rather than from here://!
+//! four things come from the control plane rather than from here://!
 //! * WHICH path serves WHICH extension — the `basePath` the service assigns that extension's
 //!   interface;
 //! * WHICH calls the interface serves — the AWS service operations the entry's APPROVED
@@ -30,13 +30,21 @@
 //!   is allowed to invoke"), so a target naming any other operation matches nothing;
 //! * HOW a client authenticates — the `authentication` in force for that interface, which is
 //!   the entry's own option for it, else the profile's `interfaceDefaults`, else the runtime's
-//!   own credentials.
+//!   own credentials;
+//! * WHO the call is made AS — the entry's `executionRole`, "The IAM role an extension assumes
+//!   when calling AWS services", which the runtime ASSUMES ([`assumed_session`]) and makes the
+//!   call under. So what a call of the extension may read is what THAT role's policies allow,
+//!   and not what the calling function's own role allows: a function needs no grant of its own
+//!   on what the extension reads, and a grant it does hold widens nothing the entry's role
+//!   withholds. An entry naming no role is served as the invocation's own identity, which is
+//!   what the runtime has where the deployer named nothing for it to assume.
 //!
 //! A read the interface serves is then PERFORMED by calling the service that holds the value,
 //! through the very seam the handler's own SDK calls go through, and that service's answer is
 //! what the caller reads: the request is held to the called operation's own modelled shape — a
 //! batch over more names than its `Names` list admits is refused by Parameter Store itself,
-//! with no parameter served — and nothing of the answer is rewritten here.
+//! with no parameter served — and nothing of the answer is rewritten here, the refusal of a read
+//! the entry's role is not allowed to make included.
 //!
 //! An extension this emulator emulates with a SERVICE of its own is not served from here at
 //! all: the runtime carries a request addressed at that extension's base path to that service
@@ -84,6 +92,30 @@ pub const PROFILE_VARIABLE: &str = "AWS_CLOUDEXTENSIONS_PROFILE";
 /// The endpoint prefix and signing name of the Cloud Extensions control plane, which is where
 /// the runtime reads its profile from (the service's own `endpointPrefix`/`sigv4Name`).
 const CONTROL_PLANE: &str = "cloudextensions";
+
+/// The TOKEN SERVICE the runtime assumes an entry's execution role through, and the operation it
+/// assumes it with.
+///
+/// The session is vended by that service itself, over the same seam every other call of this
+/// interface travels and signed as the identity the invocation was given, so the assume is
+/// decided by the role's own trust policy and by the calling identity's own policies exactly as
+/// any other caller's assume of that role is — and a role that admits neither vends no session
+/// here either.
+const TOKEN_SERVICE: &str = "sts";
+/// See [`TOKEN_SERVICE`].
+const ASSUME_ROLE: &str = "AssumeRole";
+
+/// The NAME a session of an entry's execution role is opened under where the entry's own name is
+/// no name a session can be opened under ([`session_name`]): the runtime's own.
+const RUNTIME_SESSION_NAME: &str = "aws-cloudextensions-runtime";
+
+/// The length a role session name may have, as `AssumeRole`'s own `RoleSessionName` bounds one
+/// (len 2..64).
+const SESSION_NAME_LENGTH: ::std::ops::RangeInclusive<usize> = 2..=64;
+
+/// The characters a role session name may carry beside the alphanumeric ones, as that same
+/// member's pattern admits them (`^[\w+=,.@-]*$`).
+const SESSION_NAME_CHARACTERS: &str = "_+=,.@-";
 
 /// The header an AWS JSON request names the operation it is addressed to in.
 const TARGET_HEADER: &str = "X-Amz-Target";
@@ -166,6 +198,11 @@ const INVALID_SIGNATURE_MESSAGE: &str = "The request signature we calculated doe
 
 /// The status and the document a read the runtime could not CARRY OUT at all is answered with:
 /// no service was reached, so the failure is the environment's rather than the caller's.
+///
+/// A read the runtime could not obtain its CREDENTIALS for is in that same position: the entry
+/// names an execution role the token service vends the runtime no session of — "The role must be
+/// assumable by the Cloud Extensions Runtime's principal" — so the extension has nothing to call
+/// the service with, and the call is not made at all rather than made as somebody else.
 const NOT_CARRIED_STATUS: u16 = 500;
 /// See [`NOT_CARRIED_STATUS`].
 const NOT_CARRIED_TYPE: &str = "InternalServerException";
@@ -260,7 +297,24 @@ pub async fn answered(serving: &Serving<'_>) -> Reached {
     let Some((service, operation)) = served.call(named_operation(request.headers)) else {
         return Reached::Answered(unknown_operation());
     };
-    read(serving, &service, &operation).await
+    // WHO the call is made as: the entry's own execution role, assumed for it, and the
+    // invocation's own identity for an entry naming no role. A role the runtime is vended no
+    // session of leaves the extension with nothing to call the service with, so no call is made.
+    let under = match &served.execution_role {
+        Some(role) => match assumed_session(serving, role, &served.session_name).await {
+            Some(assumed) => Some(assumed),
+            None => {
+                return Reached::Answered(refused(
+                    NOT_CARRIED_STATUS,
+                    NOT_CARRIED_TYPE,
+                    NOT_CARRIED_MESSAGE,
+                    None,
+                ))
+            }
+        },
+        None => None,
+    };
+    read(serving, &service, &operation, under).await
 }
 
 /// WHERE one URL addresses on this interface: the path it names.
@@ -290,15 +344,23 @@ fn addressed(url: &str) -> Option<Addressed> {
         return None;
     }
     let authority = parsed.authority().map(::http::uri::Authority::as_str)?;
-    if !names_the_loopback_interface(authority) {
-        return None;
-    }
-    if addressed_port(Some(authority)) != Some(INTERFACE_PORT) {
+    if !serves(authority) {
         return None;
     }
     Some(Addressed {
         path: parsed.path().trim_end_matches('/').to_string(),
     })
+}
+
+/// Whether `authority` is this interface's OWN address: the sandbox's loopback interface, however
+/// that interface is spelled, on the port the runtime publishes its interfaces on.
+///
+/// The question an SDK CLIENT built with an endpoint asks, where the scheme is no part of what
+/// travels ([`super::aws_api::ClientEndpoint`]): such a client addressed this interface when its
+/// endpoint names this address, and the service's own endpoint otherwise.
+pub fn serves(authority: &str) -> bool {
+    names_the_loopback_interface(authority)
+        && addressed_port(Some(authority)) == Some(INTERFACE_PORT)
 }
 
 /// Whether the execution environment `facts` describes RUNS the Cloud Extensions Runtime:
@@ -324,6 +386,12 @@ struct Served {
     /// The AWS calls the entry's APPROVED capabilities name, as service name to operation
     /// names: what the extension is allowed to invoke, and so what this interface serves.
     calls: BTreeMap<String, BTreeSet<String>>,
+    /// The IAM role the extension ASSUMES when calling AWS services — the entry's
+    /// `executionRole`, which the control plane reports with the profile's own
+    /// `extensionDefaults` already applied to it — and `None` for an entry naming none.
+    execution_role: Option<String>,
+    /// The NAME a session of that role is opened under ([`session_name`]).
+    session_name: String,
 }
 
 impl Served {
@@ -456,6 +524,15 @@ fn served_interface(entries: &[Value], path: &str) -> Option<Served> {
 fn served_interfaces(entry: &Value) -> Vec<Served> {
     let calls = approved_calls(entry);
     let inherited = entry.pointer("/inherited/interfaceDefaults/http/authentication");
+    // The role the extension's calls are made under, as the control plane reports it for the
+    // entry: the entry's own, else the profile's `extensionDefaults` ("Defaults applied to every
+    // entry"), which that service has already resolved into the value it reports here.
+    let execution_role = entry
+        .get("executionRole")
+        .and_then(Value::as_str)
+        .filter(|role| !role.is_empty())
+        .map(str::to_string);
+    let session_name = session_name(entry);
     entry
         .get("interfaces")
         .and_then(Value::as_object)
@@ -477,11 +554,33 @@ fn served_interfaces(entry: &Value) -> Vec<Served> {
                             .cloned()
                             .unwrap_or_else(runtime_credentials),
                         calls: calls.clone(),
+                        execution_role: execution_role.clone(),
+                        session_name: session_name.clone(),
                     })
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The NAME a session of one entry's execution role is opened under.
+///
+/// A session is named for what it was opened FOR, and this one is opened to serve ONE profile
+/// entry's extension, so it carries that entry's own name: a refusal of a call the extension
+/// made then says which entry's role was refused. A value no session can be opened under — one
+/// outside the length `RoleSessionName` admits, or carrying a character its pattern does not —
+/// names no session, and the runtime opens it under its own name instead.
+fn session_name(entry: &Value) -> String {
+    let named = entry.get("name").and_then(Value::as_str).unwrap_or_default();
+    let admitted = SESSION_NAME_LENGTH.contains(&named.chars().count())
+        && named.chars().all(|character| {
+            character.is_ascii_alphanumeric() || SESSION_NAME_CHARACTERS.contains(character)
+        });
+    if admitted {
+        named.to_string()
+    } else {
+        RUNTIME_SESSION_NAME.to_string()
+    }
 }
 
 /// The authentication a profile that states none resolves to: the Cloud Extensions Runtime's
@@ -807,17 +906,83 @@ fn signed_at(amz_date: &str) -> Option<SystemTime> {
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
 
+/// The SESSION of `role_arn` the runtime makes an extension's calls under, opened under
+/// `session_name`, and `None` where the token service vends none.
+///
+/// "The IAM role an extension assumes when calling AWS services. The role must be assumable by
+/// the Cloud Extensions Runtime's principal" (`CreateProfileEntryInput$executionRole`) — so the
+/// credentials the call is made with are vended by the TOKEN SERVICE's own `AssumeRole`, asked
+/// over the seam every other call of this interface travels and signed as the identity the
+/// invocation was given. Whether the role may be assumed at all is therefore that service's
+/// decision on the role's own trust policy and on the calling identity's policies, not this
+/// module's, and a session it does not vend is a session the extension does not get: the read is
+/// then not made, rather than made as the identity that asked for it.
+///
+/// Nothing of the vended credential reaches an answer of this interface or a log: it is handed
+/// to the call and dropped with it.
+async fn assumed_session(
+    serving: &Serving<'_>,
+    role_arn: &str,
+    session_name: &str,
+) -> Option<CallerIdentity> {
+    let access = serving.access;
+    let asked = json!({ "RoleArn": role_arn, "RoleSessionName": session_name }).to_string();
+    let answered = access
+        .clone()
+        .addressed_by_client(None)
+        .call_within(
+            TOKEN_SERVICE,
+            ASSUME_ROLE,
+            access.region(),
+            &asked,
+            serving.within,
+        )
+        .await
+        .ok()?;
+    if !(200..300).contains(&answered.status) {
+        return None;
+    }
+    let document: Value = ::serde_json::from_str(&answered.body).ok()?;
+    let vended = document.get("Credentials")?;
+    let member = |name: &str| -> Option<String> {
+        vended
+            .get(name)?
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    Some(CallerIdentity {
+        access_key_id: member("AccessKeyId")?,
+        secret_access_key: member("SecretAccessKey")?,
+        session_token: member("SessionToken").unwrap_or_default(),
+    })
+}
+
 /// Perform ONE call of the interface: `operation` of `service`, carrying the body the request
 /// arrived with as its input document, and answer what that service answered.
 ///
 /// The call is made through the seam the handler's OWN calls go through
 /// ([`super::aws_api::AwsAccess::call_within`]) and in the Region the invocation was addressed
-/// to. Nothing of the answer is rewritten: a served call carries that operation's own output
+/// to, AS `under` — the session of the entry's execution role, and the invocation's own identity
+/// where the entry names no role. It is addressed at the called service's own endpoint whatever
+/// endpoint the client that reached this interface was built with, because it is the RUNTIME's
+/// call to that service and not the client's to this interface.
+///
+/// Nothing of the answer is rewritten: a served call carries that operation's own output
 /// document, and a refusal carries the status, the class and the document that service worded —
 /// so the request is held to the called operation's own modelled shape, and a batch naming more
 /// than its input list admits is refused by that service with no value served.
-async fn read(serving: &Serving<'_>, service: &str, operation: &str) -> Reached {
-    let access = serving.access;
+async fn read(
+    serving: &Serving<'_>,
+    service: &str,
+    operation: &str,
+    under: Option<CallerIdentity>,
+) -> Reached {
+    let made_as = match under {
+        Some(assumed) => serving.access.clone().signing_as(Some(assumed)),
+        None => serving.access.clone(),
+    };
+    let access = made_as.addressed_by_client(None);
     let document = ::std::str::from_utf8(serving.request.body).unwrap_or_default();
     let answered = access
         .call_within(

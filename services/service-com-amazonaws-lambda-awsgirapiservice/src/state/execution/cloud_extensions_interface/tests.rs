@@ -753,3 +753,123 @@ fn each_refusal_carries_its_class_and_its_one_sentence() {
         );
     }
 }
+
+/// One entry of a loaded profile reported with the `executionRole` and the `name` a row states:
+/// the two values that decide WHO an interface's calls are made as.
+fn entry_running_as(role: Option<&str>, name: Option<&str>) -> Value {
+    let mut document = entry(
+        "parameterstore",
+        None,
+        None,
+        &[("ssm", &["GetParameter", "GetParameters"])],
+    );
+    if let Some(role) = role {
+        document["executionRole"] = json!(role);
+    }
+    if let Some(name) = name {
+        document["name"] = json!(name);
+    }
+    document
+}
+
+/// RULE: an interface's calls are made AS the execution role its entry names — whatever role the
+/// control plane reports for that entry — and as the invocation's own identity only where the
+/// entry names none; the session of that role is opened under the entry's own name, and under the
+/// runtime's own name where that name is no name a session may be opened under.
+///
+/// The rows differ along what the rule generalises over: whether the entry names a role and which
+/// one, and what the entry is named — a plain name, one carrying the characters a session name
+/// admits, one carrying a character it does not, no name at all, and the published length bound
+/// on both sides.
+#[test]
+fn an_interfaces_calls_are_made_as_the_execution_role_its_entry_names() {
+    let role = "arn:aws:iam::000000000000:role/cx-extension-role";
+    let another = "arn:aws:iam::000000000000:role/another-extension-role";
+    // The longest name a session may be opened under, and one character past it
+    // (`AssumeRole`'s own `RoleSessionName`, len 2..64).
+    let longest = "e".repeat(*SESSION_NAME_LENGTH.end());
+    let past = "e".repeat(SESSION_NAME_LENGTH.end() + 1);
+    // (case, the entry's executionRole, its name, the role its calls are made as, the session)
+    type RunningAs<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>, &'a str);
+    let rows: &[RunningAs<'_>] = &[
+        (
+            "an entry naming an execution role",
+            Some(role),
+            Some("parameterstore"),
+            Some(role),
+            "parameterstore",
+        ),
+        (
+            "an entry naming another role",
+            Some(another),
+            Some("parameterstore"),
+            Some(another),
+            "parameterstore",
+        ),
+        (
+            "an entry naming no role at all",
+            None,
+            Some("parameterstore"),
+            None,
+            "parameterstore",
+        ),
+        (
+            "an entry whose role the control plane reports as nothing",
+            Some(""),
+            Some("parameterstore"),
+            None,
+            "parameterstore",
+        ),
+        (
+            "a name carrying the characters a session name admits",
+            Some(role),
+            Some("read_parameters-2"),
+            Some(role),
+            "read_parameters-2",
+        ),
+        (
+            "a name carrying a character no session name admits",
+            Some(role),
+            Some("read parameters"),
+            Some(role),
+            RUNTIME_SESSION_NAME,
+        ),
+        (
+            "an entry the control plane reports no name for",
+            Some(role),
+            None,
+            Some(role),
+            RUNTIME_SESSION_NAME,
+        ),
+        (
+            "the longest name a session may be opened under",
+            Some(role),
+            Some(longest.as_str()),
+            Some(role),
+            longest.as_str(),
+        ),
+        (
+            "one character past that length",
+            Some(role),
+            Some(past.as_str()),
+            Some(role),
+            RUNTIME_SESSION_NAME,
+        ),
+    ];
+    for (case, named_role, named, expected_role, expected_session) in rows {
+        let entries = vec![entry_running_as(*named_role, *named)];
+        let served = served_interface(&entries, "/parameterstore")
+            .unwrap_or_else(|| panic!("case {case:?}: the entry must serve its own base path"));
+        assert_eq!(
+            served.execution_role.as_deref(),
+            *expected_role,
+            "case {case:?}: expected the calls to be made as {expected_role:?}, got {:?}",
+            served.execution_role
+        );
+        assert_eq!(
+            served.session_name, *expected_session,
+            "case {case:?}: expected the session {expected_session:?}, got {:?}",
+            served.session_name
+        );
+    }
+}

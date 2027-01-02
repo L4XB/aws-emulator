@@ -2553,6 +2553,24 @@ impl AwsAccess {
         } else {
             &self.region
         };
+        // WHETHER this call is addressed at an interface of the EXECUTION ENVIRONMENT itself: a
+        // client built with an endpoint of the loopback port the Cloud Extensions Runtime serves
+        // its extension interfaces on addresses THAT interface rather than the service's own
+        // endpoint, so the request never leaves the sandbox and is answered there
+        // ([`super::cloud_extensions_interface`]). Read before anything below, because a request
+        // that is not dispatched travels no network and asks no queue.
+        //
+        // Awaited through a POINTER: that interface performs the call it serves through this very
+        // seam, so the two futures name each other, and one indirection both makes the pair finite
+        // and keeps THIS future — the one every caller of this seam holds across its own await —
+        // the size it was before the interface existed.
+        if let Some(answered) = Box::pin(self.through_the_extension_interface(
+            api, &operation, region, body, within,
+        ))
+        .await
+        {
+            return answered;
+        }
         // Whether the NETWORK the run happens in carries this call at all: a control the
         // account wrote on that network — the policy of a VPC endpoint the traffic travels
         // through — is decided before anything is dispatched, and a call it does not carry is
@@ -2598,6 +2616,109 @@ impl AwsAccess {
             Ok(refused) => refused,
             Err(_elapsed) => Err(Refusal::TimedOut),
         }
+    }
+
+    /// What the EXTENSION INTERFACE of this execution environment answers one call with, for a
+    /// call an SDK CLIENT inside the sandbox addressed AT THAT INTERFACE — and `None` for a call
+    /// addressed anywhere else, which is every call of a client built with no endpoint of it.
+    ///
+    /// Every AWS SDK sends the calls of a client built with an explicit endpoint to THAT
+    /// endpoint, so a client built with the loopback address the Cloud Extensions Runtime serves
+    /// its extension interfaces on ([`super::cloud_extensions_interface`]) is calling the
+    /// extension and not the service: its request never leaves the execution environment, and
+    /// what answers it is that interface — which serves what the environment's profile binds,
+    /// admits the client as the authentication in force for that interface says, and performs
+    /// the call it serves under the entry's own execution role. Answering such a call from the
+    /// service's own endpoint instead would both bypass everything the profile states and make
+    /// the call as the caller's own identity.
+    ///
+    /// The request handed to the interface is the one THE SDK WOULD SEND to that endpoint,
+    /// built and signed by the very code that builds a dispatched one ([`built`]), so the
+    /// interface reads a request signed with the credential the environment holds exactly as it
+    /// reads one a handler built itself. The answer is read back the way the called operation's
+    /// own protocol states one, as every other answer of this seam is.
+    async fn through_the_extension_interface(
+        &self,
+        api: &'static Api,
+        operation: &str,
+        region: &str,
+        body: &str,
+        within: Duration,
+    ) -> Option<Result<Answer, Refusal>> {
+        let addressed_at = self.client_endpoint.as_ref()?;
+        if !super::cloud_extensions_interface::serves(&addressed_at.authority) {
+            return None;
+        }
+        let sandbox = self.sandbox.as_ref()?;
+        let sent_body = as_the_client_sends(api, operation, body);
+        let built = built(
+            &self.callback,
+            api,
+            region,
+            operation,
+            &sent_body,
+            Caller {
+                identity: self.identity.as_ref(),
+                trace_header: self.trace_header.as_deref(),
+                addressed_at: Some(addressed_at),
+                wire: self.sdk.wire(api),
+                // The request is read INSIDE the execution environment, where this emulator's
+                // own credential is never put: a run given no identity of its own presents
+                // none, and the interface answers it as it answers any unsigned request.
+                unidentified: Unidentified::Unsigned,
+            },
+        )
+        .await;
+        let request = match built {
+            Ok(request) => SandboxRequest::of(&request),
+            Err(Sent::TooLarge) => return Some(Err(Refusal::ResponseTooLarge)),
+            Err(Sent::NotMade(detail)) => return Some(Err(Refusal::NotMade(detail))),
+        };
+        // The address as the client dialled it: the authority it was built with and the target
+        // the operation's own binding names under it.
+        let url = format!("http://{}{}", addressed_at.authority, request.target);
+        let requested = super::runtime_api::Requested {
+            method: &request.method,
+            url: &url,
+            headers: &request.headers,
+            body: &request.body,
+            sandbox: Some(sandbox),
+        };
+        let serving = super::cloud_extensions_interface::Serving {
+            access: self,
+            request: &requested,
+            within,
+        };
+        let reached = super::cloud_extensions_interface::answered(&serving).await;
+        let answered = match reached {
+            super::runtime_api::Reached::Answered(answered) => answered,
+            // An environment that runs no such runtime serves nothing at that address, so the
+            // call is left to the dispatch every other call of this seam takes.
+            super::runtime_api::Reached::AwaitingEvent(_)
+            | super::runtime_api::Reached::NeverAnswered
+            | super::runtime_api::Reached::Elsewhere => return None,
+        };
+        let carried = Carried::of(answered.headers);
+        let read = async {
+            let answer = read(
+                api,
+                operation,
+                self.sdk.wire(api),
+                answered.status,
+                &carried,
+                &answered.body,
+            )
+            .await?;
+            Ok(Answer {
+                instants: answer_instants(api, operation, &answer).await,
+                ..answer
+            })
+        }
+        .await;
+        Some(read.map_err(|detail| match detail {
+            Sent::TooLarge => Refusal::ResponseTooLarge,
+            Sent::NotMade(detail) => Refusal::NotMade(detail),
+        }))
     }
 
     /// The REQUEST one call travels as, for a call the handler addressed AT THE EXECUTION

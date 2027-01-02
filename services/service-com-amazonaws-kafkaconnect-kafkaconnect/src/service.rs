@@ -51,6 +51,14 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// This front door's AUDIT leg, in `service/management_events.rs`: every call this service
+/// serves — served and refused alike — is a management event of `kafkaconnect.amazonaws.com`,
+/// recorded in the account's event history where CloudTrail's `LookupEvents` reads it and
+/// published from that record onto the account's default event bus. It is wired in where the
+/// entry is built below, so every request that resolves a modelled operation is served
+/// through it.
+pub mod management_events;
+
 /// The operation the model's own routing table names for `req`.
 fn modeled_operation<'d>(
     definition: &'d dyn ErasedServiceDefinition,
@@ -66,15 +74,12 @@ fn modeled_operation<'d>(
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
-    /// `UpdateConnector`, built from the SAME shared engine the generated entry threads
-    /// into every operation, so this instance and the rest of the service read one store.
-    /// Held because [`Service::override_operation`] hands back a BORROW of an operation,
-    /// and this is one of the two whose route the REST router keys on a `@required`
-    /// `@httpQuery` member (see [`EmulatedService::query_keyed_operation`]).
-    update_connector: crate::ops::update_connector::UpdateConnector<Eng>,
-    /// `UntagResource`, held from that same shared engine for the other such route.
-    untag_resource: crate::ops::untag_resource::UntagResource<Eng>,
+    /// The generated entry, behind the AUDIT wrapper: identity, protocol and every
+    /// framework-level error renderer are the generated ones untouched, and the routing table
+    /// is the audited one, whose keys are the same modelled operation names
+    /// ([`management_events`]) — so every layer that resolves an operation for a request
+    /// reaches the audited operation.
+    entry: management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -83,11 +88,13 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            update_connector: crate::ops::update_connector::UpdateConnector::new(Arc::clone(
-                &engine,
-            )),
-            untag_resource: crate::ops::untag_resource::UntagResource::new(engine),
+            // Every modelled operation is served through this service's own management-event
+            // recorder (see [`management_events`]), so each call it serves is recorded in the
+            // account's event history and published from that record onto the default bus.
+            entry: management_events::AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                management_events::audited_table(&engine),
+            ),
         }
     }
 
@@ -109,7 +116,7 @@ impl EmulatedService<::engine::InMemoryEngine> {
     /// The model declares exactly two such members across this service's 21 operations —
     /// `UpdateConnector$currentVersion` and `UntagResource$tagKeys`
     /// (`smithy_query(query="operation", operation="UpdateConnector,UntagResource")`) —
-    /// which is why those two operations are the ones held here; every other operation
+    /// which is why those two operations are the ones named here; every other operation
     /// binds its `@required` members to the path or the body (or declares none), so its
     /// route always resolves and it is never reached this way. No method or URI template
     /// is written out: each candidate is matched through the shared reader
@@ -129,19 +136,27 @@ impl EmulatedService<::engine::InMemoryEngine> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        let held: [(&'static Schema, &dyn ErasedOperation); 2] = [
+        type UpdateConnector = crate::ops::update_connector::UpdateConnector<::engine::InMemoryEngine>;
+        type UntagResource = crate::ops::untag_resource::UntagResource<::engine::InMemoryEngine>;
+        let candidates: [(&'static Schema, &'static str); 2] = [
             (
-                <crate::ops::update_connector::UpdateConnector<::engine::InMemoryEngine> as Operation>::INPUT_SCHEMA,
-                &self.update_connector,
+                <UpdateConnector as Operation>::INPUT_SCHEMA,
+                <UpdateConnector as Operation>::NAME,
             ),
             (
-                <crate::ops::untag_resource::UntagResource<::engine::InMemoryEngine> as Operation>::INPUT_SCHEMA,
-                &self.untag_resource,
+                <UntagResource as Operation>::INPUT_SCHEMA,
+                <UntagResource as Operation>::NAME,
             ),
         ];
-        held.into_iter()
+        // The operation is taken from the table the entry ROUTES from, keyed by its own
+        // modelled name — which is the key that table files it under. So a request served
+        // through this seam reaches the very same audited row a request the model's routing
+        // key does name reaches, and no request of this service is served by a path that
+        // records nothing ([`management_events`]).
+        candidates
+            .into_iter()
             .find(|(schema, _)| service_common::addresses_modeled_http_route(req, schema))
-            .map(|(_, operation)| operation)
+            .and_then(|(_, name)| self.entry.routing_table().get(name))
     }
 }
 

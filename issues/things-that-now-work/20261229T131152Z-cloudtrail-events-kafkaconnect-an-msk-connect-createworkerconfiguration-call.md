@@ -37,3 +37,36 @@ Actual: the queue receives no message at all. The check's wire phase succeeds (q
 3. events.put_rule(Name=<run-unique>, EventPattern={"source": ["aws.kafkaconnect"], "detail-type": ["AWS API Call via CloudTrail"], "detail": {"eventSource": ["kafkaconnect.amazonaws.com"], "eventName": ["CreateWorkerConfiguration"], "requestParameters": {"name": [{"prefix": "<run-unique-prefix>"}]}}}) and events.put_targets(Rule=<rule>, Targets=[{"Id": "queue", "Arn": <queue arn>}]).
 4. kafkaconnect.create_worker_configuration(name="<run-unique-prefix>-0", propertiesFileContent=base64("key.converter=...\nvalue.converter=...\n"), tags={...}).
 5. Poll sqs.receive_message on the queue. AWS delivers one 'AWS API Call via CloudTrail' event whose detail.requestParameters.name is the configuration name and whose detail.responseElements names the created configuration; the emulator delivers nothing and the poll never terminates.
+
+## Resolution
+
+The MSK Connect gap this report names is closed. The cause was that the MSK Connect control plane
+served none of its calls through the shared management-event recorder, so nothing existed for
+CloudTrail's delivery or the default-bus fan-out to publish: no record in the account's event
+history, and therefore no event of source `aws.kafkaconnect` on any bus.
+
+All 21 of its modelled operations are now served through that recorder
+(`services/service-com-amazonaws-kafkaconnect-kafkaconnect/src/service/management_events.rs`), each
+call recorded under `kafkaconnect.amazonaws.com` with the operation's own `readOnly` (the model's
+`@readonly` readers report, everything else mutates), the parameters it was dispatched with, and —
+for a mutating call — what it answered. Both members this model declares `@sensitive`
+(`propertiesFileContent` and `connectorConfiguration`) are withheld behind the mask this API writes,
+`***`, so no properties file or connector configuration a caller sent is retrievable from event
+history or from the events published off it.
+
+The record is pinned over a table of calls (a create, a refused create, a read, a refused read, a
+listing, a create carrying the other sensitive shape, and a write whose answer declares no member)
+by `services/service-com-amazonaws-kafkaconnect-kafkaconnect/tests/all/management_event_recording.rs`,
+and the channel that record travels — trail, default-bus rule, SQS target, envelope and CloudTrail
+record, including `requestParameters.propertiesFileContent == "***"` and `responseElements` naming
+the created configuration — is driven end to end over four services on one engine by
+`core/router/tests/all/cloudtrail_kafkaconnect_api_call_events.rs`.
+
+The replayed check for this trace is still reported as cut at its time cap. That residual is the
+SHARED CloudTrail-to-EventBridge delivery leg on the STARTED binary rather than anything of this
+service: the same check times out for every service whose own recorder has been in place for some
+time, which is what `issues/things-that-do-not-work/20261231T172952Z-cloudtrail-events-mq-an-amazon-mq-createconfiguration-call.md`
+(Amazon MQ) and `issues/things-that-do-not-work/20261230T175927Z-cloudtrail-events-servicediscovery-a-cloud-map-createhttpnamespace-call--r2.md`
+(Cloud Map) report, and what the merged resolution of
+`issues/things-that-now-work/20261231T160701Z-cloudtrail-events-personalize-a-personalize-createschema-recorded-by.md`
+already recorded. A fixer reaching that leg should read those rather than re-file this service.

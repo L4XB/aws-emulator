@@ -293,7 +293,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             None => std::collections::BTreeMap::new(),
         };
+        // The token is spent FOR the provisioned product this request named: what it was spent
+        // on there is no answer about any other provisioned product, so it is remembered under
+        // that provisioned product rather than under the token alone.
         state.remember_provisioned_product_properties_token(
+            provisioned_product_id.clone(),
             input.idempotency_token,
             record_id.clone(),
         );

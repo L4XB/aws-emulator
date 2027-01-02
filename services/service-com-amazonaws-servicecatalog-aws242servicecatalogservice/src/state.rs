@@ -2250,17 +2250,20 @@ pub struct ComAmazonawsServicecatalogAws242servicecatalogserviceState {
     /// holds at most one entry per stored record
     /// ([`Self::remember_service_action_execution_token`]).
     service_action_execution_idempotency: HashMap<String, TokenedRequest>,
-    /// `UpdateProvisionedProductProperties` idempotency: `IdempotencyToken` -> the record of
-    /// the property update the request opened.
+    /// `UpdateProvisionedProductProperties` idempotency: `ProvisionedProductId` ->
+    /// `IdempotencyToken` -> the record of the property update that token opened.
     ///
     /// No fingerprint beside it, unlike every map above: this operation's token is a
     /// UNIQUENESS requirement per provisioned product rather than a replay key — a token
     /// already spent on a property update of the same provisioned product is REFUSED, whatever
     /// parameters the repeat carries ([`Self::provisioned_product_properties_token_spent`]) —
-    /// so there is no request to recognise a repeat of. Private and pruned on every write,
-    /// exactly as the maps above, so it holds at most one entry per stored record
-    /// ([`Self::remember_provisioned_product_properties_token`]).
-    provisioned_product_properties_idempotency: HashMap<String, String>,
+    /// so there is no request to recognise a repeat of. Keyed by the PROVISIONED PRODUCT
+    /// first, because that is the scope the uniqueness holds in: what a token was spent on for
+    /// one provisioned product says nothing about another, so a spend on one of them can
+    /// neither refuse nor displace a spend on another. Private and pruned on every write,
+    /// exactly as the maps above, so it holds at most one entry per stored record and is
+    /// bounded by [`MAX_RECORDS`] ([`Self::remember_provisioned_product_properties_token`]).
+    provisioned_product_properties_idempotency: HashMap<String, HashMap<String, String>>,
     /// Counter behind every `next_*_id`. Deterministic, so a fresh
     /// emulator mints the same id sequence every run.
     pub next_id_seed: u64,
@@ -2624,33 +2627,41 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
         provisioned_product_id: &str,
         now: SystemTime,
     ) -> bool {
-        self.provisioned_product_properties_idempotency
-            .get(token)
-            .and_then(|record_id| self.records.get(record_id))
-            .is_some_and(|record| {
-                record.provisioned_product_id == provisioned_product_id
-                    && self
-                        .provisioned_product(&record.provisioned_product_id, now)
-                        .is_some()
-            })
+        self.provisioned_product(provisioned_product_id, now)
+            .is_some()
+            && self
+                .provisioned_product_properties_idempotency
+                .get(provisioned_product_id)
+                .and_then(|spent| spent.get(token))
+                .is_some_and(|record_id| self.records.contains_key(record_id))
     }
 
     /// Remember an `UpdateProvisionedProductProperties` idempotency token as spent on
-    /// `record_id`, bounded exactly as [`Self::remember_provision_token`] is.
+    /// `record_id` FOR `provisioned_product_id`, bounded exactly as
+    /// [`Self::remember_provision_token`] is: every spend whose record the store no longer
+    /// holds is dropped first, and with it every provisioned product that has no spend left —
+    /// including one the store no longer holds at all — so the whole map is bounded by
+    /// [`MAX_RECORDS`], whichever provisioned products and however many tokens the spends are
+    /// spread over.
     pub fn remember_provisioned_product_properties_token(
         &mut self,
+        provisioned_product_id: String,
         token: String,
         record_id: String,
     ) {
         let records = &self.records;
         let provisioned = &self.provisioned_products;
         self.provisioned_product_properties_idempotency
-            .retain(|_, spent| {
-                records
-                    .get(spent)
-                    .is_some_and(|record| provisioned.contains_key(&record.provisioned_product_id))
+            .retain(|id, spent| {
+                if !provisioned.contains_key(id) {
+                    return false;
+                }
+                spent.retain(|_, spent_on| records.contains_key(spent_on));
+                !spent.is_empty()
             });
         self.provisioned_product_properties_idempotency
+            .entry(provisioned_product_id)
+            .or_default()
             .insert(token, record_id);
     }
 
@@ -3827,5 +3838,116 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One stored provisioned product under `id`, the smallest one a lookup over the store
+    /// resolves.
+    fn provisioned_product(id: &str) -> ProvisionedProduct {
+        ProvisionedProduct {
+            id: id.to_string(),
+            arn: format!("arn:aws:servicecatalog:us-east-1:000000000000:stack/{id}"),
+            name: format!("{id}-name"),
+            r#type: PROVISIONED_PRODUCT_TYPE_CFN_STACK.to_string(),
+            product_id: "prod-000000000000f".to_string(),
+            provisioning_artifact_id: "pa-000000000000f".to_string(),
+            path_id: "lp-000000000000f".to_string(),
+            created_time: SystemTime::UNIX_EPOCH,
+            provision_token: format!("{id}-provision"),
+            tags: BTreeMap::new(),
+            record_ids: Vec::new(),
+            terminated_at: None,
+            region: "us-east-1".to_string(),
+            stack_id: None,
+            stack_set_id: None,
+            plan_created: false,
+            launch_graph: None,
+            provisioning_user: None,
+            properties: BTreeMap::new(),
+        }
+    }
+
+    /// A spend of an `UpdateProvisionedProductProperties` idempotency token is remembered for
+    /// exactly as long as the record it names: a caller cycling fresh tokens against one
+    /// provisioned product cannot grow the store past the records it is allowed to hold
+    /// ([`MAX_RECORDS`]), and the spends of a provisioned product the store no longer holds
+    /// are dropped with it.
+    #[test]
+    fn a_spent_properties_token_is_forgotten_with_the_record_it_names() {
+        let created_time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let mut state = ComAmazonawsServicecatalogAws242servicecatalogserviceState::default();
+        state
+            .provisioned_products
+            .insert("pp-cycled".to_string(), provisioned_product("pp-cycled"));
+
+        // More spends than the store may hold records, each under its own token, so the
+        // records the earliest spends name are evicted while the provisioned product stays.
+        let spends = MAX_RECORDS + 16;
+        for spend in 0..spends {
+            let mut stored = record(
+                RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT_PROPERTIES,
+                created_time + std::time::Duration::from_secs(spend as u64),
+                None,
+            );
+            stored.id = format!("rec-{spend:09}");
+            stored.provisioned_product_id = "pp-cycled".to_string();
+            let record_id = stored.id.clone();
+            state.remember_record(stored);
+            state.remember_provisioned_product_properties_token(
+                "pp-cycled".to_string(),
+                format!("token-{spend}"),
+                record_id,
+            );
+        }
+
+        let remembered: usize = state
+            .provisioned_product_properties_idempotency
+            .values()
+            .map(HashMap::len)
+            .sum();
+        assert!(
+            remembered <= MAX_RECORDS,
+            "case {spends} spends on one provisioned product: expected at most {MAX_RECORDS} \
+             remembered spends, got {remembered}"
+        );
+        for (provisioned_product_id, spent) in &state.provisioned_product_properties_idempotency {
+            for (token, record_id) in spent {
+                assert!(
+                    state.records.contains_key(record_id),
+                    "case {provisioned_product_id:?}/{token:?}: expected the spend to be \
+                     forgotten with the record it names, got {record_id:?} with the record gone"
+                );
+            }
+        }
+
+        // ...and the spends of a provisioned product the store no longer holds go with it, on
+        // the next write.
+        state.provisioned_products.remove("pp-cycled");
+        state
+            .provisioned_products
+            .insert("pp-other".to_string(), provisioned_product("pp-other"));
+        let mut stored = record(
+            RECORD_TYPE_UPDATE_PROVISIONED_PRODUCT_PROPERTIES,
+            created_time,
+            None,
+        );
+        stored.id = "rec-other".to_string();
+        stored.provisioned_product_id = "pp-other".to_string();
+        state.remember_record(stored);
+        state.remember_provisioned_product_properties_token(
+            "pp-other".to_string(),
+            "token-other".to_string(),
+            "rec-other".to_string(),
+        );
+        assert_eq!(
+            state
+                .provisioned_product_properties_idempotency
+                .keys()
+                .cloned()
+                .collect::<Vec<String>>(),
+            vec!["pp-other".to_string()],
+            "case a provisioned product the store no longer holds: expected its spends to be \
+             dropped, got {:?}",
+            state.provisioned_product_properties_idempotency
+        );
     }
 }

@@ -216,14 +216,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A file is the S3 object it names, so a file pointed at an object the account's
         // object storage ANSWERS it holds nothing at could never be streamed to a device:
-        // the create is refused with the modelled `InvalidRequestException` (HTTP 400)
-        // and nothing is written. The read goes to the emulator's OWN Amazon S3 over the
-        // in-process callback — no part of the request reaches that address — and is asked
-        // BEFORE the store is locked, so the lock is never held across it.
-        if let Some(absent) = crate::state::absent_stream_file(ctx, &region, &input.files).await {
-            return Err(CreateStreamErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(absent),
+        // the create is refused and nothing is written. The read is made UNDER the role the
+        // request named, so an object it does not return is reported as the GET being
+        // DENIED — the modelled `UnauthorizedException` (HTTP 401), in the sentence that
+        // refusal states (`crate::state::streams::ACCESS_DENIED_STREAM_FILE_MESSAGE`) —
+        // rather than as the object being absent, which a denial cannot distinguish it
+        // from. The read goes to the emulator's OWN Amazon S3 over the in-process callback
+        // — no part of the request reaches that address — and is asked BEFORE the store is
+        // locked, so the lock is never held across it.
+        if let Some(denied) = crate::state::absent_stream_file(ctx, &region, &input.files).await {
+            return Err(CreateStreamErrorModeled::UnauthorizedException(
+                UnauthorizedException {
+                    message: Some(denied),
                 },
             )
             .into());

@@ -116,6 +116,12 @@ impl Owner {
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::create(ctx, region, kind, resource, propagated).await
             }
+            // A stream and an OTA update are each taggable too: `tags` is the tag LIST both
+            // creates take, so each carries the tags CloudFormation gives the resource beside
+            // its own ([`iot_ota_resources::create`]).
+            Self::IotOtaResource(kind) => {
+                iot_ota_resources::create(ctx, region, kind, resource, propagated).await
+            }
             // An APP MONITOR is taggable: `Tags` is the tag map its create takes, so it
             // carries the tags CloudFormation gives the resource beside its own
             // ([`rum_app_monitor::create`]).
@@ -619,6 +625,12 @@ impl Owner {
             // A provisioning template and a role alias each EXIST from the moment their
             // create answers ([`iot_provisioning_resources::ready`]).
             Self::IotProvisioningResource(_) => Ok(iot_provisioning_resources::ready()),
+            // A stream exists the moment `CreateStream` answers, while an OTA update is
+            // answered in a status its creation is still in — so that one is held open on AWS
+            // IoT's own report of the update ([`iot_ota_resources::readiness`]).
+            Self::IotOtaResource(kind) => {
+                iot_ota_resources::readiness(ctx, region, kind, physical_resource_id).await
+            }
             // An APP MONITOR is in the terminal state RUM reports the moment its create
             // answers ([`rum_app_monitor::ready`]).
             Self::RumAppMonitor => Ok(rum_app_monitor::ready()),
@@ -965,6 +977,13 @@ impl Owner {
             // the ones their own creates answered with, so there is nothing left to read once
             // either is up.
             Self::IotProvisioningResource(_) => Ok(BTreeMap::new()),
+            // A stream's ARN and id are the ones its own create answered, so there is nothing
+            // left to read for one; an OTA update's STATUS is the one it was created in, so
+            // the values that type publishes are read again once the update has settled
+            // ([`iot_ota_resources::ready_attributes`]).
+            Self::IotOtaResource(kind) => {
+                iot_ota_resources::ready_attributes(ctx, region, kind, physical_resource_id).await
+            }
             // An app monitor's `Id` is the one its own create answered, so there is nothing
             // left to read once it is up.
             Self::RumAppMonitor => Ok(BTreeMap::new()),
@@ -1260,6 +1279,7 @@ impl Owner {
                 s3control_resources::removal(ctx, region, kind, physical_resource_id).await
             }
             Self::IotProvisioningResource(_) => Ok(iot_provisioning_resources::removal()),
+            Self::IotOtaResource(_) => Ok(iot_ota_resources::removal()),
             // `DeleteThing` takes the thing's record away as it answers too
             // ([`iot_thing::removal`]).
             Self::IotThing => Ok(iot_thing::removal()),
@@ -1642,6 +1662,14 @@ impl Owner {
             Self::S3ControlResource(_) => Ok(None),
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::update(ctx, region, kind, resource, declared).await
+            }
+            // `UpdateStream` writes the description, the files and the role of the stream it
+            // addresses by id, so a changed declaration is applied in place and the stream
+            // keeps its identity and its ARN; AWS IoT publishes no call that edits an OTA
+            // UPDATE at all, so a changed declaration of one replaces the resource instead
+            // ([`iot_ota_resources::update`]).
+            Self::IotOtaResource(kind) => {
+                iot_ota_resources::update(ctx, region, kind, resource, declared).await
             }
             // `UpdateThing` writes the attribute list of the thing it addresses by name, so a
             // changed declaration is applied in place and the thing keeps its identity, its ARN
@@ -2069,6 +2097,10 @@ impl Owner {
             // The tags of a provisioning template and of a role alias that already exist are
             // reconciled by no arm here yet either, so nothing is asked about them.
             Self::IotProvisioningResource(_) => Ok(()),
+            // The tags of a stream and of an OTA update that already exist are reconciled by no
+            // arm here yet ([`Provisioner::retag`]'s own default), so nothing is asked about
+            // them.
+            Self::IotOtaResource(_) => Ok(()),
             // The tags of a topic rule that already exists are reconciled by its own update,
             // which re-applies the declaration's whole tag set through `TagResource`
             // ([`iot_topic_rule::update`]), so nothing is asked about them here.
@@ -2478,6 +2510,11 @@ impl Owner {
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::delete(ctx, region, kind, resource).await
             }
+            // Nor of a stream or an OTA update, for the same reason
+            // ([`iot_ota_resources::delete`]).
+            Self::IotOtaResource(kind) => {
+                iot_ota_resources::delete(ctx, region, kind, resource).await
+            }
             // AWS IoT takes no snapshot of a topic rule on the way out either.
             Self::IotTopicRule => iot_topic_rule::delete(ctx, region, resource).await,
             // AWS IoT takes no snapshot of a thing on the way out: there is no such call, so a
@@ -2816,6 +2853,9 @@ impl Owner {
             // one its create carried and no call of that service edits
             // ([`s3control_resources::actual_configuration`]).
             Self::S3ControlResource(_) => s3control_resources::actual_configuration(),
+            Self::IotOtaResource(kind) => {
+                iot_ota_resources::actual_configuration(ctx, region, kind, resource).await?
+            }
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::actual_configuration(ctx, region, kind, resource)
                     .await?
@@ -3098,8 +3138,8 @@ impl Owner {
             // Amazon WorkSpaces' resource providers report that service's own message as it came.
             Self::WorkSpacesResource(_) => message.to_string(),
             // The two other AWS IoT providers report that service's own message as it came
-            // too.
-            Self::IotProvisioningResource(_) => message.to_string(),
+            // too, and so do the two that create a stream and an OTA update.
+            Self::IotProvisioningResource(_) | Self::IotOtaResource(_) => message.to_string(),
             // Amazon CloudFront's does the same.
             Self::CloudFrontResource(_) => message.to_string(),
             // Amazon ECS's does the same.
@@ -3522,6 +3562,10 @@ pub(in crate::state) enum Owner {
     /// fleet-provisioning template, and the role alias a device assumes credentials through.
     /// Which of them it is travels with the owner, so the algorithm resolves the type once.
     IotProvisioningResource(iot_provisioning_resources::Kind),
+    /// One of the two AWS IoT types [`iot_ota_resources`] creates: the stream a file is
+    /// delivered to a device in chunks through, and the over-the-air update deployed from one.
+    /// Which of them it is travels with the owner, so the algorithm resolves the type once.
+    IotOtaResource(iot_ota_resources::Kind),
     /// `AWS::IoT::Thing`, whose arms are [`iot_thing`]'s: the record of the AWS IoT thing
     /// registry every later control-plane call about the device resolves by name.
     IotThing,
@@ -3802,6 +3846,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = iot_provisioning_resources::kind_of(resource_type) {
         return Some(Owner::IotProvisioningResource(kind));
+    }
+    if let Some(kind) = iot_ota_resources::kind_of(resource_type) {
+        return Some(Owner::IotOtaResource(kind));
     }
     if resource_type == iot_thing::IOT_THING {
         return Some(Owner::IotThing);

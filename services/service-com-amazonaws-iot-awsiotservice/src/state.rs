@@ -3901,8 +3901,8 @@ pub mod streams;
 pub use streams::{
     absent_stream_file, absent_stream_file_message, missing_stream_message, stream_arn,
     stream_version_ceiling_message, unassumable_stream_role_message, RegisteredStream,
-    StreamUpdate, StreamUpdateRefusal, FIRST_STREAM_VERSION, MAX_STREAMS, MAX_STREAM_TAGS,
-    MAX_STREAM_VERSION,
+    StreamUpdate, StreamUpdateRefusal, ACCESS_DENIED_STREAM_FILE_MESSAGE, FIRST_STREAM_VERSION,
+    MAX_STREAMS, MAX_STREAM_TAGS, MAX_STREAM_VERSION,
 };
 
 // WHEN an authorizer may be deleted — the status a record must carry before a delete of

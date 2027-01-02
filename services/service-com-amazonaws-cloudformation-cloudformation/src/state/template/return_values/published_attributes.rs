@@ -76,6 +76,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         return names;
     }
     match resource_type {
+        // AWS IoT's STREAM: the ARN its `Ref` returns — the handle an `iot:DescribeStream`
+        // policy statement names one by — and the id that ARN carries.
+        crate::state::provisioning::iot_ota_resources::IOT_STREAM => {
+            crate::state::provisioning::iot_ota_resources::STREAM_ATTRIBUTE_NAMES
+        }
         // Amazon Comprehend's custom document classifier publishes the ARN its `Ref` returns —
         // the handle every call of that service on the trained model takes — and nothing else.
         crate::state::provisioner::comprehend_document_classifier::COMPREHEND_DOCUMENT_CLASSIFIER => {

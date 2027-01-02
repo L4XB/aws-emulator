@@ -110,18 +110,26 @@ pub fn unassumable_stream_role_message(role_arn: &str) -> String {
 }
 
 /// The refusal a create whose file names an object the account's object storage holds
-/// nothing at is answered with: the modelled `InvalidRequestException` (HTTP 400).
+/// nothing at is answered with: the modelled `UnauthorizedException` ("You are not
+/// authorized to perform this operation", HTTP 401).
 ///
 /// A stream's file IS the S3 object it names — "A stream transports data bytes in chunks
-/// or blocks packaged as MQTT messages from a source like S3" (`CreateStream`) — so a
-/// file pointed at nothing could never be streamed to a device. The fixed text is the
-/// sentence this error class carries, and the one variable part is the `s3://` address
-/// built from the request's own `bucket` and `key`.
-pub fn absent_stream_file_message(bucket: &str, key: &str) -> String {
-    format!("The S3 object s3://{bucket}/{key} does not exist")
+/// or blocks packaged as MQTT messages from a source like S3" (`CreateStream`) — and the
+/// read of it is made UNDER the role the request named, so an object that read does not
+/// return is reported as the GET being denied rather than as the object being absent: a
+/// role that may read one object of a bucket and not another cannot tell a caller which of
+/// the two it is. The sentence is fixed, with no variable part at all — it names neither
+/// the object nor the role — which is what keeps a caller from reading the existence of an
+/// object out of a denial.
+pub const ACCESS_DENIED_STREAM_FILE_MESSAGE: &str = "Access denied when trying to get object.";
+
+/// That sentence, which is the whole of what this refusal says. A function rather than the
+/// constant alone so every site that reports it reads the one spelling.
+pub fn absent_stream_file_message() -> String {
+    ACCESS_DENIED_STREAM_FILE_MESSAGE.to_string()
 }
 
-/// The address of the FIRST of `files` this emulator's own Amazon S3 answered that it
+/// The refusal for the FIRST of `files` this emulator's own Amazon S3 answered that it
 /// holds no object at, as the sentence [`absent_stream_file_message`] states it — or
 /// `None` when the store held, or said nothing about, every one of them.
 ///
@@ -183,7 +191,7 @@ pub async fn absent_stream_file(
         if ::service_common::s3_object_read::answered_refusal(&answer)
             == ::service_common::s3_object_read::ObjectRead::Absent
         {
-            return Some(absent_stream_file_message(bucket, key));
+            return Some(absent_stream_file_message());
         }
     }
     None

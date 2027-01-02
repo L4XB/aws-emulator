@@ -76,6 +76,16 @@ pub fn replacement_deletes_first(resource_type: &str) -> bool {
 /// stating one of them differently asks for a different resource.
 pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
     match resource_type {
+        // An AWS IoT OTA UPDATE keeps everything its create fixed: that service publishes no
+        // call that edits one at all — `CreateOTAUpdate`, `GetOTAUpdate`, `ListOTAUpdates` and
+        // `DeleteOTAUpdate` are the whole of what it offers for one — so a declaration
+        // restating its targets, its files, its protocols, its role or any of its job
+        // configurations asks for an update this stack can only make by creating it again. Its
+        // `Tags` are the one property an update that exists takes a new value for, through that
+        // service's own tagging calls.
+        crate::state::provisioning::iot_ota_resources::IOT_OTA_UPDATE => {
+            crate::state::provisioning::iot_ota_resources::OTA_UPDATE_REPLACEMENT_PROPERTIES
+        }
         // A CodeDeploy APPLICATION keeps the COMPUTE PLATFORM it was created for:
         // `UpdateApplication`'s input carries the application's name and a new name for it and
         // NOTHING else (`smithy_query(query="operation",operation="UpdateApplication")`), so a

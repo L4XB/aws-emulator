@@ -4921,6 +4921,11 @@ pub(crate) fn return_values(
         other if crate::state::provisioner::transcribe_resources::resource_of(other).is_some() => {
             transcribe::transcribe_return_values(other, region, name, attributes)
         }
+        // AWS IoT's own control plane: the STREAM that delivers a file to a device in chunks,
+        // whose row lives beside the table ([`iot_streams`]) rather than inline here.
+        crate::state::provisioning::iot_ota_resources::IOT_STREAM => {
+            iot_streams::iot_stream_return_values(region, name, attributes)
+        }
         // The POLICY on a Multi-Region Access Point: "Ref returns the MrapName".
         s3control::S3_MULTI_REGION_ACCESS_POINT_POLICY => {
             mrap_policy_return_values(properties, name, scope, budget, attributes)

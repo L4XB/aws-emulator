@@ -470,6 +470,12 @@ mod iam_policy;
 /// `AWS::IoT::Authorizer`: the custom authorizer a stack declares, created in AWS IoT
 /// itself ([`iot_authorizer`]).
 pub(super) mod iot_authorizer;
+/// `AWS::IoT::Stream` and `AWS::IoT::OTAUpdate`: the stream a stack declares for delivering a
+/// file to devices in chunks and the over-the-air update it deploys from one, each created in
+/// AWS IoT itself. Visible to the rest of this service's state because the types' own names,
+/// the property each names its resource with and the properties an update takes no new value
+/// for live here, beside the arms that provision them ([`iot_ota_resources`]).
+pub(in crate::state) mod iot_ota_resources;
 /// `AWS::IoT::ProvisioningTemplate` and `AWS::IoT::RoleAlias`: the fleet-provisioning
 /// template a stack declares and the role alias a device assumes credentials through, each
 /// created in AWS IoT itself ([`iot_provisioning_resources`]).

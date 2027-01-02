@@ -259,6 +259,14 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // model), which a generated name is already inside — letters, digits and the hyphen
         // are all admitted — but may be longer than.
         crate::state::provisioning::iot_thing::IOT_THING => rules(128, Characters::AsGenerated),
+        // The same service's `CreateStream.streamId` and `CreateOTAUpdate.otaUpdateId`:
+        // `StreamId` and `OTAUpdateId`, each `@length(min: 1, max: 128)` with pattern
+        // `^[a-zA-Z0-9_-]+$` (AWS IoT's own Smithy model), which a generated name is already
+        // inside — letters, digits and the hyphen are all admitted — but may be longer than.
+        crate::state::provisioning::iot_ota_resources::IOT_STREAM
+        | crate::state::provisioning::iot_ota_resources::IOT_OTA_UPDATE => {
+            rules(128, Characters::AsGenerated)
+        }
         // The same service's `CreateTopicRule.ruleName`: `RuleName`,
         // `@length(min: 1, max: 128)` with pattern `^[a-zA-Z0-9_]+$` (AWS IoT's own Smithy
         // model), which admits letters, digits and the UNDERSCORE and no hyphen at all — so a
@@ -2066,6 +2074,18 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         // the identifier every call on one takes, so it is the physical id.
         crate::state::provisioning::iot_topic_rule::IOT_TOPIC_RULE => {
             Some(crate::state::provisioning::iot_topic_rule::RULE_NAME)
+        }
+        // The same service's `CreateStream` takes a `streamId` — "Ref returns the stream ID"
+        // — and `CreateOTAUpdate` an `otaUpdateId`, each bound as that call's `@httpLabel`, so
+        // the types publish `StreamId` and `OtaUpdateId`; the types' last segments are `Stream`
+        // and `OTAUpdate`, so neither `StreamName`/`OTAUpdateName` nor `Name` finds either.
+        // That id is what the resource is CREATED under and the identifier every call on one
+        // takes, so it is the physical id.
+        crate::state::provisioning::iot_ota_resources::IOT_STREAM => {
+            Some(crate::state::provisioning::iot_ota_resources::STREAM_ID)
+        }
+        crate::state::provisioning::iot_ota_resources::IOT_OTA_UPDATE => {
+            Some(crate::state::provisioning::iot_ota_resources::OTA_UPDATE_ID)
         }
         // Amazon SES's `CreateReceiptRuleSet` takes a `RuleSetName` — "Ref returns the rule
         // set name" — so the type publishes `RuleSetName`; the type's last segment is

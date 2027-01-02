@@ -35,8 +35,9 @@ const ABSENT_BUCKET: &str = "no-such-firmware-bucket";
 /// well-formed ARN serves every case.
 const STREAM_ROLE: &str = "arn:aws:iam::000000000000:role/IoTStreamRole";
 
-/// The modelled error a refused create carries (`@httpError 400`).
-const INVALID_REQUEST: &str = "InvalidRequestException";
+/// The modelled error a create whose read of a file was DENIED carries (`@httpError 401`,
+/// `UnauthorizedException`, "You are not authorized to perform this operation").
+const UNAUTHORIZED: &str = "UnauthorizedException";
 
 /// AWS IoT and Amazon S3 on ONE shared engine, behind the real router.
 struct Emulator {
@@ -255,7 +256,9 @@ async fn a_stream_whose_files_are_staged_objects_is_created() {
 }
 
 /// RULE: the object store ANSWERING that it holds nothing at a file's address refuses the
-/// create, which states that address, and leaves no stream behind.
+/// create as a GET that was DENIED — the read is made under the role the request named, and a
+/// denial cannot tell a caller which object of a bucket is missing — and leaves no stream
+/// behind.
 #[tokio::test]
 async fn a_stream_whose_file_names_an_unheld_object_is_refused() {
     let emulator = Emulator::new();
@@ -264,22 +267,20 @@ async fn a_stream_whose_file_names_an_unheld_object_is_refused() {
 
     // The rows span which part of the address the store holds nothing for (a key in a
     // bucket that IS there, a bucket it does not hold at all), the nesting of that key,
-    // and where in `files` the unheld object sits.
-    let rows: Vec<(&str, Value, String)> = vec![
+    // and where in `files` the unheld object sits. The refusal is the same DENIAL for every
+    // one of them, which is the point: it states which object the read was for nowhere.
+    let rows: Vec<(&str, Value)> = vec![
         (
             "a key the bucket does not hold",
             json!([file_at(0, BUCKET, "absent.bin")]),
-            format!("s3://{BUCKET}/absent.bin"),
         ),
         (
             "a nested key the bucket does not hold",
             json!([file_at(0, BUCKET, "releases/v3/kernel.bin")]),
-            format!("s3://{BUCKET}/releases/v3/kernel.bin"),
         ),
         (
             "a bucket the account does not hold",
             json!([file_at(0, ABSENT_BUCKET, "firmware.bin")]),
-            format!("s3://{ABSENT_BUCKET}/firmware.bin"),
         ),
         (
             "a later file naming an unheld object",
@@ -287,29 +288,28 @@ async fn a_stream_whose_file_names_an_unheld_object_is_refused() {
                 file_at(0, BUCKET, "firmware.bin"),
                 file_at(1, BUCKET, "absent.bin"),
             ]),
-            format!("s3://{BUCKET}/absent.bin"),
         ),
     ];
 
-    for (case, files, address) in &rows {
+    for (case, files) in &rows {
         let refused = emulator.create_stream("refused", files).await;
         assert_eq!(
             refused.status,
-            400,
-            "case {case:?}: expected 400, got {} body {}",
+            401,
+            "case {case:?}: expected 401, got {} body {}",
             refused.status,
             refused.text()
         );
         assert_eq!(
             refused.error_code(),
-            INVALID_REQUEST,
+            UNAUTHORIZED,
             "case {case:?}: got {}",
             refused.text()
         );
         assert_eq!(
             refused.error_message(),
-            format!("The S3 object {address} does not exist"),
-            "case {case:?}: the refusal must state the object that is not there"
+            service_com_amazonaws_iot_awsiotservice::state::ACCESS_DENIED_STREAM_FILE_MESSAGE,
+            "case {case:?}: the refusal must be the denial that service words"
         );
         let read = emulator.describe_stream("refused").await;
         assert_eq!(

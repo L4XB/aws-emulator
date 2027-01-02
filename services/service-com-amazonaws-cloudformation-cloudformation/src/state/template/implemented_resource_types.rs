@@ -35,6 +35,10 @@ use super::*;
 /// (`AWS::Glue::Job`, whose `Ref` is the job name, which is the default this module already
 /// gives every type).
 pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
+    // The AWS IoT STREAM, publishing the ARN its `Ref` returns and the id that ARN carries:
+    // both are built from the `StreamId` the declaration states rather than minted by AWS IoT,
+    // so these naming rules compute them from the declaration itself.
+    crate::state::provisioning::iot_ota_resources::IOT_STREAM,
     // The two IAM Access Analyzer types: the analyzer, publishing the ARN that service records
     // for it, and the archive rule of one, publishing that ARN with the rule's own name beneath
     // it and the two instants that service keeps for the rule.

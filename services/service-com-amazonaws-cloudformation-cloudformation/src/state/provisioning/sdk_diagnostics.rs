@@ -854,6 +854,20 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "Identitystore",
         SdkDiagnostic::Attempts,
     ),
+    // AWS IoT's SDK names it `IoT` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` its resource types are spelled with, so the name is neither its
+    // signing name (`iot`) nor that name initial-capped. The shape is the one that names the
+    // refused OPERATION and that service's error code, as the recorded `ResourceStatusReason`
+    // of an `AWS::IoT::Stream` whose declared file names an Amazon S3 object the role cannot
+    // get carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__iam__iot__s3.cfn-iot-stream-nonexistent-s3-object-rejected`, whose
+    // reason reads `Resource handler returned message: "<the service's sentence> (Service: IoT;
+    // Operation: CreateStream; Status Code: 401; Error Code: UnauthorizedException; Request ID:
+    // …)" (RequestToken: …, HandlerErrorCode: …)`). Only the arms that NAME their calls carry
+    // it ([`provisioning::iot_ota_resources`]); this service's other providers here make their
+    // calls without naming the operation, so none of them gains a diagnostic from this row.
+    ("iot", "IoT", SdkDiagnostic::Operation),
     // AWS IoT SiteWise's SDK names it `IoTSiteWise` — that model's own `sdkId`
     // (`smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` its resource types are spelled with, so the name is neither its

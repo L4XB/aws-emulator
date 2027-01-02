@@ -1269,10 +1269,16 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // AWS IoT
     "AWS::IoT::Authorizer",
     "AWS::IoT::Certificate",
+    // The STREAM that delivers a file to a device in chunks and the over-the-air UPDATE
+    // deployed from one are each created in the owning service
+    // (`super::provisioning::iot_ota_resources`) by its own `CreateStream` and
+    // `CreateOTAUpdate`.
+    crate::state::provisioning::iot_ota_resources::IOT_OTA_UPDATE,
     "AWS::IoT::Policy",
     "AWS::IoT::PolicyPrincipalAttachment",
     "AWS::IoT::ProvisioningTemplate",
     "AWS::IoT::RoleAlias",
+    crate::state::provisioning::iot_ota_resources::IOT_STREAM,
     "AWS::IoT::Thing",
     "AWS::IoT::ThingPrincipalAttachment",
     "AWS::IoT::TopicRule",

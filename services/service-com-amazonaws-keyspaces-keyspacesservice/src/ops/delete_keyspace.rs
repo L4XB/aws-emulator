@@ -8,8 +8,9 @@
 //! A repeat of this call while the keyspace is already `DELETING` is the modelled
 //! `ConflictException`, NOT the no-error repeat `DeleteTable` documents for a table: the
 //! service documents no keyspace-level behaviour here, and an action already in progress
-//! is what this model's `ConflictException` names — the same answer `UpdateKeyspace` and
-//! `DeleteType` already give for a resource of theirs that is mid-change.
+//! is what this model's `ConflictException` names. A change of the keyspace's OWN that is
+//! still settling — its creation, or a replication change — is not that conflict: the drop
+//! is served, exactly as a new table or type added to such a keyspace is.
 //!
 //! The paragraphs below are the scaffold's own notes on how an operation is shaped and
 //! how it reaches state; they still describe this file.
@@ -203,26 +204,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A keyspace is deletable only from `ACTIVE`. While a change of its own is still
-        // settling — the creation `CreateKeyspace` started, the replication change
-        // `UpdateKeyspace` started, or a deletion a previous call to this operation
-        // started — this is the modelled conflict: "Amazon Keyspaces couldn't complete the
-        // requested action. This error may occur if you try to perform an action and the
-        // same or a different action is already in progress." The caller's recourse is to
-        // wait for that action, so the status it is waiting on is in the message.
-        if keyspace.status != crate::state::KEYSPACE_STATUS_ACTIVE {
-            let message = if keyspace.is_deleting() {
-                crate::state::keyspace_deleting_rejection(&input.keyspace_name)
-            } else {
-                format!(
-                    "Keyspace '{}' is in status {} and cannot be deleted until it is {}.",
-                    input.keyspace_name,
-                    keyspace.status,
-                    crate::state::KEYSPACE_STATUS_ACTIVE
-                )
-            };
+        // A keyspace whose own DELETION is already in flight takes no second drop: that is the
+        // modelled conflict — "you try to perform an action and the same or a different action
+        // is already in progress" — and the caller's recourse is to wait for the deletion it
+        // already asked for.
+        //
+        // A change of the keyspace's OWN that is still settling — the creation `CreateKeyspace`
+        // started, or the replication change `UpdateKeyspace` started — holds the drop out no
+        // more than it holds a new table or type out (`CreateTable`, `CreateType` and
+        // `RestoreTable` all serve a keyspace that is still `CREATING`): a caller that has the
+        // create's own answer back, and reads the keyspace through `GetKeyspace`, holds every
+        // readiness signal this API gives for a keyspace in one Region — `GetKeyspace` reports
+        // no status for one — so a drop refused after that is a refusal the caller has no way
+        // to act on.
+        if keyspace.is_deleting() {
             return Err(DeleteKeyspaceErrorModeled::ConflictException(ConflictException {
-                message: Some(message),
+                message: Some(crate::state::keyspace_deleting_rejection(
+                    &input.keyspace_name,
+                )),
             })
             .into());
         }

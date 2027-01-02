@@ -12,12 +12,13 @@
 //!    window, and only once the clock settles the deletion is it gone. `DELETING` is a
 //!    member of the model's own `KeyspaceStatus` value set and reaches a client through
 //!    `ReplicationGroupStatus$keyspaceStatus` ("The status of the keyspace").
-//! 2. A keyspace is deletable only once it and everything in it has settled: while a
-//!    change of its own is in flight, or a table or type of it is `CREATING`/`UPDATING`
-//!    (the state in which `DeleteTable` itself refuses to drop a table), the delete is
-//!    the modelled `ConflictException` — "you try to perform an action and the same or a
-//!    different action is already in progress" — and nothing is written. A resource
-//!    already `DELETING` is on its way out and blocks nothing.
+//! 2. A keyspace is deletable once everything IN it has settled: while a table or type of it
+//!    is `CREATING`/`UPDATING` (the state in which `DeleteTable` itself refuses to drop a
+//!    table), the delete is the modelled `ConflictException` — "you try to perform an action
+//!    and the same or a different action is already in progress" — and nothing is written. A
+//!    resource already `DELETING` is on its way out and blocks nothing, and a change of the
+//!    KEYSPACE'S OWN — its create, or a replication change — blocks nothing either: only a
+//!    drop already in flight makes a second drop that conflict.
 //! 3. A keyspace whose deletion is in progress takes no new resource: the modelled
 //!    `ConflictException` while it is still there, and the modelled
 //!    `ResourceNotFoundException` once it is gone.
@@ -425,35 +426,12 @@ struct Pending {
     setup: fn(&'static str) -> Vec<(&'static str, Value)>,
 }
 
-/// The rows: every way a keyspace or a resource of it can be mid-change here — the create
-/// that puts it in `CREATING`, and each update that puts it in `UPDATING`.
+/// The rows: every way a TABLE or TYPE of a keyspace can be mid-change here — the create
+/// that puts it in `CREATING`, and each update that puts it in `UPDATING`. A change of the
+/// keyspace's OWN is not one of them: it does not hold the drop out
+/// ([`a_keyspace_is_dropped_while_a_change_of_its_own_is_settling`]).
 fn pending_rows() -> Vec<Pending> {
     vec![
-        Pending {
-            keyspace: "creating_ks",
-            resource: InFlight::Keyspace,
-            status: keyspaces::KEYSPACE_STATUS_CREATING,
-            // Nothing to do: the keyspace is created by the harness and the delete
-            // follows without waiting for it to settle.
-            setup: |_| Vec::new(),
-        },
-        Pending {
-            keyspace: "updating_ks",
-            resource: InFlight::Keyspace,
-            status: keyspaces::KEYSPACE_STATUS_UPDATING,
-            setup: |keyspace| {
-                vec![(
-                    "UpdateKeyspace",
-                    json!({
-                        "keyspaceName": keyspace,
-                        "replicationSpecification": {
-                            "replicationStrategy": "MULTI_REGION",
-                            "regionList": [REGION, OTHER_REGIONS[0]],
-                        },
-                    }),
-                )]
-            },
-        },
         Pending {
             keyspace: "creating_tbl_ks",
             resource: InFlight::Table("pending_tbl"),
@@ -540,18 +518,14 @@ async fn pending_status(emulator: &Emulator, row: &Pending) -> String {
     }
 }
 
-/// RULE 2: a keyspace with a change in flight — its own, or one of a table or type it
-/// holds — is refused with the modelled conflict, nothing is deleted, and the same
-/// request is accepted once the clock has settled that change.
+/// RULE 2: a keyspace holding a table or type with a change in flight is refused with the
+/// modelled conflict, nothing is deleted, and the same request is accepted once the clock
+/// has settled that change.
 #[tokio::test]
 async fn deleting_a_keyspace_with_a_change_in_flight_answers_the_modelled_conflict() {
     let emulator = Emulator::start();
     for row in pending_rows() {
         let case = row.keyspace;
-        // Every keyspace starts single-Region. The `updating_ks` row's own update is what
-        // makes it `MULTI_REGION`, which is the only shape the model reports a keyspace
-        // status for — so that row can read the status it claims, while `creating_ks` is
-        // observed through the delete itself.
         assert_ok(
             case,
             emulator
@@ -566,18 +540,13 @@ async fn deleting_a_keyspace_with_a_change_in_flight_answers_the_modelled_confli
         }
 
         // The row really is mid-change: a refusal of a keyspace that had already settled
-        // would prove nothing. The `creating_ks` row is read through its own delete
-        // below, having no status on the wire.
-        if !(matches!(row.resource, InFlight::Keyspace)
-            && row.status == keyspaces::KEYSPACE_STATUS_CREATING)
-        {
-            assert_eq!(
-                pending_status(&emulator, &row).await,
-                row.status,
-                "case {case:?}: expected the resource to be {} when the delete is called",
-                row.status
-            );
-        }
+        // would prove nothing.
+        assert_eq!(
+            pending_status(&emulator, &row).await,
+            row.status,
+            "case {case:?}: expected the resource to be {} when the delete is called",
+            row.status
+        );
 
         let (status, body) = emulator
             .call("DeleteKeyspace", json!({"keyspaceName": case}))
@@ -621,6 +590,115 @@ async fn deleting_a_keyspace_with_a_change_in_flight_answers_the_modelled_confli
             status, 200,
             "case {case:?}: an accepted delete leaves the keyspace observable, got \
              {status} {body}"
+        );
+    }
+}
+
+/// RULE 2's complement, and the one the recorded create-then-delete sequence shows: a change
+/// of the KEYSPACE'S OWN that is still settling does not hold its drop out. Only a drop
+/// already in flight does, and that one is the modelled conflict naming `DELETING`.
+///
+/// The rows span every status a keyspace's own change leaves it in — the `CREATING` its
+/// create leaves, the `UPDATING` a replication change leaves, and the `DELETING` a drop
+/// leaves — each reached through the call that leaves it there, and each followed by the
+/// drop and by the reads that say what the drop did.
+#[tokio::test]
+async fn a_keyspace_is_dropped_while_a_change_of_its_own_is_settling() {
+    let emulator = Emulator::start();
+    let own_changes = vec![
+        Pending {
+            keyspace: "own_creating_ks",
+            resource: InFlight::Keyspace,
+            status: keyspaces::KEYSPACE_STATUS_CREATING,
+            // Nothing to do: the create below is the change in flight, and the drop follows
+            // it without waiting for it to settle.
+            setup: |_| Vec::new(),
+        },
+        Pending {
+            keyspace: "own_updating_ks",
+            resource: InFlight::Keyspace,
+            status: keyspaces::KEYSPACE_STATUS_UPDATING,
+            setup: |keyspace| {
+                vec![(
+                    "UpdateKeyspace",
+                    json!({
+                        "keyspaceName": keyspace,
+                        "replicationSpecification": {
+                            "replicationStrategy": "MULTI_REGION",
+                            "regionList": [REGION, OTHER_REGIONS[0]],
+                        },
+                    }),
+                )]
+            },
+        },
+    ];
+
+    for row in &own_changes {
+        let case = row.keyspace;
+        assert_ok(
+            case,
+            emulator
+                .call("CreateKeyspace", json!({"keyspaceName": case}))
+                .await,
+        );
+        for (operation, body) in (row.setup)(case) {
+            // The update is accepted only once the create it follows has settled, which is
+            // a condition on the keyspace and not on the clock the test runs under.
+            tokio::time::sleep(settle_wait()).await;
+            assert_ok(case, emulator.call(operation, body).await);
+        }
+        // The keyspace really is mid-change for the row that can say so: a single-Region
+        // keyspace reports no status of its own, so the `CREATING` row is observed through
+        // the drop it is accepted for.
+        if row.status != keyspaces::KEYSPACE_STATUS_CREATING {
+            assert_eq!(
+                pending_status(&emulator, row).await,
+                row.status,
+                "case {case:?}: expected the keyspace to be {} when the drop is called",
+                row.status
+            );
+        }
+        // Readable, which is the only readiness signal this API gives a keyspace held in one
+        // Region — and what the drop below must therefore be served after.
+        let (status, body) = get_keyspace(&emulator, case).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the keyspace must be readable before the drop, got {status} {body}"
+        );
+
+        assert_ok(
+            case,
+            emulator
+                .call("DeleteKeyspace", json!({"keyspaceName": case}))
+                .await,
+        );
+        // A second drop, while the first is in flight, is the modelled conflict — the one
+        // status that does hold a drop out.
+        let (status, body) = emulator
+            .call("DeleteKeyspace", json!({"keyspaceName": case}))
+            .await;
+        assert_failure(case, (status, body.clone()), CONFLICT_STATUS, CONFLICT_CODE);
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(case) && message.contains(keyspaces::KEYSPACE_STATUS_DELETING),
+            "case {case:?}: expected the refusal to name the keyspace and {}, got {body}",
+            keyspaces::KEYSPACE_STATUS_DELETING
+        );
+
+        // And the drop really removed it: once the clock has settled the deletion, the
+        // keyspace stops being readable.
+        tokio::time::sleep(settle_wait()).await;
+        let (status, body) = get_keyspace(&emulator, case).await;
+        assert_failure(
+            case,
+            (status, body.clone()),
+            400,
+            "ResourceNotFoundException",
+        );
+        assert_eq!(
+            body["message"],
+            json!(format!("Keyspace {case} does not exist")),
+            "case {case:?}: expected the read of the dropped keyspace to say so, got {body}"
         );
     }
 }

@@ -30,6 +30,13 @@
 //! case is significant and how a Keyspaces record carries one. A statement's clauses are the
 //! ones the request carried: a setting the caller did not state is left out rather than
 //! rendered at its default, because the statement reports what the call RAN.
+//!
+//! The call's NAME and its OUTCOME are reported the same way — as the CQL the control plane
+//! ran rather than as the API that submitted it: [`recorded_event_name_of`] is the statement a
+//! record names the call by, and [`recorded_error_code`] the Cassandra error class a record of
+//! a REFUSED statement carries in place of the name of the exception shape its caller was
+//! answered with. A call that ran no statement is named and classified by the API's own
+//! spellings.
 
 use serde_json::Value;
 
@@ -49,34 +56,192 @@ const MULTI_REGION_CLASS: &str = "NetworkTopologyStrategy";
 /// CQL form of a multi-Region keyspace states that factor per Region.
 const REPLICAS_PER_REGION: &str = "3";
 
-/// The `eventName` a record of a call to `operation` carries: the name of the CQL
-/// data-definition statement this control plane RUNS for that call, and the operation's own
-/// modelled name for a call that runs none.
+/// The `eventName` a record of a call to `operation` carries, read off the operation alone:
+/// the name of the CQL data-definition statement this control plane RUNS for that call, and
+/// the operation's own modelled name for a call whose statement the operation alone does not
+/// settle.
 ///
 /// A Cassandra-compatible control plane performs each schema change by running one CQL
 /// statement ([`statement_for`]), and event history names such a call after the statement
 /// rather than after the API operation that submitted it: an update of a table is recorded as
 /// the `ALTER TABLE` it ran, a delete as the `DROP`. So the name is the statement's own leading
-/// keywords in CloudTrail's PascalCase — one row per arm of [`statement_for`], whose rendering
-/// each name is read off — and a call that runs no statement (a read of what the account holds,
-/// and the two tag operations, which address a resource by ARN rather than by a CQL identifier)
-/// keeps the operation's modelled name.
+/// keywords in CloudTrail's PascalCase, and a call that runs no statement of its own — every
+/// read of what the account holds — keeps the operation's modelled name.
+///
+/// The two tag operations are named by [`recorded_event_name_of`] instead, which statement they
+/// run being a property of the resource they addressed rather than of the operation; this
+/// answers their modelled name, which is what a call that never reached the operation is
+/// recorded under.
 #[must_use]
 pub fn recorded_event_name(operation: &str) -> &str {
     match operation {
         // `CREATE KEYSPACE`, `ALTER KEYSPACE`, `DROP KEYSPACE`.
-        "UpdateKeyspace" => "AlterKeyspace",
+        "UpdateKeyspace" => ALTER_KEYSPACE_EVENT,
         "DeleteKeyspace" => "DropKeyspace",
         // `CREATE TABLE`, `ALTER TABLE`, `DROP TABLE`, `RESTORE TABLE`.
-        "UpdateTable" => "AlterTable",
+        "UpdateTable" => ALTER_TABLE_EVENT,
         "DeleteTable" => "DropTable",
-        // `CREATE TYPE`, `DROP TYPE`.
-        "DeleteType" => "DropType",
-        // `CreateKeyspace`, `CreateTable`, `RestoreTable` and `CreateType` run a statement
-        // whose name is already the operation's, and every other call runs none.
+        // `CREATE TYPE`, `DROP TYPE` — whose records name the statement's SUBJECT as CQL's
+        // own abbreviation for a user-defined type, `Udt`, rather than by the `TYPE` keyword
+        // the statement spells it with.
+        "CreateType" => "CreateUdt",
+        "DeleteType" => "DropUdt",
+        // `CreateKeyspace`, `CreateTable` and `RestoreTable` run a statement whose name is
+        // already the operation's, and every read runs none.
         named => named,
     }
 }
+
+/// The name of the statement that alters a TABLE, which is also the name a table's own update
+/// is recorded under.
+const ALTER_TABLE_EVENT: &str = "AlterTable";
+
+/// The name of the statement that alters a KEYSPACE.
+const ALTER_KEYSPACE_EVENT: &str = "AlterKeyspace";
+
+/// The `eventName` a record of a call to `operation` DISPATCHED with `parameters` carries:
+/// every name [`recorded_event_name`] gives, and then the name of the statement a tag change
+/// ran, which the resource it addressed decides.
+///
+/// A tag change is a change of the tagged resource's own properties, and a Cassandra-compatible
+/// control plane makes one with the `ALTER` statement that states that resource's `TAGS` — so
+/// which statement a tag call ran is a property of the kind of resource its `resourceArn`
+/// named, not of the operation: a table, or one of that table's CDC streams, is altered by
+/// `ALTER TABLE`, and a keyspace by `ALTER KEYSPACE`. A request whose ARN names no resource of
+/// this service altered nothing, and keeps the operation's own name.
+#[must_use]
+pub fn recorded_event_name_of<'a>(operation: &'a str, parameters: &Value) -> &'a str {
+    if !matches!(operation, "TagResource" | "UntagResource") {
+        return recorded_event_name(operation);
+    }
+    match addressed_resource(parameters) {
+        Some(crate::state::ResourceRef::Keyspace { .. }) => ALTER_KEYSPACE_EVENT,
+        Some(crate::state::ResourceRef::Table { .. } | crate::state::ResourceRef::Stream { .. }) => {
+            ALTER_TABLE_EVENT
+        }
+        None => operation,
+    }
+}
+
+/// The resource the `resourceArn` a call carried names, or `None` for a call that carries no
+/// such member or an ARN of no form this service has a resource for.
+fn addressed_resource(parameters: &Value) -> Option<crate::state::ResourceRef> {
+    parameters
+        .get("resourceArn")
+        .and_then(Value::as_str)
+        .and_then(crate::state::parse_resource_arn)
+}
+
+/// The Cassandra protocol error class a REFUSED call is recorded under: the class the
+/// statement the control plane ran for it failed with, which is what the record carries as its
+/// `errorCode` instead of the name of the exception shape the caller was answered with.
+///
+/// A record of a call this control plane performed as a STATEMENT reports it as the CQL it ran
+/// ([`recorded_event_name`], [`statement_for`]), and reports a failed one as CQL failed: the
+/// classes below are the ones Cassandra's own protocol defines, each reached from the fault
+/// this API answered its caller with.
+///
+/// * [`ALREADY_EXISTS`] — "the query attempted to create a keyspace or a table that was
+///   already existing": the conflict an operation that CREATES a resource answers when the
+///   account already holds it.
+/// * [`CONFIG_ERROR`] — the class of a statement that cannot be applied to the schema as it
+///   stands: a keyspace, table or type the statement names and the account does not hold, and
+///   a change of the same resource that is already under way.
+/// * [`INVALID`] — the class of a statement this schema will not take: a member outside what
+///   this API accepts, and a limit of the account's the statement would cross.
+/// * [`SERVER_ERROR`] — the class of a statement the server itself could not run.
+///
+/// A call that ran no statement — every read of what the account holds — was no CQL failure,
+/// so its record keeps the fault shape's own name, and so does a fault no class above covers.
+/// `shape_name` is the fault the caller was answered with, and `operation` its operation,
+/// because both whether a statement ran and the class its conflict falls in are the
+/// operation's facts: the same shape reports a name already taken on a create and a change
+/// already under way everywhere else.
+#[must_use]
+pub fn recorded_error_code<'a>(operation: &str, shape_name: &'a str) -> &'a str {
+    if !runs_a_statement(operation) {
+        return shape_name;
+    }
+    match shape_name {
+        CONFLICT_EXCEPTION => {
+            if creates_a_resource(operation) {
+                ALREADY_EXISTS
+            } else {
+                CONFIG_ERROR
+            }
+        }
+        RESOURCE_NOT_FOUND_EXCEPTION => CONFIG_ERROR,
+        VALIDATION_EXCEPTION | SERVICE_QUOTA_EXCEEDED_EXCEPTION => INVALID,
+        INTERNAL_SERVER_EXCEPTION => SERVER_ERROR,
+        named => named,
+    }
+}
+
+/// Whether this control plane performs a call of `operation` by RUNNING a CQL statement, which
+/// is what makes its refusal a CQL failure and its record a record of that statement.
+///
+/// The schema changes ([`statement_for`]) and the two tag operations, whose change is the
+/// `ALTER` that states a resource's tags ([`recorded_event_name_of`]); every other call of
+/// this service reports what the account holds and runs none.
+fn runs_a_statement(operation: &str) -> bool {
+    matches!(
+        operation,
+        "CreateKeyspace"
+            | "UpdateKeyspace"
+            | "DeleteKeyspace"
+            | "CreateTable"
+            | "UpdateTable"
+            | "DeleteTable"
+            | "RestoreTable"
+            | "CreateType"
+            | "DeleteType"
+            | "TagResource"
+            | "UntagResource"
+    )
+}
+
+/// Whether `operation` is one whose statement CREATES the resource it names, which is what
+/// makes its conflict the existence clash [`ALREADY_EXISTS`] names.
+///
+/// One row per `CREATE`/`RESTORE` arm of [`statement_for`]; every other operation's conflict
+/// is a change of an existing resource that is already under way.
+fn creates_a_resource(operation: &str) -> bool {
+    matches!(
+        operation,
+        "CreateKeyspace" | "CreateTable" | "CreateType" | "RestoreTable"
+    )
+}
+
+/// The Cassandra class of a statement that would create something the schema already holds.
+pub const ALREADY_EXISTS: &str = "ALREADY_EXISTS";
+
+/// The Cassandra class of a statement that cannot be applied to the schema as it stands.
+pub const CONFIG_ERROR: &str = "CONFIG_ERROR";
+
+/// The Cassandra class of a statement this schema will not take.
+pub const INVALID: &str = "INVALID";
+
+/// The Cassandra class of a statement the server itself could not run.
+pub const SERVER_ERROR: &str = "SERVER_ERROR";
+
+/// The modelled fault this API answers a caller whose request clashes with what the account
+/// already holds, or with a change already under way, with.
+const CONFLICT_EXCEPTION: &str = "ConflictException";
+
+/// The modelled fault this API answers a caller naming a keyspace, table or type the account
+/// does not hold with.
+const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
+
+/// The modelled fault this API answers a request it will not take with.
+const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The modelled fault this API answers a request that would cross one of the account's limits
+/// with.
+const SERVICE_QUOTA_EXCEEDED_EXCEPTION: &str = "ServiceQuotaExceededException";
+
+/// The modelled fault this API answers a caller with when it could not process the request at
+/// all.
+const INTERNAL_SERVER_EXCEPTION: &str = "InternalServerException";
 
 /// The statement the call to `operation` ran, rendered from `parameters` — the document the
 /// record would otherwise carry — or `None` for a call this service serves without running a
@@ -94,6 +259,46 @@ pub fn statement_for(operation: &str, parameters: &Value) -> Option<String> {
         "CreateType" => Some(create_type(parameters)),
         "DeleteType" => Some(format!("DROP TYPE {}", qualified_type(parameters))),
         _ => None,
+    }
+}
+
+/// The identifiers a record of `operation` states BESIDE the members the call carried: the
+/// keyspace the call's statement names, and the table when it names one.
+///
+/// A call that addresses its resource by ARN — the two tag operations, whose change this
+/// control plane makes as the `ALTER` statement that states a resource's tags
+/// ([`recorded_event_name_of`]) — carries no CQL identifier of its own, and a consumer of its
+/// record reads the subject of that statement off the same `keyspaceName`/`tableName` pair
+/// every other call of this control plane carries. So those are resolved from the ARN and
+/// stated too, and a record of such a call reports both what the caller submitted and which
+/// resource the statement named.
+///
+/// Empty for every other call: one that already carries its identifiers states them itself,
+/// and one that addresses a collection names no resource to state.
+#[must_use]
+pub fn addressed_identifiers(operation: &str, parameters: &Value) -> Vec<(&'static str, String)> {
+    if !matches!(operation, "TagResource" | "UntagResource") {
+        return Vec::new();
+    }
+    match addressed_resource(parameters) {
+        Some(crate::state::ResourceRef::Keyspace { keyspace_name }) => {
+            vec![("keyspaceName", keyspace_name)]
+        }
+        // A CDC stream follows one table's changes, so a call addressing a stream names that
+        // stream's table, exactly as a call addressing the table itself does.
+        Some(
+            crate::state::ResourceRef::Table {
+                keyspace_name,
+                table_name,
+            }
+            | crate::state::ResourceRef::Stream {
+                keyspace_name,
+                table_name,
+                ..
+            },
+        ) => vec![("keyspaceName", keyspace_name), ("tableName", table_name)],
+        // An ARN of no Amazon Keyspaces resource form names nothing to state.
+        None => Vec::new(),
     }
 }
 
@@ -167,7 +372,7 @@ fn restore_table(parameters: &Value) -> String {
     format!("RESTORE TABLE {target} FROM TABLE {source}{}", with(&clauses))
 }
 
-/// `CREATE TYPE "<keyspace>"."<type>"(…fields…)`.
+/// `CREATE TYPE "<keyspace>".<type>(…fields…)`.
 fn create_type(parameters: &Value) -> String {
     format!(
         "CREATE TYPE {}({})",
@@ -191,11 +396,20 @@ fn qualified_table(parameters: &Value) -> String {
 }
 
 /// The user-defined type a call addressed, keyspace-qualified.
+///
+/// The type's name carries its OWN quoting and is written as the caller DECLARED it, while
+/// the keyspace is written as the quoted identifier it is: `CreateType$typeName` is declared
+/// either bare, in which case "Amazon Keyspaces converts upper case characters automatically
+/// into lower case characters", or "in double quotes", which is how a caller asks for upper
+/// casing and special characters to be preserved — so the name already states whether the
+/// statement quotes it, and quoting it a second time would name a different type than the one
+/// the call addressed. A `keyspaceName` admits no quote at all (`KeyspaceName`'s pattern), so
+/// nothing about it is the caller's to state.
 fn qualified_type(parameters: &Value) -> String {
     format!(
         "{}.{}",
         keyspace(parameters),
-        quoted(text(parameters.get("typeName")))
+        text(parameters.get("typeName"))
     )
 }
 
@@ -684,13 +898,23 @@ mod tests {
                         {"name": "zip", "type": "int"},
                     ],
                 }),
-                "CREATE TYPE \"shop\".\"address\"(\"street\" text, \"zip\" int)",
+                "CREATE TYPE \"shop\".address(\"street\" text, \"zip\" int)",
+            ),
+            (
+                "a type whose name the caller declared in double quotes",
+                "CreateType",
+                json!({
+                    "keyspaceName": "shop",
+                    "typeName": "\"PostalAddress\"",
+                    "fieldDefinitions": [{"name": "street", "type": "text"}],
+                }),
+                "CREATE TYPE \"shop\".\"PostalAddress\"(\"street\" text)",
             ),
             (
                 "a type dropped",
                 "DeleteType",
                 json!({"keyspaceName": "shop", "typeName": "address"}),
-                "DROP TYPE \"shop\".\"address\"",
+                "DROP TYPE \"shop\".address",
             ),
         ];
 
@@ -729,6 +953,229 @@ mod tests {
         }
     }
 
+    /// RULE: a call is recorded under the CQL statement the control plane RUNS for it, and a
+    /// call that runs none keeps the operation's own modelled name. Which statement a TAG change
+    /// ran is the addressed resource's fact, so it is read off the request the call was
+    /// dispatched with: the `ALTER` of that resource's own kind.
+    ///
+    /// The rows span every operation of this service — each class of statement over each kind
+    /// of resource, the calls that run no statement, and each FORM an Amazon Keyspaces ARN
+    /// takes, with the forms that name no resource of this service beside them.
+    #[test]
+    fn a_call_is_named_after_the_statement_it_ran() {
+        // Every row is driven through the naming the recorder itself uses, which is the one
+        // handed the parameters; the operations below that are not tag calls are named the
+        // same way whatever they were dispatched with.
+        let dispatched = json!({"keyspaceName": "shop"});
+        let rows: [(&str, &str); 17] = [
+            ("CreateKeyspace", "CreateKeyspace"),
+            ("UpdateKeyspace", "AlterKeyspace"),
+            ("DeleteKeyspace", "DropKeyspace"),
+            ("CreateTable", "CreateTable"),
+            ("UpdateTable", "AlterTable"),
+            ("DeleteTable", "DropTable"),
+            ("RestoreTable", "RestoreTable"),
+            ("CreateType", "CreateUdt"),
+            ("DeleteType", "DropUdt"),
+            // The reads, which run no statement of their own, keep their own name.
+            ("GetKeyspace", "GetKeyspace"),
+            ("GetTable", "GetTable"),
+            ("GetTableAutoScalingSettings", "GetTableAutoScalingSettings"),
+            ("GetType", "GetType"),
+            ("ListKeyspaces", "ListKeyspaces"),
+            ("ListTables", "ListTables"),
+            ("ListTypes", "ListTypes"),
+            ("ListTagsForResource", "ListTagsForResource"),
+        ];
+        for (operation, expected) in rows {
+            let actual = recorded_event_name_of(operation, &dispatched);
+            assert_eq!(
+                actual, expected,
+                "case {operation:?}: expected the record to name the call {expected:?}, got \
+                 {actual:?}"
+            );
+            let without_parameters = recorded_event_name(operation);
+            assert_eq!(
+                without_parameters, expected,
+                "case {operation:?}: expected the same name for a call dispatched with \
+                 nothing, got {without_parameters:?}"
+            );
+        }
+
+        let keyspace_arn = crate::state::keyspace_arn("us-west-2", "shop");
+        let table_arn = crate::state::table_arn("us-west-2", "shop", "orders");
+        let stream_arn = format!("{table_arn}/stream/2026-01-01T00:00:00.000");
+        let tag_rows: Vec<(&str, &str, Value, &str)> = vec![
+            (
+                "a keyspace tagged, which is altered by ALTER KEYSPACE",
+                "TagResource",
+                json!({"resourceArn": keyspace_arn}),
+                "AlterKeyspace",
+            ),
+            (
+                "a table untagged, which is altered by ALTER TABLE",
+                "UntagResource",
+                json!({"resourceArn": table_arn}),
+                "AlterTable",
+            ),
+            (
+                "a table's CDC stream tagged, which alters that table",
+                "TagResource",
+                json!({"resourceArn": stream_arn}),
+                "AlterTable",
+            ),
+            (
+                "an ARN of no Amazon Keyspaces resource form, which altered nothing",
+                "TagResource",
+                json!({"resourceArn": "arn:aws:cassandra:us-west-2:000000000000:/nothing"}),
+                "TagResource",
+            ),
+            (
+                "a tag call carrying no ARN at all",
+                "UntagResource",
+                json!({}),
+                "UntagResource",
+            ),
+        ];
+        for (case, operation, parameters, expected) in tag_rows {
+            let actual = recorded_event_name_of(operation, &parameters);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the record to name the call {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// One row of the identifier table below: the case, the operation, the document its record
+    /// carries, and the `(member, value)` pairs that record must state.
+    type IdentifierRow = (
+        &'static str,
+        &'static str,
+        Value,
+        Vec<(&'static str, &'static str)>,
+    );
+
+    /// RULE: a record of a call that addresses its resource by ARN states the identifiers the
+    /// statement it was recorded as named — the keyspace, and the table when the ARN names one
+    /// — resolved from that ARN; every other call states none here, carrying its own.
+    ///
+    /// The rows span each FORM an Amazon Keyspaces ARN takes (a keyspace, a table, a table's
+    /// CDC stream), both tag operations, the calls that carry their identifiers themselves, and
+    /// every way an ARN can name no resource of this service.
+    #[test]
+    fn a_call_addressing_an_arn_states_the_identifiers_its_statement_named() {
+        let keyspace_arn = crate::state::keyspace_arn("us-west-2", "shop");
+        let table_arn = crate::state::table_arn("us-west-2", "shop", "orders");
+        let stream_arn = format!("{table_arn}/stream/2026-01-01T00:00:00.000");
+
+        let rows: Vec<IdentifierRow> = vec![
+            (
+                "a keyspace tagged",
+                "TagResource",
+                json!({"resourceArn": keyspace_arn, "tags": [{"key": "k", "value": "v"}]}),
+                vec![("keyspaceName", "shop")],
+            ),
+            (
+                "a table untagged",
+                "UntagResource",
+                json!({"resourceArn": table_arn, "tags": [{"key": "k", "value": "v"}]}),
+                vec![("keyspaceName", "shop"), ("tableName", "orders")],
+            ),
+            (
+                "a stream tagged, which names the table it follows",
+                "TagResource",
+                json!({"resourceArn": stream_arn}),
+                vec![("keyspaceName", "shop"), ("tableName", "orders")],
+            ),
+            (
+                "a read of a resource's tags, which runs no statement",
+                "ListTagsForResource",
+                json!({"resourceArn": table_arn}),
+                Vec::new(),
+            ),
+            (
+                "a call carrying its own identifiers",
+                "CreateTable",
+                json!({"keyspaceName": "shop", "tableName": "orders"}),
+                Vec::new(),
+            ),
+            (
+                "an ARN of no Amazon Keyspaces resource form",
+                "TagResource",
+                json!({"resourceArn": "arn:aws:cassandra:us-west-2:000000000000:/nothing"}),
+                Vec::new(),
+            ),
+            (
+                "a call carrying no ARN at all",
+                "TagResource",
+                json!({"tags": [{"key": "k", "value": "v"}]}),
+                Vec::new(),
+            ),
+        ];
+
+        for (case, operation, parameters, expected) in rows {
+            let actual = addressed_identifiers(operation, &parameters);
+            let stated: Vec<(&str, &str)> = actual
+                .iter()
+                .map(|(member, value)| (*member, value.as_str()))
+                .collect();
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected the record to state {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a refused STATEMENT is recorded under the Cassandra error class it failed with —
+    /// the existence clash on a create, the configuration error of a statement the schema
+    /// cannot take as it stands, the invalid statement, the server's own failure — while a
+    /// refused READ, which ran no statement, and a fault no class covers keep the shape's own
+    /// name.
+    ///
+    /// The rows span every fault this API models, each over an operation that creates a
+    /// resource and one that changes an existing one, and over the reads that run no statement
+    /// — the two things the class depends on beside the fault itself.
+    #[test]
+    fn a_refusal_is_recorded_under_the_cassandra_class_of_its_statement() {
+        let rows: [(&str, &str, &str); 14] = [
+            // A create that found the name taken is the existence clash; the same shape
+            // answered elsewhere reports a change already under way.
+            ("CreateKeyspace", "ConflictException", ALREADY_EXISTS),
+            ("CreateTable", "ConflictException", ALREADY_EXISTS),
+            ("CreateType", "ConflictException", ALREADY_EXISTS),
+            ("RestoreTable", "ConflictException", ALREADY_EXISTS),
+            ("DeleteKeyspace", "ConflictException", CONFIG_ERROR),
+            ("UpdateTable", "ConflictException", CONFIG_ERROR),
+            // A keyspace, table or type the statement names and the account does not hold.
+            ("UpdateKeyspace", "ResourceNotFoundException", CONFIG_ERROR),
+            ("DeleteType", "ResourceNotFoundException", CONFIG_ERROR),
+            ("TagResource", "ResourceNotFoundException", CONFIG_ERROR),
+            // A statement this schema will not take, and one that would cross a limit.
+            ("CreateTable", "ValidationException", INVALID),
+            ("CreateKeyspace", "ServiceQuotaExceededException", INVALID),
+            ("UpdateTable", "InternalServerException", SERVER_ERROR),
+            // A READ ran no statement, so its refusal is no CQL failure and keeps the fault
+            // shape the caller was answered with.
+            (
+                "GetKeyspace",
+                "ResourceNotFoundException",
+                "ResourceNotFoundException",
+            ),
+            // A fault no Cassandra class covers keeps its own name: the denial every service
+            // records under CloudTrail's own code
+            // ([`super::management_events::RECORDED_ACCESS_DENIED_CODE`]).
+            ("DeleteTable", "AccessDeniedException", "AccessDeniedException"),
+        ];
+        for (operation, shape_name, expected) in rows {
+            let actual = recorded_error_code(operation, shape_name);
+            assert_eq!(
+                actual, expected,
+                "case {operation:?}/{shape_name:?}: expected errorCode {expected:?}, got \
+                 {actual:?}"
+            );
+        }
+    }
+
     /// RULE: an identifier is double-quoted and a value single-quoted, each with an embedded
     /// quote doubled, so a name carrying one cannot end the identifier it names.
     #[test]
@@ -743,7 +1190,7 @@ mod tests {
         );
         assert_eq!(
             statement.as_deref(),
-            Some("CREATE TYPE \"shop\".\"odd\"(\"we\"\"ird\" text)"),
+            Some("CREATE TYPE \"shop\".odd(\"we\"\"ird\" text)"),
             "expected the embedded quote doubled, got {statement:?}"
         );
         let tagged = statement_for(

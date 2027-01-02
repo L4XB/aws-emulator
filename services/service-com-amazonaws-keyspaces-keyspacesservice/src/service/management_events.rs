@@ -24,6 +24,11 @@
 //!   call was dispatched with ([`super::recorded_cql`]);
 //! * the `eventName` it records a call under, which is the CQL statement the control plane ran
 //!   for it rather than the operation that submitted it ([`super::recorded_cql`]);
+//! * the `errorCode` a record of a REFUSED call carries, which is the Cassandra error class
+//!   that statement failed with rather than the name of the exception shape its caller was
+//!   answered with ([`super::recorded_cql::recorded_error_code`]);
+//! * the RESOURCE a record names, by the ARN this API reports for it
+//!   ([`super::audited_resources`]);
 //! * that its records report nothing a call ANSWERED (see [`KeyspacesAudit::recorded_answer`]);
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read off
 //!   a request, so it is stated per operation in [`audited_table_in`].
@@ -166,17 +171,33 @@ impl<Eng: Send + Sync + 'static> AuditedService for KeyspacesAudit<Eng> {
         super::recorded_cql::recorded_event_name(operation).to_string()
     }
 
+    fn event_name_of(
+        &self,
+        operation: &'static str,
+        request_parameters: &serde_json::Value,
+    ) -> String {
+        // The same statement, for a call the operation DID reach: which `ALTER` a tag change
+        // ran is the addressed resource's fact rather than the operation's, and the resource
+        // is the one the request named
+        // ([`super::recorded_cql::recorded_event_name_of`]).
+        super::recorded_cql::recorded_event_name_of(operation, request_parameters).to_string()
+    }
+
     fn recorded_refusal(
         &self,
         refusal: ::service_common::audited_operation::AuditedRefusal<'_>,
     ) -> (String, String) {
         // A call this service's PERMISSION CHECK refused is classified as the denial it is
-        // ([`RECORDED_ACCESS_DENIED_CODE`]); every other refusal's CLASS is propagated
-        // unchanged — this control plane hands CloudTrail the fault shape it answered, as
-        // almost every service does. The SENTENCE is the caller's own either way.
+        // ([`RECORDED_ACCESS_DENIED_CODE`]), the code AWS records an unauthorized caller of any
+        // service under. A refused STATEMENT is classified as the CQL failure it is: this
+        // control plane performs each change as a Cassandra statement, and its records report a
+        // failed one under that protocol's own error class rather than under the name of the
+        // exception shape the caller was answered with
+        // ([`super::recorded_cql::recorded_error_code`], which leaves a call that ran no
+        // statement under that shape's name). The SENTENCE is the caller's own either way.
         let code = match refusal.error_code {
             ACCESS_DENIED_EXCEPTION => RECORDED_ACCESS_DENIED_CODE,
-            stated => stated,
+            stated => super::recorded_cql::recorded_error_code(refusal.operation, stated),
         };
         (code.to_string(), refusal.error_message.to_string())
     }
@@ -192,10 +213,18 @@ impl<Eng: Send + Sync + 'static> AuditedService for KeyspacesAudit<Eng> {
         ::engine::emulator_account_id().to_string()
     }
 
-    // `resources` is the shared recorder's default: none. The pairs CloudTrail reports in an
-    // event's `Resources` name a resource by ARN, and a record naming a resource nothing
-    // resolved would be reported to a lookup by `ResourceName` as fact — so a record of a call
-    // to this service carries the call, its statement and its outcome, and no resource list.
+    fn resources(
+        &self,
+        operation: &str,
+        request_parameters: &serde_json::Value,
+        region: &str,
+    ) -> Vec<::service_common::management_events::AuditedResource> {
+        // The resource the call acted on, named by the ARN this API reports for it
+        // ([`super::audited_resources`]) — which is what joins the record to the thing the call
+        // changed. Read off the document the record carries, so a call that addressed a
+        // collection, or that named no resource at all, names none.
+        super::audited_resources::audited_resources(operation, request_parameters, region)
+    }
 
     fn sensitive_members(&self) -> &'static [&'static str] {
         SENSITIVE_MEMBERS
@@ -210,23 +239,43 @@ impl<Eng: Send + Sync + 'static> AuditedService for KeyspacesAudit<Eng> {
         // A Cassandra-compatible control plane performs each schema change by RUNNING a CQL
         // statement, and its records report that statement beside the members the call was
         // dispatched with ([`super::recorded_cql`]) — so a consumer can read both what the
-        // caller submitted and what the control plane ran. A call that runs no such statement
-        // keeps the rendered document alone, as every other service's record does.
-        let Some(statement) = super::recorded_cql::statement_for(operation, &rendered) else {
+        // caller submitted and what the control plane ran. A call that addresses its resource
+        // by ARN states the identifiers that statement named instead
+        // ([`super::recorded_cql::addressed_identifiers`]), so one `keyspaceName` member names
+        // the keyspace of every call of this control plane whichever form the request took. A
+        // call that neither runs a statement nor resolves an identifier keeps the rendered
+        // document alone, as every other service's record does.
+        let statement = super::recorded_cql::statement_for(operation, &rendered);
+        let identifiers = super::recorded_cql::addressed_identifiers(operation, &rendered);
+        if statement.is_none() && identifiers.is_empty() {
             return rendered;
-        };
+        }
         let mut reported = rendered;
-        match reported.as_object_mut() {
-            Some(members) => {
-                members.insert(
+        let stated: Vec<(String, serde_json::Value)> = statement
+            .map(|statement| {
+                (
                     super::recorded_cql::RAW_QUERY_MEMBER.to_string(),
                     serde_json::Value::String(statement),
-                );
+                )
+            })
+            .into_iter()
+            .chain(identifiers.into_iter().map(|(member, value)| {
+                (
+                    ::service_common::management_events::recorded_member_name(member).to_string(),
+                    serde_json::Value::String(value),
+                )
+            }))
+            .collect();
+        match reported.as_object_mut() {
+            Some(members) => {
+                for (member, value) in stated {
+                    members.insert(member, value);
+                }
                 reported
             }
-            // An input that rendered to no document at all carries the statement alone: there
-            // are no members to add it to.
-            None => serde_json::json!({ super::recorded_cql::RAW_QUERY_MEMBER: statement }),
+            // An input that rendered to no document at all carries what is stated here alone:
+            // there are no members to add it to.
+            None => serde_json::Value::Object(stated.into_iter().collect()),
         }
     }
 
@@ -336,6 +385,8 @@ mod tests {
     use service_common::management_events::{ManagementEvent, ManagementEventLog};
     use smithy_server_runtime::MultiServiceRouter;
 
+    use super::super::audited_resources::{KEYSPACE_RESOURCE_TYPE, TABLE_RESOURCE_TYPE};
+
     /// The Region every call below is signed for, and so the Region its record belongs to.
     const REGION: &str = "us-west-2";
 
@@ -423,16 +474,18 @@ mod tests {
         parameters: Value,
         /// The `errorCode` the record must carry, and `None` for a call that was served.
         error_code: Option<&'static str>,
+        /// The `(type, ARN)` pairs the record's `resources` must name, in full.
+        resources: Vec<(&'static str, String)>,
     }
 
     /// RULE: every control-plane call this service serves — served and refused alike — is a
     /// management event of `cassandra.amazonaws.com` in the account's event history, carrying
     /// the operation's name, the Region and the account the call was served for, the
     /// operation's own `readOnly`, the members the call was dispatched with together with the
-    /// CQL statement a schema change ran, the id the caller was answered under, and, for a
-    /// refusal, the fault it was answered with. That record is the `detail` of the event the
-    /// account's CloudTrail publishes on the default bus, under the source derived from its
-    /// `eventSource`.
+    /// CQL statement a schema change ran, the resource it acted on, the id the caller was
+    /// answered under, and, for a refusal, the Cassandra class of the statement that failed.
+    /// That record is the `detail` of the event the account's CloudTrail publishes on the
+    /// default bus, under the source derived from its `eventSource`.
     ///
     /// The rows span what the rule generalises over: a create, a read of one resource, a
     /// listing that names none, a change, a delete, a tag, each class of CQL statement, the two
@@ -442,6 +495,9 @@ mod tests {
     async fn every_control_plane_call_is_recorded_as_a_management_event() {
         let (engine, router) = emulator();
         let keyspace_arn = crate::state::keyspace_arn(REGION, "audited");
+        let table_arn = crate::state::table_arn(REGION, "audited", "orders");
+        let keyspace_resource = vec![(KEYSPACE_RESOURCE_TYPE, keyspace_arn.clone())];
+        let table_resource = vec![(TABLE_RESOURCE_TYPE, table_arn.clone())];
 
         let rows = vec![
             Audited {
@@ -461,6 +517,7 @@ mod tests {
                                  {'class': 'SingleRegionStrategy'} AND TAGS = {'env':'prod'}",
                 }),
                 error_code: None,
+                resources: keyspace_resource.clone(),
             },
             Audited {
                 case: "a create of a keyspace the account already holds, which was refused",
@@ -474,7 +531,9 @@ mod tests {
                     "rawquery": "CREATE KEYSPACE \"audited\" WITH REPLICATION = \
                                  {'class': 'SingleRegionStrategy'}",
                 }),
-                error_code: Some("ConflictException"),
+                // A create that found the name taken is Cassandra's existence clash.
+                error_code: Some("ALREADY_EXISTS"),
+                resources: keyspace_resource.clone(),
             },
             Audited {
                 case: "a table created in it",
@@ -507,6 +566,7 @@ mod tests {
                                  \"total\" int, PRIMARY KEY(\"id\"))",
                 }),
                 error_code: None,
+                resources: table_resource.clone(),
             },
             Audited {
                 case: "a read of the keyspace, which runs no statement",
@@ -517,6 +577,7 @@ mod tests {
                 read_only: true,
                 parameters: json!({"keyspaceName": "audited"}),
                 error_code: None,
+                resources: keyspace_resource.clone(),
             },
             Audited {
                 case: "a read of a keyspace the account does not hold",
@@ -526,7 +587,12 @@ mod tests {
                 status: 400,
                 read_only: true,
                 parameters: json!({"keyspaceName": "never_created"}),
+                // A READ ran no statement, so its refusal keeps the fault shape's own name.
                 error_code: Some("ResourceNotFoundException"),
+                resources: vec![(
+                    KEYSPACE_RESOURCE_TYPE,
+                    crate::state::keyspace_arn(REGION, "never_created"),
+                )],
             },
             Audited {
                 case: "a listing that names no resource at all",
@@ -537,11 +603,14 @@ mod tests {
                 read_only: true,
                 parameters: json!({}),
                 error_code: None,
+                resources: Vec::new(),
             },
             Audited {
-                case: "a tag attached to a resource addressed by its ARN",
+                case: "a tag attached to a keyspace addressed by its ARN",
                 target: "TagResource",
-                event_name: "TagResource",
+                // The `ALTER` of the resource the ARN named, which for a keyspace ARN is the
+                // keyspace's own.
+                event_name: "AlterKeyspace",
                 body: json!({
                     "resourceArn": keyspace_arn,
                     "tags": [{"key": "team", "value": "a"}],
@@ -551,8 +620,13 @@ mod tests {
                 parameters: json!({
                     "resourceArn": keyspace_arn,
                     "tags": [{"key": "team", "value": "a"}],
+                    // Resolved from the ARN: the keyspace the `ALTER` this call was recorded
+                    // as named, which is what a consumer filters every record of this control
+                    // plane by.
+                    "keyspaceName": "audited",
                 }),
                 error_code: None,
+                resources: keyspace_resource.clone(),
             },
         ];
 
@@ -578,6 +652,27 @@ mod tests {
                                  (\"shipped\" boolean)",
                 }),
                 error_code: None,
+                resources: table_resource.clone(),
+            },
+            Audited {
+                case: "a tag attached to the TABLE by its ARN, which alters that table",
+                target: "TagResource",
+                event_name: "AlterTable",
+                body: json!({
+                    "resourceArn": table_arn,
+                    "tags": [{"key": "team", "value": "b"}],
+                }),
+                status: 200,
+                read_only: false,
+                parameters: json!({
+                    "resourceArn": table_arn,
+                    "tags": [{"key": "team", "value": "b"}],
+                    // Resolved from the ARN: the resource the `ALTER` named.
+                    "keyspaceName": "audited",
+                    "tableName": "orders",
+                }),
+                error_code: None,
+                resources: table_resource.clone(),
             },
             Audited {
                 case: "a table dropped",
@@ -592,6 +687,7 @@ mod tests {
                     "rawquery": "DROP TABLE \"audited\".\"orders\"",
                 }),
                 error_code: None,
+                resources: table_resource.clone(),
             },
         ];
 
@@ -702,6 +798,126 @@ mod tests {
                     row.case
                 ),
             }
+            let named: Vec<(String, String)> = record
+                .get("resources")
+                .and_then(Value::as_array)
+                .map(|resources| {
+                    resources
+                        .iter()
+                        .map(|resource| {
+                            (
+                                resource["type"].as_str().unwrap_or_default().to_string(),
+                                resource["ARN"].as_str().unwrap_or_default().to_string(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let expected: Vec<(String, String)> = row
+                .resources
+                .iter()
+                .map(|(resource_type, arn)| ((*resource_type).to_string(), arn.clone()))
+                .collect();
+            assert_eq!(
+                named, expected,
+                "case {:?}: expected the record to name {expected:?}, got {record}",
+                row.case
+            );
+        }
+    }
+
+    /// RULE: a user-defined type's calls are recorded under the UDT statements this control
+    /// plane runs for them — `CreateUdt` for the create and `DropUdt` for the drop — and each
+    /// names the keyspace this API reports for a type.
+    ///
+    /// Driven end to end, because the names a consumer looks events up by are the ones the
+    /// served call writes: the create is made and then the drop, each once the resource it
+    /// addresses has settled.
+    #[tokio::test]
+    async fn a_types_calls_are_recorded_under_their_udt_statements() {
+        let (engine, router) = emulator();
+        let keyspace_arn = crate::state::keyspace_arn(REGION, "udt_audited");
+        let (created, _) = call(
+            &router,
+            "CreateKeyspace",
+            &json!({"keyspaceName": "udt_audited"}),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "setup: the keyspace must be created, got {} with {}",
+            created.status, created.body
+        );
+
+        for row in [
+            Audited {
+                case: "a type created",
+                target: "CreateType",
+                event_name: "CreateUdt",
+                body: json!({
+                    "keyspaceName": "udt_audited",
+                    "typeName": "address",
+                    "fieldDefinitions": [{"name": "street", "type": "text"}],
+                }),
+                status: 200,
+                read_only: false,
+                parameters: json!({
+                    "keyspaceName": "udt_audited",
+                    "typeName": "address",
+                    "fieldDefinitions": [{"name": "street", "type": "text"}],
+                    "rawquery": "CREATE TYPE \"udt_audited\".address(\"street\" text)",
+                }),
+                error_code: None,
+                resources: vec![(KEYSPACE_RESOURCE_TYPE, keyspace_arn.clone())],
+            },
+            Audited {
+                case: "the same type dropped",
+                target: "DeleteType",
+                event_name: "DropUdt",
+                body: json!({"keyspaceName": "udt_audited", "typeName": "address"}),
+                status: 200,
+                read_only: false,
+                parameters: json!({
+                    "keyspaceName": "udt_audited",
+                    "typeName": "address",
+                    "rawquery": "DROP TYPE \"udt_audited\".address",
+                }),
+                error_code: None,
+                resources: vec![(KEYSPACE_RESOURCE_TYPE, keyspace_arn.clone())],
+            },
+        ] {
+            if row.target == "DeleteType" {
+                wait_until_type_is_active(&router, "udt_audited", "address").await;
+            }
+            audited_record(&engine, &router, &row).await;
+        }
+    }
+
+    /// Poll the type until the create the clock owes it has settled, or a deadline far beyond
+    /// that span has passed: a loaded host takes more turns of this loop, never a different
+    /// answer.
+    async fn wait_until_type_is_active(
+        router: &MultiServiceRouter,
+        keyspace: &str,
+        type_name: &str,
+    ) {
+        let deadline = ::std::time::Instant::now() + ::std::time::Duration::from_secs(60);
+        loop {
+            let (answer, _) = call(
+                router,
+                "GetType",
+                &json!({"keyspaceName": keyspace, "typeName": type_name}),
+            )
+            .await;
+            if answer.body["status"] == json!(crate::state::TYPE_STATUS_ACTIVE) {
+                return;
+            }
+            assert!(
+                ::std::time::Instant::now() < deadline,
+                "the type must settle into ACTIVE, last read {}",
+                answer.body
+            );
+            ::tokio::time::sleep(::std::time::Duration::from_millis(50)).await;
         }
     }
 

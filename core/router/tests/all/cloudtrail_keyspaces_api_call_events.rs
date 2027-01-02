@@ -374,8 +374,8 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "a tag attached to it, which ran none",
-            event_name: "TagResource",
+            case: "a tag attached to it, recorded as the alteration of that keyspace",
+            event_name: "AlterKeyspace",
             pattern_detail: json!({}),
             expects_delivery: true,
             read_only: false,
@@ -386,6 +386,8 @@ fn rows() -> Vec<Row> {
                         "arn:aws:cassandra:{REGION}:{ACCOUNT}:/keyspace/{KEYSPACE}/"
                     )),
                 ),
+                // The resource that `ALTER` named, resolved from the ARN the call carried.
+                ("/keyspaceName", json!(KEYSPACE)),
                 ("/tags/0/key", json!("env")),
                 ("/tags/0/value", json!("prod")),
             ],

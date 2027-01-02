@@ -492,6 +492,26 @@ pub trait AuditedService: Send + Sync + 'static {
         operation.to_string()
     }
 
+    /// The `eventName` a DISPATCHED call of `operation` is published under, for a service
+    /// whose name for a call depends on WHAT that call addressed as well as on the operation.
+    ///
+    /// The default is [`Self::event_name`], the spelling that depends on the operation alone,
+    /// which is the whole of it for every service whose records name a call one way. A
+    /// service overrides this one where the same operation is published under two names
+    /// because it performs two different statements — which of them it ran is then read off
+    /// `request_parameters`, the document the record carries
+    /// ([`Self::recorded_parameters`]). A call that was STOPPED before dispatch was
+    /// dispatched with nothing, so its record is named by [`Self::event_name`] alone
+    /// ([`hold_refused`]).
+    fn event_name_of(
+        &self,
+        operation: &'static str,
+        request_parameters: &serde_json::Value,
+    ) -> String {
+        let _ = request_parameters;
+        self.event_name(operation)
+    }
+
     /// The Region the call was served in, read off the request the way this service reads
     /// it everywhere else.
     fn region(&self, ctx: &OperationContext<'_>) -> String;
@@ -1338,10 +1358,14 @@ impl ServedCall<'_> {
             });
         ServedApiCall {
             // The name CloudTrail publishes this operation's calls under, which the serving
-            // service spells ([`AuditedService::event_name`]); every other lookup below
-            // stays on the MODELLED name, because that is what this service's own tables
-            // are keyed by.
-            event_name: self.service.event_name(self.operation),
+            // service spells ([`AuditedService::event_name_of`], handed the parameters the
+            // call was dispatched with, because a service whose records name a call after
+            // what it DID names it after what the call addressed too); every other lookup
+            // below stays on the MODELLED name, because that is what this service's own
+            // tables are keyed by.
+            event_name: self
+                .service
+                .event_name_of(self.operation, request_parameters),
             event_source: self.service.event_source().to_string(),
             read_only: self.kind.read_only(),
             access_key_id: caller.access_key_id,

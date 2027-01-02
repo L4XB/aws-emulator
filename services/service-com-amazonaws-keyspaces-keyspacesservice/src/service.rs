@@ -49,6 +49,9 @@
 //! table is wired in where the entry is built below, so the table every layer resolves an
 //! operation from is the audited one.
 
+/// The RESOURCE a call acted on, which is what its record names in `resources`. See the module
+/// docs of that file.
+pub mod audited_resources;
 /// This front door's AUDIT leg: every call it serves recorded as a CloudTrail management event
 /// of `cassandra.amazonaws.com`. See the module docs of that file.
 pub mod management_events;

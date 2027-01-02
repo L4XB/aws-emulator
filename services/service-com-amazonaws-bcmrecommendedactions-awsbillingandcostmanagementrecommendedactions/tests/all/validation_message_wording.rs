@@ -20,9 +20,15 @@
 //!   service's message and not the model's declaration order — so each enum carries
 //!   its own order and no sorting of the model reproduces both.
 //! * A `nextToken` whose payload this service cannot use is refused as a
-//!   pagination-token exception that names the operation it was presented to and
-//!   the wrapping schema the SUPPLIED token's own decoded payload names, rather
-//!   than with a sentence of this emulator's own.
+//!   pagination-token exception that names the operation it was presented to and the
+//!   DECODING failure, and nothing else: the token is opaque, so no part of what it
+//!   carried reaches the sentence and two tokens this service cannot use are refused
+//!   in the same words.
+//! * A constraint the model declares on a COLLECTION's element shape is stated at
+//!   the collection member, with every requirement that shape declares nested inside
+//!   `Member must satisfy constraint: [ … ]` — never at the element's own position
+//!   and never as the single constraint that happened to fail. So one offending
+//!   collection is ONE validation error however many of its elements were at fault.
 //!
 //! Every case drives a real awsJson request through [`MultiServiceRouter::dispatch`].
 
@@ -938,80 +944,68 @@ async fn the_stated_value_set_is_a_re_ordering_of_the_published_members() {
     );
 }
 
-/// One unusable-token case: the token a request sent, and the wrapping schema its
-/// decoded payload names (`None` where the payload is not hand-computable because
-/// the token was minted by the service and then damaged).
+/// One unusable-token case: the token a request sent.
+///
+/// The refusal carries no other expectation, which is the rule: the sentence is the
+/// same for every row.
 struct TokenCase {
     case: String,
     token: String,
-    schema: Option<i16>,
 }
 
-/// Tokens this service could not have minted, each with the wrapping schema its own
-/// payload names.
+/// The sentence a token this service cannot use is refused with. Only the operation
+/// between the quotes varies, and it comes from the request's target rather than from
+/// anything the token carried.
+fn pagination_token_exception() -> String {
+    format!(
+        "Pagination token exception in operation '{OPERATION}': decoding error; possible \
+         tampering detected"
+    )
+}
+
+/// Tokens this service could not have minted.
 ///
-/// The schema is the first 16 bits of the token's base64 decoding, read big-endian
-/// and signed; each expected value below is computed by hand from the standard
-/// base64 alphabet (RFC 4648 section 4: `A`–`Z` = 0–25, `a`–`z` = 26–51, `0`–`9` =
-/// 52–61, `+` = 62, `/` = 63). The rows differ along the token's length (the
-/// published minimum, a token of one quantum, a minted token's length, the
-/// published maximum), its alphabet (base64 text, hex text, characters base64 does
-/// not spell at all), and the sign of the number its payload names.
+/// The rows differ along everything the rule must not depend on: the token's length
+/// (the published minimum, one base64 quantum, a minted token's length, the published
+/// maximum), its alphabet (base64 text, hex text, characters base64 does not spell at
+/// all), and the bytes its leading characters would decode to.
 fn token_cases() -> Vec<TokenCase> {
     vec![
         TokenCase {
-            // 'n' = 39, 'o' = 40, 't' = 45 -> 0x9E8B.
             case: "a value that is no token at all".to_string(),
             token: "not-a-real-token".to_string(),
-            schema: Some(-24949),
         },
         TokenCase {
-            // The same leading characters, reached past ones base64 does not spell.
             case: "a sentence whose first base64 characters are the same".to_string(),
             token: "(not a token)".to_string(),
-            schema: Some(-24949),
         },
         TokenCase {
-            // 'z' = 51 -> 0xCF3C.
             case: "a token-length value outside the hex alphabet".to_string(),
             token: "z".repeat(40),
-            schema: Some(-12484),
         },
         TokenCase {
-            // 'd' = 29, 'e' = 30, 'a' = 26 -> 0x75E6.
             case: "hex text too short to be a token".to_string(),
             token: "deadbeef".to_string(),
-            schema: Some(30182),
         },
         TokenCase {
-            // '/' = 63, then the quantum runs out -> 0xFC00.
             case: "the shortest token the model permits".to_string(),
-            token: "/".to_string(),
-            schema: Some(-1024),
+            token: "/".repeat(NEXT_TOKEN_LENGTH.0),
         },
         TokenCase {
-            // 'A' = 0: an all-zero payload.
             case: "one quantum of zero bits".to_string(),
             token: "AAAA".to_string(),
-            schema: Some(0),
         },
         TokenCase {
-            // No character base64 spells: the payload reads as zero bits.
             case: "a token of characters base64 does not spell".to_string(),
             token: "!!!!".to_string(),
-            schema: Some(0),
         },
         TokenCase {
-            // 'Z' = 25 -> 0x6596.
             case: "one quantum of a single repeated character".to_string(),
             token: "ZZZZ".to_string(),
-            schema: Some(26006),
         },
         TokenCase {
-            // 'x' = 49 -> 0xC71C, at the longest token the model permits.
             case: "the longest token the model permits".to_string(),
-            token: "x".repeat(NEXT_TOKEN_LENGTH.1),
-            schema: Some(-14564),
+            token: "q".repeat(NEXT_TOKEN_LENGTH.1),
         },
     ]
 }
@@ -1038,48 +1032,26 @@ async fn a_token_this_service_cannot_decode_is_refused_as_a_pagination_token_exc
     cases.push(TokenCase {
         case: "an upper-cased copy of a minted token".to_string(),
         token: minted.to_uppercase(),
-        schema: None,
     });
     cases.push(TokenCase {
         case: "a minted token with one character dropped".to_string(),
         token: minted[..minted.len() - 1].to_string(),
-        schema: None,
     });
     cases.push(TokenCase {
         case: "a minted token with a non-hex character appended".to_string(),
         token: format!("{minted}g"),
-        schema: None,
     });
 
-    for TokenCase {
-        case,
-        token,
-        schema,
-    } in cases
-    {
+    let expected = pagination_token_exception();
+    for TokenCase { case, token } in cases {
         let (status, body) = emulator.list(&json!({"nextToken": token})).await;
         let message = refusal_message(&case, status, &body);
-        let prefix = format!(
-            "Pagination token exception in operation '{OPERATION}': invalid payload wrapping \
-             schema "
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal to state {expected:?}, got {message:?}"
         );
-        assert!(
-            message.starts_with(&prefix),
-            "case {case:?}: expected a message starting {prefix:?}, got {message:?}"
-        );
-        let stated = message[prefix.len()..].to_string();
-        let named: i16 = stated.parse().unwrap_or_else(|error| {
-            panic!("case {case:?}: expected the schema to be a number ({error}), got {stated:?}")
-        });
-        if let Some(expected) = schema {
-            assert_eq!(
-                named, expected,
-                "case {case:?}: expected the wrapping schema the token's payload names \
-                 ({expected}), got {named}"
-            );
-        }
-        // The number comes from the token, so the same token is refused with the
-        // same number however often it is presented.
+        // The same token re-presented is refused with the same words, and so is every
+        // other unusable token: nothing of the presented value reaches the sentence.
         let (repeat_status, repeat_body) = emulator.list(&json!({"nextToken": token})).await;
         let repeated = refusal_message(&case, repeat_status, &repeat_body);
         assert_eq!(
@@ -1329,6 +1301,240 @@ fn every_violation_the_refusal_renders_is_stated_in_the_order_the_service_holds(
             entry.message.contains(&listing),
             "case {case:?}: expected the entry to list {listing:?}, got {:?}",
             entry.message
+        );
+    }
+}
+
+/// The constraint set `FilterValues`' ELEMENT shape declares, as a clause stated at
+/// the collection member nests it.
+///
+/// The members come from the model (`smithy_query(query="shape",
+/// shape="FilterValues,FilterValue")`: the element targets `FilterValue`, `@length`
+/// min 1 max 1024, `@pattern "[\S\s]*"`); the ORDER is the one an element-constraint
+/// clause states — the `@length` maximum, then its minimum, then the `@pattern` — and
+/// the expression is stated as the whole-value match the partial-match `@pattern` is
+/// equivalent to, which brackets it with `.*`.
+const FILTER_VALUE_ELEMENT_SET: &str = r"Member must satisfy constraint: [Member must have length less than or equal to 1024, Member must have length greater than or equal to 1, Member must satisfy regular expression pattern: .*[\S\s]*.*]";
+
+/// The requirement a clause states for the `values` list's OWN modelled minimum
+/// length (`smithy_query(query="shape", shape="FilterValues")`: `@length` min 1) —
+/// what the same member earns when the COLLECTION, rather than one of its elements,
+/// is at fault.
+const FILTER_VALUES_OWN_MINIMUM: &str = "Member must have length greater than or equal to 1";
+
+/// One element-constraint case: the request, and the member path and requirement of
+/// each validation error the refusal must state, in order.
+struct ElementConstraintCase {
+    case: &'static str,
+    request: Value,
+    stated: Vec<(&'static str, &'static str)>,
+}
+
+/// The path of a member of the `index`-th (1-based) `ActionFilter` in the request, as
+/// a refusal spells it.
+fn filter_member(index: usize, member: &str) -> String {
+    format!("filter.actions.{index}.member.{member}")
+}
+
+#[tokio::test]
+async fn a_constraint_an_element_broke_is_stated_at_the_collection_with_the_whole_element_set() {
+    let emulator = Emulator::new();
+
+    // `FilterValue` is modelled `@length min 1 max 1024` (`smithy_query(query="shape",
+    // shape="FilterValue")`), so a value of 1025 characters is over its maximum and an
+    // empty one is under its minimum.
+    let over_maximum = "x".repeat(1025);
+    let filter = |values: Value| json!({"key": "FEATURE", "matchOption": "EQUALS", "values": values});
+
+    // The rows differ along what the rule generalises over: WHICH element constraint
+    // the value broke, HOW MANY elements of one list were at fault, how many
+    // constraints they broke between them, WHICH filter in the list carried them, and
+    // whether the fault was the elements' or the collection's own.
+    let cases: Vec<ElementConstraintCase> = vec![
+        ElementConstraintCase {
+            case: "one element past the element maximum",
+            request: json!({"filter": {"actions": [filter(json!([over_maximum]))]}}),
+            stated: vec![("filter.actions.1.member.values", FILTER_VALUE_ELEMENT_SET)],
+        },
+        ElementConstraintCase {
+            case: "one element under the element minimum",
+            request: json!({"filter": {"actions": [filter(json!(["BUDGETS", ""]))]}}),
+            stated: vec![("filter.actions.1.member.values", FILTER_VALUE_ELEMENT_SET)],
+        },
+        ElementConstraintCase {
+            case: "two elements of one list past the element maximum",
+            request: json!({"filter": {"actions": [
+                filter(json!([over_maximum, over_maximum]))
+            ]}}),
+            stated: vec![("filter.actions.1.member.values", FILTER_VALUE_ELEMENT_SET)],
+        },
+        ElementConstraintCase {
+            case: "two elements of one list breaking two different element constraints",
+            request: json!({"filter": {"actions": [filter(json!([over_maximum, ""]))]}}),
+            stated: vec![("filter.actions.1.member.values", FILTER_VALUE_ELEMENT_SET)],
+        },
+        ElementConstraintCase {
+            case: "an offending element in the second filter",
+            request: json!({"filter": {"actions": [
+                filter(json!(["BUDGETS"])),
+                filter(json!([over_maximum]))
+            ]}}),
+            stated: vec![("filter.actions.2.member.values", FILTER_VALUE_ELEMENT_SET)],
+        },
+        ElementConstraintCase {
+            case: "an offending element in each of two filters",
+            request: json!({"filter": {"actions": [
+                filter(json!([over_maximum])),
+                filter(json!([""]))
+            ]}}),
+            stated: vec![
+                ("filter.actions.1.member.values", FILTER_VALUE_ELEMENT_SET),
+                ("filter.actions.2.member.values", FILTER_VALUE_ELEMENT_SET),
+            ],
+        },
+        // The other side of the rule: a constraint the COLLECTION itself declares is
+        // the collection's own requirement, so it keeps its own clause at that member
+        // rather than being restated as the element shape's set.
+        ElementConstraintCase {
+            case: "the list itself under its own minimum length",
+            request: json!({"filter": {"actions": [filter(json!([]))]}}),
+            stated: vec![("filter.actions.1.member.values", FILTER_VALUES_OWN_MINIMUM)],
+        },
+    ];
+
+    for ElementConstraintCase {
+        case,
+        request,
+        stated,
+    } in cases
+    {
+        let (status, body) = emulator.list(&request).await;
+        let message = refusal_message(case, status, &body);
+
+        // One validation error per offending MEMBER, counted in the envelope: two
+        // offending elements of one list are one error, because the member the
+        // request has to change is the one list.
+        let expected_prefix = if stated.len() == 1 {
+            "1 validation error detected: ".to_string()
+        } else {
+            format!("{} validation errors detected: ", stated.len())
+        };
+        let expected_message = format!(
+            "{expected_prefix}{}",
+            stated
+                .iter()
+                .map(|(path, requirement)| format!(
+                    "Value at '{path}' failed to satisfy constraint: {requirement}"
+                ))
+                .collect::<Vec<String>>()
+                .join("; ")
+        );
+        assert_eq!(
+            message, expected_message,
+            "case {case:?}: expected the summary {expected_message:?}, got {message:?}"
+        );
+
+        let names: Vec<String> = body
+            .get("fieldList")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case:?}: expected a fieldList array, got {body}"))
+            .iter()
+            .filter_map(|field| field.get("name").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        let expected_names: Vec<String> = stated
+            .iter()
+            .map(|(path, _)| (*path).to_string())
+            .collect();
+        assert_eq!(
+            names, expected_names,
+            "case {case:?}: expected fieldList to name {expected_names:?}, got {names:?} in {body}"
+        );
+
+        for (path, requirement) in &stated {
+            let entry = field_message(case, &body, path);
+            let expected_entry = format!("Value {WITHHELD} failed to satisfy constraint: {requirement}");
+            assert_eq!(
+                entry, expected_entry,
+                "case {case:?}: expected the entry for {path:?} to state {expected_entry:?}, got \
+                 {entry:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_element_inside_the_published_bounds_is_served() {
+    let emulator = Emulator::new();
+
+    // The other side of the bound the rule is about: a value ON each published bound of
+    // `FilterValue` (`@length min 1 max 1024`) is accepted, so the refusal above is the
+    // bound being crossed and not the constraint being checked at all. A value no record
+    // carries simply matches nothing, which is a 200 with an empty page.
+    let cases: Vec<(&str, String)> = vec![
+        ("an element at the published minimum length", "x".to_string()),
+        ("an element at the published maximum length", "x".repeat(1024)),
+        (
+            "an element carrying characters the element pattern admits",
+            "a value\twith\nwhitespace".to_string(),
+        ),
+    ];
+
+    for (case, value) in cases {
+        let (status, body) = emulator
+            .list(&json!({"filter": {"actions": [
+                {"key": "FEATURE", "matchOption": "EQUALS", "values": [value]}
+            ]}}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {body}"
+        );
+        assert!(
+            body.get("recommendedActions").is_some(),
+            "case {case:?}: expected a page, got {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_collection_a_clause_is_stated_at_is_the_one_the_request_named() {
+    let emulator = Emulator::new();
+
+    // The path a grouped clause states is built from the REQUEST — the 1-based index
+    // of the filter whose list was at fault — so it moves with that index rather than
+    // being fixed at the first filter. One row per position in a three-filter list.
+    let over_maximum = "y".repeat(1025);
+    let good = json!({"key": "SEVERITY", "matchOption": "EQUALS", "values": ["INFO"]});
+
+    for offending in 1..=3usize {
+        let actions: Vec<Value> = (1..=3usize)
+            .map(|index| {
+                if index == offending {
+                    json!({"key": "FEATURE", "matchOption": "EQUALS", "values": [over_maximum]})
+                } else {
+                    good.clone()
+                }
+            })
+            .collect();
+        let case = format!("the offending list in filter {offending} of 3");
+        let (status, body) = emulator
+            .list(&json!({"filter": {"actions": actions}}))
+            .await;
+        let message = refusal_message(&case, status, &body);
+        let path = filter_member(offending, "values");
+        let expected = format!(
+            "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
+             {FILTER_VALUE_ELEMENT_SET}"
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the summary {expected:?}, got {message:?}"
+        );
+        let entry = field_message(&case, &body, &path);
+        assert!(
+            entry.contains(FILTER_VALUE_ELEMENT_SET),
+            "case {case:?}: expected the entry for {path:?} to nest the element set, got {entry:?}"
         );
     }
 }

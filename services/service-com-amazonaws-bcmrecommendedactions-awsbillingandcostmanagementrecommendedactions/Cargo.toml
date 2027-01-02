@@ -23,9 +23,6 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 # Renders the authenticated position a `nextToken` carries as the token's hex text.
 hex = { workspace = true }
-# Decodes a supplied `nextToken`'s base64 payload, whose leading bytes name the
-# wrapping schema a refusal of an unusable token reports.
-base64 = "0.22"
 
 # The shared service layer. Carries the requirement sentence a constraint
 # violation states (`validation_message::requirement`), so the words this

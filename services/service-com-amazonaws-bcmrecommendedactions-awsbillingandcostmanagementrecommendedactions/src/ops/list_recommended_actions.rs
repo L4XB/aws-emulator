@@ -70,7 +70,12 @@
 //!   requirement over an enumerated value set lists that enum's members in the
 //!   order this service states that set in
 //!   (`crate::state::FilterName::VALUE_SET_ORDER`), which is not the model's
-//!   declaration order.
+//!   declaration order. WHICH member a refusal names follows the MODEL rather than
+//!   the walk that found the offending value: a constraint the model declares on a
+//!   collection's ELEMENT shape (`FilterValues`' element, a `FilterValue`) is a
+//!   requirement on the collection member, so it is stated at that member with the
+//!   element shape's WHOLE declared constraint set, not at the element's position
+//!   with the one constraint that happened to fail.
 //! * **Pagination.** Records are reported in store (insertion) order, so a page
 //!   boundary is stable. `nextToken` is opaque and AUTHENTICATED: it renders, in
 //!   hex, the authenticator this store's secret computes over the position the
@@ -101,10 +106,10 @@
 //!   selection is a value `nextToken` does not accept for this request, so it is
 //!   `fieldValidationFailed`, like every other member-level refusal here. The two
 //!   also WORD their refusals differently: a token that could not be decoded is
-//!   refused as a pagination-token exception naming this operation and the wrapping
-//!   schema the supplied token's own payload names
-//!   ([`pagination_token_exception`]), while a token that decoded and names another
-//!   selection is refused as the member-level value it is.
+//!   refused as a pagination-token exception naming this operation and the decoding
+//!   failure ([`pagination_token_exception`]) and NOTHING the token carried, while a
+//!   token that decoded and names another selection is refused as the member-level
+//!   value it is.
 //!
 //! ## Shape of an operation
 //!
@@ -177,7 +182,6 @@ use crate::state::{
     member_strings, FilterName, MatchOption, PageTokenKey, StoredAction, STATED_ENUM_VALUE_SETS,
 };
 use aws_smithy_schema_server::constraints;
-use base64::Engine as _;
 use smithy_server_runtime::{Violation, ViolationKind};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -287,59 +291,225 @@ const TOKEN_LEN: usize = TOKEN_AUTHENTICATOR_LEN + TOKEN_POSITION_LEN;
 ///
 /// ONE rendering for every member this operation refuses, wherever the refusal is
 /// found: the message is the `N validation error(s) detected: …` envelope built
-/// from the violations, `reason` is the modelled
+/// from the refusals, `reason` is the modelled
 /// `ValidationExceptionReason$fieldValidationFailed`, and `fieldList` carries one
-/// entry per violation — `name` the dotted member path, `message` that violation's
+/// entry per refused MEMBER — `name` the dotted member path, `message` that member's
 /// own clause. Both of those members are modelled (`reason` is REQUIRED), so a
 /// client can branch on the reason and report which member was rejected and why.
 ///
-/// Each violation is stated TWICE and the two statements carry different halves of
+/// WHICH member a violation is about is decided once, by [`stated_refusals`]: a
+/// constraint the model declares on a collection's ELEMENT shape is a requirement on
+/// the COLLECTION member, so it is stated there — with the element shape's whole
+/// declared set — rather than at the element position the walk found it at, and one
+/// offending collection is one entry and one counted error however many of its
+/// elements broke however many of its constraints.
+///
+/// Each refusal is stated TWICE and the two statements carry different halves of
 /// it, each identifying the refused member once: the envelope's clause names the
-/// member PATH and the requirement it failed ([`without_echoed_value`]), while the
-/// member's own `fieldList` entry states that same requirement and names no path
-/// ([`field_clause`]) — the entry's `name` member already carries it. So a caller
-/// reading the summary is told where the request must change and what the service
-/// requires there, and a caller reading a member's entry is told what that member
-/// had to satisfy.
+/// member PATH and the requirement it failed ([`StatedRefusal::summary_clause`]),
+/// while the member's own `fieldList` entry states that same requirement and names no
+/// path ([`StatedRefusal::field_clause`]) — the entry's `name` member already carries
+/// it. So a caller reading the summary is told where the request must change and what
+/// the service requires there, and a caller reading a member's entry is told what that
+/// member had to satisfy.
 ///
 /// What NEITHER statement carries is the value the request sent: the summary names
 /// no value at all and the entry states the requirement over the fixed token
 /// [`WITHHELD_VALUE`], so a refusal of this input reflects no caller-supplied value
 /// back to the caller or into its logs, whichever constraint the value broke.
 pub fn field_validation_failed(violations: &[Violation]) -> ListRecommendedActionsErrorModeled {
-    // BOUNDED, like the boundary validator's own walk: every violation is stated
-    // TWICE into the body (a clause in the message and a `fieldList` entry), each
-    // statement interpolating the requirement it failed and, in the summary, the
-    // member path, so an unbounded count turns a small request into an arbitrarily
-    // large refusal. The cap is the framework's (`MAX_VIOLATIONS`), and like the
-    // framework the envelope keeps counting what was RECORDED, so the two refusal
-    // paths read alike.
-    // Each violation as this service STATES it: the value set listed in this
-    // service's order ([`as_stated`]).
-    let stated: Vec<Violation> = violations
-        .iter()
-        .take(MAX_VIOLATIONS)
-        .map(as_stated)
-        .collect();
-    // The SUMMARY clause names the member and the requirement it failed, and
-    // withholds the value the request sent ([`without_echoed_value`]); the member's
-    // own entry below states the same requirement over the withheld-value token
-    // ([`field_clause`]), with no path of its own.
-    let summarised: Vec<Violation> = stated.iter().map(without_echoed_value).collect();
+    let stated = stated_refusals(violations);
+    let clauses: Vec<String> = stated.iter().map(StatedRefusal::summary_clause).collect();
     ListRecommendedActionsErrorModeled::ValidationException(ValidationException {
-        message: constraints::envelope(&summarised)
+        message: service_common::validation_message::envelope_over(&clauses)
             .unwrap_or_else(|| "The input fails to satisfy the service's constraints.".to_string()),
         reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(
             stated
                 .iter()
-                .map(|violation| ValidationExceptionField {
-                    name: violation.path.clone(),
-                    message: field_clause(violation),
+                .map(|refused| ValidationExceptionField {
+                    name: refused.member_path().to_string(),
+                    message: refused.field_clause(),
                 })
                 .collect(),
         ),
     })
+}
+
+/// One member this refusal states, as the two statements about it are built from:
+/// either the violation the walk reported at the member it is about, or a constraint
+/// one of a COLLECTION's elements broke, stated at the collection member with the
+/// element shape's whole declared constraint set.
+enum StatedRefusal {
+    /// A violation about the member the walk named: its own path, its own clause.
+    AtMember(Violation),
+    /// A constraint broken by a scalar ELEMENT of a collection, stated at the
+    /// collection member: `path` is that member, `requirement` the element shape's
+    /// whole declared set as a clause nests it.
+    AtCollection { path: String, requirement: String },
+}
+
+impl StatedRefusal {
+    /// The member this refusal names — the `name` of its `fieldList` entry, and the
+    /// member the summary's clause states the requirement at.
+    fn member_path(&self) -> &str {
+        match self {
+            Self::AtMember(violation) => &violation.path,
+            Self::AtCollection { path, .. } => path,
+        }
+    }
+
+    /// The SUMMARY's clause: the member and the requirement it failed, with the value
+    /// the request sent withheld.
+    ///
+    /// Both arms spell the clause through the one rendering that owns that sentence —
+    /// the framework's own for a reported member ([`without_echoed_value`]), and the
+    /// shared grouped clause
+    /// ([`service_common::validation_message::collection_clause`]) for a collection —
+    /// so neither is respelled in this crate.
+    fn summary_clause(&self) -> String {
+        match self {
+            Self::AtMember(violation) => without_echoed_value(violation).message(),
+            Self::AtCollection { path, requirement } => {
+                service_common::validation_message::collection_clause(path, None, requirement)
+            }
+        }
+    }
+
+    /// The message this member's own `fieldList` entry states: the requirement, over
+    /// the value slot's fixed token and with no path of its own, exactly as
+    /// [`field_clause`] states one for a reported member.
+    fn field_clause(&self) -> String {
+        match self {
+            Self::AtMember(violation) => field_clause(violation),
+            Self::AtCollection { requirement, .. } => {
+                stated_field_clause(WITHHELD_VALUE, requirement)
+            }
+        }
+    }
+}
+
+/// The violations of one request as this service STATES them: each enumerated value
+/// set re-listed in this service's order ([`as_stated`]), and every constraint broken
+/// by a scalar ELEMENT of a collection moved onto the collection member it belongs to
+/// ([`element_set_at_the_collection`]).
+///
+/// One offending collection is ONE refusal: however many of a collection's elements
+/// the walk reported, and however many constraints each of them broke, the statement is
+/// the same — it names the member and the element shape's whole set — so the member is
+/// stated once and counted once.
+///
+/// BOUNDED, like the boundary validator's own walk: every refusal is stated TWICE
+/// into the body (a clause in the message and a `fieldList` entry), each statement
+/// interpolating the requirement it failed and, in the summary, the member path, so an
+/// unbounded count turns a small request into an arbitrarily large refusal. The cap is
+/// the framework's ([`MAX_VIOLATIONS`]), applied to what the walk RECORDED, so the two
+/// refusal paths read alike.
+fn stated_refusals(violations: &[Violation]) -> Vec<StatedRefusal> {
+    let mut stated: Vec<StatedRefusal> = Vec::new();
+    for violation in violations.iter().take(MAX_VIOLATIONS) {
+        match element_set_at_the_collection(&violation.path) {
+            Some((path, requirement)) => {
+                if !stated
+                    .iter()
+                    .any(|refused| refused.member_path() == path.as_str())
+                {
+                    stated.push(StatedRefusal::AtCollection { path, requirement });
+                }
+            }
+            None => stated.push(StatedRefusal::AtMember(as_stated(violation))),
+        }
+    }
+    stated
+}
+
+/// The shapes an element constraint set is read off: this operation's input and every
+/// structure it nests, since a member schema carries its own traits and not the
+/// members of the shape it targets.
+///
+/// Read off the MODEL rather than spelled here: codegen attaches a collection member's
+/// element constraints to that member's schema, and a refusal carries only the
+/// constraints that FAILED, so a set read off the violations would be missing the ones
+/// the value satisfied.
+const CONSTRAINED_COLLECTION_SHAPES: &[&::aws_smithy_schema::Schema] = &[
+    super::types::LIST_RECOMMENDED_ACTIONS_INPUT_SCHEMA,
+    super::types::REQUEST_FILTER_SCHEMA,
+    super::types::ACTION_FILTER_SCHEMA,
+];
+
+/// The COLLECTION member a violation at `path` belongs to, with the requirement a
+/// clause stated there nests — or `None` when `path` names no scalar element of a
+/// collection this model declares a constraint set for, which keeps the violation's
+/// own path and its own clause.
+///
+/// A constraint declared on a collection's ELEMENT shape is a requirement on the
+/// COLLECTION member: the walk checks it per element and reports it at that element's
+/// position, where the member the request has to change is the collection — so the
+/// element step is collapsed onto it and the requirement states the element shape's
+/// whole declared set rather than the one constraint that happened to fail. The
+/// element step's spelling is the walk's own
+/// ([`service_common::validation::list_of_element`]) rather than re-derived here, and
+/// WHICH members are collections of scalars is read off the model
+/// ([`service_common::validation_message::declares_map_member`] and
+/// [`service_common::validation_message::element_constraint_set`]): the walk spells a
+/// map entry's key where a list element's position goes, so a key written in digits
+/// would otherwise be read as a position.
+fn element_set_at_the_collection(path: &str) -> Option<(String, String)> {
+    let collection = service_common::validation::list_of_element(path)?;
+    // A member is looked up by its OWN name in the shape that declares it, which for a
+    // collection nested inside an element of another collection is the last step of
+    // the path.
+    let member = collection.rsplit('.').next()?;
+    if service_common::validation_message::declares_map_member(CONSTRAINED_COLLECTION_SHAPES, member)
+    {
+        return None;
+    }
+    let declared = service_common::validation_message::element_constraint_set(
+        CONSTRAINED_COLLECTION_SHAPES,
+        member,
+    )?;
+    let requirements: Vec<String> = declared.into_iter().map(element_requirement).collect();
+    Some((
+        collection.to_string(),
+        service_common::validation_message::element_set_requirement(&requirements),
+    ))
+}
+
+/// One constraint of an element shape's set as this service states it inside a
+/// collection's clause.
+///
+/// Two renderings, each the one this service applies wherever it states that class: an
+/// enumerated value set is listed in the order this service lists that set in
+/// ([`as_stated`], so a nested set and a reported member cannot order one set two
+/// ways), and a `@pattern` is composed ([`composed_pattern`]). Everything else is the
+/// shared sentence for that constraint
+/// ([`service_common::validation_message::requirement`]).
+fn element_requirement(kind: ViolationKind) -> String {
+    let stated = as_stated(&Violation {
+        path: String::new(),
+        kind,
+        value: None,
+        sensitive: true,
+    });
+    match stated.kind {
+        ViolationKind::Pattern(expression) => service_common::validation_message::requirement(
+            ViolationKind::Pattern(composed_pattern(&expression)),
+        ),
+        other => service_common::validation_message::requirement(other),
+    }
+}
+
+/// `pattern` as a clause nested in a collection's constraint set states it: the
+/// expression the MODEL declares, bracketed by `.*` on each side.
+///
+/// A Smithy `@pattern` is satisfied by a value the expression matches ANYWHERE in,
+/// while the set a collection's clause nests is stated as the expression the whole
+/// value has to match — so the declared expression is embedded in one that admits
+/// anything around it, which is that same requirement written as a whole-value match.
+/// The model's text is kept verbatim inside it, so nothing of the declared expression
+/// is dropped on the way.
+fn composed_pattern(pattern: &str) -> String {
+    format!(".*{pattern}.*")
 }
 
 /// A violation as this service STATES it: the same violation, with an enumerated
@@ -416,10 +586,20 @@ fn field_clause(violation: &Violation) -> String {
         ViolationKind::MissingRequiredMember => ABSENT_VALUE,
         _ => WITHHELD_VALUE,
     };
-    format!(
-        "Value {value} failed to satisfy constraint: {}",
-        service_common::validation_message::requirement(violation.kind.clone())
+    stated_field_clause(
+        value,
+        &service_common::validation_message::requirement(violation.kind.clone()),
     )
+}
+
+/// The sentence a `fieldList` entry states: `requirement` as what the member had to
+/// satisfy, over `value` where a value would stand.
+///
+/// The ONE place that sentence is written, so the entry about a member the walk
+/// reported and the entry about a collection whose elements broke a constraint
+/// ([`StatedRefusal::field_clause`]) cannot word it differently.
+fn stated_field_clause(value: &str, requirement: &str) -> String {
+    format!("Value {value} failed to satisfy constraint: {requirement}")
 }
 
 /// One member of a request this service could not READ, as the FACTS a refusal
@@ -866,26 +1046,24 @@ fn token_cursor(fingerprint: &str, offset: usize) -> String {
 }
 
 /// How a `nextToken` whose payload this service cannot use is refused: the
-/// pagination-token exception, naming the operation the token was presented to and
-/// the wrapping schema the token's own payload names.
+/// pagination-token exception, naming the operation the token was presented to.
 ///
-/// A pagination token is an OPAQUE payload the service wraps a resume position in,
-/// so a token it cannot use is a payload whose wrapping it does not recognise —
-/// which is what this refusal says, rather than merely that the member's value was
-/// rejected: a caller is told the token failed to DECODE, and which schema its
-/// payload claimed, and so cannot mistake it for a token that decoded and named
-/// something else (that refusal is [`member_value_refused`], the member-level class
-/// every other read-and-refused value of this input carries).
+/// A pagination token is an OPAQUE payload the service wraps a resume position in, so
+/// a token it cannot use is one whose payload did not DECODE — which is what this
+/// refusal says, rather than merely that the member's value was rejected: a caller is
+/// told the token failed to decode and so cannot mistake it for a token that decoded
+/// and named something else (that refusal is [`member_value_refused`], the
+/// member-level class every other read-and-refused value of this input carries).
 ///
-/// The schema number is read from the SUPPLIED token ([`payload_wrapping_schema`]),
-/// never from anything this service holds, so two different tokens are refused with
-/// what each of them actually carries.
-fn pagination_token_exception(operation: &str, token: &str) -> ListRecommendedActionsError {
+/// NOTHING of the supplied token reaches the sentence. The token is opaque, so what it
+/// carries is not a fact this service can state back: the only variable part is the
+/// operation the token was presented to, and two tokens this service cannot use are
+/// refused in the same words however they differ.
+fn pagination_token_exception(operation: &str) -> ListRecommendedActionsError {
     cannot_parse(
         format!(
-            "Pagination token exception in operation '{operation}': invalid payload wrapping \
-             schema {}",
-            payload_wrapping_schema(token)
+            "Pagination token exception in operation '{operation}': decoding error; possible \
+             tampering detected"
         ),
         (
             "nextToken".to_string(),
@@ -893,54 +1071,6 @@ fn pagination_token_exception(operation: &str, token: &str) -> ListRecommendedAc
         ),
     )
 }
-
-/// The wrapping schema a supplied token's decoded payload names: the first 16 bits
-/// of that payload, read big-endian and SIGNED, the way a wrapped payload leads
-/// with the schema it was wrapped under.
-///
-/// A token is base64 text, so the payload is its decoding, and only the LEADING
-/// quantum is decoded — the schema is read out of the payload's first bytes, so a
-/// token that is too short or too damaged to decode any further still names the
-/// schema its first characters spell, and no caller-chosen length is decoded.
-/// Characters base64 does not spell are skipped and the URL-safe alphabet's two
-/// substitutions are read as the standard characters they stand for, so a token in
-/// either alphabet names the same schema; a quantum the token runs out of reads as
-/// zero bits, the same value an all-zero payload names.
-fn payload_wrapping_schema(token: &str) -> i16 {
-    let mut quantum: String = token
-        .chars()
-        .filter_map(standard_base64_char)
-        .take(BASE64_QUANTUM)
-        .collect();
-    while quantum.len() < BASE64_QUANTUM {
-        quantum.push(BASE64_ZERO_BITS);
-    }
-    // A full quantum of alphabet characters always decodes, so the payload below is
-    // the three bytes those characters spell; `unwrap_or_default` only keeps the
-    // reading total, and reads an undecodable quantum as an empty payload.
-    let payload = base64::engine::general_purpose::STANDARD
-        .decode(&quantum)
-        .unwrap_or_default();
-    let leading = |index: usize| payload.get(index).copied().unwrap_or(0);
-    i16::from_be_bytes([leading(0), leading(1)])
-}
-
-/// `c` as the STANDARD base64 alphabet spells it: the URL-safe alphabet's two
-/// substitutions read as the standard characters they stand for, and anything the
-/// alphabet does not spell at all (padding, separators, whitespace) skipped.
-fn standard_base64_char(c: char) -> Option<char> {
-    match c {
-        'A'..='Z' | 'a'..='z' | '0'..='9' | '+' | '/' => Some(c),
-        '-' => Some('+'),
-        '_' => Some('/'),
-        _ => None,
-    }
-}
-
-/// Base64 characters per encoded quantum, and the character spelling six zero bits:
-/// the quantum a token shorter than one is padded out with.
-const BASE64_QUANTUM: usize = 4;
-const BASE64_ZERO_BITS: char = 'A';
 
 /// The offset `token` resumes at, or a `ValidationException` when it is not a token
 /// this service minted over this selection.
@@ -962,7 +1092,7 @@ fn parse_token(
     fingerprint: &str,
     operation: &str,
 ) -> Result<usize, ListRecommendedActionsError> {
-    let malformed = || pagination_token_exception(operation, token);
+    let malformed = || pagination_token_exception(operation);
     // A minted token is lower-case hex throughout, so anything else — including an
     // upper-cased copy of a real token — is a token this service did not mint, and is
     // reported as unreadable rather than as a token for another query.

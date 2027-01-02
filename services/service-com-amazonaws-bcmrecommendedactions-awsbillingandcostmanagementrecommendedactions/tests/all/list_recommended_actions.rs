@@ -761,20 +761,23 @@ async fn every_refused_member_is_stated_with_a_reason_and_a_field_list() {
     let too_long = "x".repeat(1025);
     let cases: Vec<(&str, Value, Vec<&str>)> = vec![
         // `FilterValue` is modelled `length: {min: 1, max: 1024}`
-        // (`smithy_query(query="shape", shape="FilterValue")`).
+        // (`smithy_query(query="shape", shape="FilterValue")`). A constraint the model
+        // declares on the ELEMENT shape is a requirement on the LIST member, so the
+        // refusal names that member and not the element's position (the clause it
+        // nests is pinned in `validation_message_wording.rs`).
         (
             "a values element past the modelled maximum length",
             json!({"filter": {"actions": [
                 {"key": "FEATURE", "matchOption": "EQUALS", "values": [too_long]}
             ]}}),
-            vec!["filter.actions.1.member.values.1.member"],
+            vec!["filter.actions.1.member.values"],
         ),
         (
             "an empty values element",
             json!({"filter": {"actions": [
                 {"key": "TYPE", "matchOption": "EQUALS", "values": ["CREATE_BUDGET", ""]}
             ]}}),
-            vec!["filter.actions.1.member.values.2.member"],
+            vec!["filter.actions.1.member.values"],
         ),
         (
             "an unmodelled filter key",
@@ -1129,38 +1132,18 @@ async fn a_filter_value_outside_a_records_value_set_matches_nothing_rather_than_
 async fn every_response_announces_the_services_media_type() {
     let emulator = Emulator::new();
 
-    // What this service's own responses announce does not depend on what the client
-    // sent or on whether the call succeeded: one media type for a success and for a
-    // failure its handler raises. A refusal of the REQUEST is answered by the input
-    // validator in front of the service, which announces the media type the model's
-    // protocol trait declares — the last column is the media type each row expects.
+    // ONE media type on every answer: the one the protocol trait this model declares
+    // names (`smithy_query(query="digest")`: protocols ["awsJson1_0"]). It does not
+    // depend on what the client sent, on whether the call succeeded, or on which layer
+    // of the service answered — a success, a failure the handler raises, a refusal of
+    // the request taken in front of the handler and a target naming no modelled
+    // operation all announce it.
     let json_1_0 = "application/x-amz-json-1.0";
     let json_1_1 = "application/x-amz-json-1.1";
-    let cases: Vec<(&str, &str, &str, Value, u16, &str)> = vec![
-        (
-            "success, awsJson1_0 request",
-            json_1_0,
-            TARGET,
-            json!({}),
-            200,
-            json_1_1,
-        ),
-        (
-            "success, awsJson1_1 request",
-            json_1_1,
-            TARGET,
-            json!({}),
-            200,
-            json_1_1,
-        ),
-        (
-            "success, no request media type",
-            "",
-            TARGET,
-            json!({}),
-            200,
-            json_1_1,
-        ),
+    let cases: Vec<(&str, &str, &str, Value, u16)> = vec![
+        ("success, awsJson1_0 request", json_1_0, TARGET, json!({}), 200),
+        ("success, awsJson1_1 request", json_1_1, TARGET, json!({}), 200),
+        ("success, no request media type", "", TARGET, json!({}), 200),
         (
             "filtered success",
             json_1_0,
@@ -1169,7 +1152,6 @@ async fn every_response_announces_the_services_media_type() {
                 {"key": "SEVERITY", "matchOption": "NOT_EQUALS", "values": ["CRITICAL"]}
             ]}}),
             200,
-            json_1_1,
         ),
         (
             "a modelled failure the handler raises",
@@ -1177,7 +1159,13 @@ async fn every_response_announces_the_services_media_type() {
             TARGET,
             json!({"nextToken": "not-a-token-this-service-minted"}),
             400,
+        ),
+        (
+            "a modelled failure the handler raises, awsJson1_1 request",
             json_1_1,
+            TARGET,
+            json!({"nextToken": "not-a-token-this-service-minted"}),
+            400,
         ),
         (
             "a refused member value",
@@ -1187,7 +1175,6 @@ async fn every_response_announces_the_services_media_type() {
                 {"key": "NOT_A_REAL_FILTER_KEY", "matchOption": "EQUALS", "values": ["BUDGETS"]}
             ]}}),
             400,
-            json_1_0,
         ),
         (
             "a refused member value, awsJson1_1 request",
@@ -1197,7 +1184,6 @@ async fn every_response_announces_the_services_media_type() {
                 {"key": "FEATURE", "matchOption": "NOT_A_REAL_MATCH_OPTION", "values": ["BUDGETS"]}
             ]}}),
             400,
-            json_1_0,
         ),
         (
             "an unroutable target",
@@ -1205,11 +1191,10 @@ async fn every_response_announces_the_services_media_type() {
             "AWSBillingAndCostManagementRecommendedActions.NoSuchOperation",
             json!({}),
             501,
-            json_1_0,
         ),
     ];
 
-    for (case, request_content_type, target, body, expected_status, expected_media_type) in cases {
+    for (case, request_content_type, target, body, expected_status) in cases {
         let (status, content_type, payload) = emulator
             .dispatch(&body, request_content_type, target)
             .await;
@@ -1218,8 +1203,9 @@ async fn every_response_announces_the_services_media_type() {
             "case {case:?}: expected HTTP {expected_status}, got {status} with {payload}"
         );
         assert_eq!(
-            content_type, expected_media_type,
-            "case {case:?}: expected media type {expected_media_type:?}, got {content_type:?} with {payload}"
+            content_type, json_1_0,
+            "case {case:?}: expected media type {json_1_0:?} whatever the client announced \
+             ({request_content_type:?}), got {content_type:?} with {payload}"
         );
     }
 }

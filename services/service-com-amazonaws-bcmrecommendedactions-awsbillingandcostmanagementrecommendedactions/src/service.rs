@@ -42,8 +42,9 @@
 //!   body). The default returns `None`, keeping the entry's protocol-correct
 //!   rendering. Return `Some(resp)` to reword it if desired.
 //! - `override_protocol` — the codec this service's own responses are serialized
-//!   in. The default returns `None`, keeping the model-derived protocol; this
-//!   service overrides it (see "The media type this service announces" below).
+//!   in. Left at the framework's default of `None`, so every response this service
+//!   builds is serialized in the protocol the model declares (see "The media type
+//!   this service announces" below).
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -52,20 +53,16 @@
 //!
 //! ## The media type this service announces
 //!
-//! The model declares the `awsJson1_0` protocol trait, but every recorded response
-//! this SERVICE produces — a success and a failure its handler raises alike —
-//! announces `application/x-amz-json-1.1`, and the media type a client reads is what
-//! it keys content negotiation and protocol assertion off. `override_protocol`
-//! below therefore serves the awsJson `1.1` codec: byte-identical JSON to `1.0`, so a
-//! request sent with either media type still reads.
-//!
-//! A refusal of the REQUEST is not a response the service produced: the recorded
-//! refusals of an unmodelled member value carry the `1.0` media type the model's
-//! protocol trait declares, so [`ModelledValidation`] serializes in the
-//! model-derived protocol, and the framework's own routing and transport envelopes
-//! are left as they are. An `AccessDeniedException` is the other way round — it is a
-//! failure the SERVICE raises, so [`Authorized`] serializes it in the protocol above,
-//! the one a handler-raised refusal of the same shape travels in.
+//! ONE media type, on every answer: the one the protocol trait this model declares
+//! names. The media type is how a client keys protocol selection and content
+//! negotiation, so an answer announcing a protocol the client did not negotiate reads
+//! as the wrong protocol whatever its bytes say — and the codec is a property of the
+//! MODEL rather than of the layer that answers, which is why nothing here overrides
+//! it. A success, a failure this service's handler raises, a refusal of the request
+//! taken in front of the handler and the framework's own routing and transport
+//! envelopes therefore all travel in the model-derived protocol, and the seams below
+//! that answer a modelled failure read that codec off the generated
+//! [`ServiceDefinition`] rather than holding one of their own.
 //!
 //! ## What is decided before the request's own input is read
 //!
@@ -92,11 +89,6 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The codec this service answers in (awsJson `1.1`; see the module docs). Built
-    /// once here because [`Service::override_protocol`] hands back a borrow of it.
-    protocol: aws_smithy_schema_server::rpc::HttpRpcServerProtocol<
-        aws_smithy_schema_server::json::JsonCodec,
-    >,
     /// Serves `ListRecommendedActions` behind IAM's decision, which is taken before
     /// the request's own input is read; see [`Authorized`].
     authorized: Authorized<Eng>,
@@ -340,11 +332,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ModelledValidation<Eng> {
         ctx: &'r smithy_server_runtime::OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
-            // The MODEL-DERIVED protocol, not this service's own override: a
-            // refusal of the request is answered by the input validator in front of
-            // the service, which reads and announces the protocol the model declares
-            // (see the module docs on the media type). The codec is the same JSON
-            // either way, so the request reads identically.
+            // The MODEL-DERIVED protocol, which is the one every answer of this
+            // service is serialized in: nothing overrides the codec the model
+            // declares, so a refusal of the request announces the media type a success
+            // and a handler-raised failure announce (see the module docs).
             let protocol = svc.definition().protocol();
             if let Some(refusal) = Self::refusal(protocol, req) {
                 let modeled = match refusal {
@@ -393,12 +384,11 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for Authorized<Eng> {
                     crate::ops::list_recommended_actions::ListRecommendedActionsErrorModeled::AccessDeniedException(
                         denied,
                     );
-                // THIS SERVICE's protocol, unlike the refusal of an input below: an
-                // authorization failure is one the service raises, so it is announced
-                // in the media type every other answer of this service is announced in
-                // — the one a handler-raised error of this shape travels in (see the
-                // module docs).
-                return answered(svc, req, service_protocol(svc), &modeled);
+                // THE MODEL'S protocol, like every other answer of this service: what
+                // a client keys its parsing off is the media type the protocol trait
+                // declares, and an authorization failure is announced in that one just
+                // as a success and a refusal of an input are (see the module docs).
+                return answered(svc, req, svc.definition().protocol(), &modeled);
             }
             self.validated.run(svc, req, ctx).await
         })
@@ -417,7 +407,8 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for Authorized<Eng> {
 /// The wire answer stating `modeled`, serialized through `protocol` — the one
 /// rendering both seams above answer a modelled failure with, so a refusal of an
 /// input and a refusal of the principal are built the same way and differ only in the
-/// error they state and the protocol they announce.
+/// error they state. `protocol` is the model-derived codec in both, read off the
+/// entry rather than held anywhere in this file.
 ///
 /// A serializer failure is handed to the entry's framework rendering, the same
 /// fallback the generated walk's own serialize step falls back to.
@@ -435,15 +426,6 @@ fn answered(
             modeled.http_status(),
         )
         .unwrap_or_else(|e| svc.definition().framework_error_response(e, req))
-}
-
-/// The protocol the responses this SERVICE produces are serialized in: its own
-/// [`Service::override_protocol`] where it states one, else the model-derived
-/// protocol. Read off the service rather than from the field below, so this layer
-/// announces whatever that seam decides and cannot drift from it.
-fn service_protocol(svc: &dyn Service) -> &dyn smithy_server_runtime::ServerHttpProtocol {
-    svc.override_protocol()
-        .unwrap_or_else(|| svc.definition().protocol())
 }
 
 impl EmulatedService<::engine::InMemoryEngine> {
@@ -466,7 +448,6 @@ impl EmulatedService<::engine::InMemoryEngine> {
                 engine: Arc::clone(&engine),
             },
             entry: crate::ServiceDefinition::new(engine),
-            protocol: aws_smithy_schema_server::rpc::AwsJson11(),
         }
     }
 }
@@ -522,15 +503,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `Refused` is only a code and a message.
         let _ = refusal;
         None
-    }
-
-    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
-        // Every response this SERVICE produces — a success and a modelled failure
-        // its handler raises — is serialized by the protocol returned here, so this
-        // is the one place the media type it announces is decided. See the module
-        // docs: the recorded responses carry the awsJson `1.1` media type, which is
-        // what a client keys its parsing off.
-        Some(&self.protocol)
     }
 
     fn override_routing_error(

@@ -54,11 +54,11 @@ const IN_PROGRESS_DESCRIPTION: &str = "The scan is in progress.";
 /// finished. See [`IN_PROGRESS_DESCRIPTION`].
 const COMPLETE_DESCRIPTION: &str = "The scan was completed successfully.";
 
-/// The `description` Amazon ECR reports for an image basic scanning cannot assess: one
-/// fixed sentence, whose `UnsupportedImageError: ` prefix is the part a client keys on.
-/// See [`IN_PROGRESS_DESCRIPTION`].
-const UNSUPPORTED_IMAGE_DESCRIPTION: &str =
-    "UnsupportedImageError: The operating system and/or package manager are not supported.";
+/// The `description` Amazon ECR reports for an image basic scanning could not read a
+/// filesystem in at all — these rows' layers are no archive — one fixed sentence whose
+/// `UnsupportedImageError: ` prefix is the part a client keys on. See
+/// [`IN_PROGRESS_DESCRIPTION`].
+const UNSUPPORTED_IMAGE_DESCRIPTION: &str = "UnsupportedImageError: The image is not supported.";
 
 /// Far enough ahead that a due instant set to it has NOT fallen due while the case runs,
 /// and far enough behind that one set back by it HAS — so every row of the arranged table
@@ -358,8 +358,8 @@ async fn a_started_scan_is_queued_and_its_reported_status_only_moves_forwards() 
             }
             observed.push(status.clone());
             if lifecycle_rank(&status) == lifecycle_rank(FAILED) {
-                // These layers are no filesystem archive, so the run could identify no
-                // operating system to report on: the one terminal status it can reach is
+                // These layers are no filesystem archive, so the run read no filesystem to
+                // identify an operating system in: the one terminal status it can reach is
                 // the unsupported-image one, with ECR's own sentence for it.
                 assert_eq!(
                     at(&answer, "/imageScanStatus"),

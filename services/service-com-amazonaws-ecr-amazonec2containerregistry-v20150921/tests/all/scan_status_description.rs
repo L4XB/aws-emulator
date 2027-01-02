@@ -4,13 +4,11 @@
 //! wire.
 //!
 //! The rule under test: a terminal basic scan's `imageScanStatus.description` states whether
-//! the run examined the image — and when it could not, that what it could not identify is the
-//! image's operating system and/or package manager — so it is a function of the scanned
-//! image's content and of nothing else. A run that identified the operating system named in
-//! the image's filesystem reports the completion sentence; a run that identified none reports
-//! the one unsupported-image sentence, whatever its layers carried, because that sentence
-//! names the class of failure rather than one image's shape. Because the description belongs
-//! to the RUN, the same function decides it however the run was started.
+//! the run examined the image — and when it could not, WHY: that the filesystem it read named
+//! no operating system or package manager, or that nothing the image declares read as a
+//! filesystem at all — so it is a function of the scanned image's content and of nothing
+//! else. Because the description belongs to the RUN, the same function decides it however the
+//! run was started.
 //!
 //! The rows differ along what the rule generalises over: what the pushed image's filesystem
 //! carries (a release file and a package database, a release file alone, a package database
@@ -21,7 +19,7 @@
 //! single-layer image whose layer carries no operating system — is covered by the content
 //! axis, exercised on all three paths.
 //!
-//! The layer harness and the two sentences come from `crate::image_scan_filesystem`, where
+//! The layer harness and the sentences come from `crate::image_scan_filesystem`, where
 //! they are spelled out rather than imported from the crate, so a change to the constants the
 //! handler reads fails this suite too.
 //!
@@ -36,7 +34,8 @@ use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::image_scan_filesystem::{
-    Layer, ALPINE_OS_RELEASE, COMPLETE_DESCRIPTION, UNSUPPORTED_IMAGE_DESCRIPTION,
+    Layer, ALPINE_OS_RELEASE, COMPLETE_DESCRIPTION, UNSUPPORTED_FILESYSTEM_DESCRIPTION,
+    UNSUPPORTED_IMAGE_DESCRIPTION,
 };
 use crate::wire::{at, emulator, given_layer, ok, ok_until};
 
@@ -111,10 +110,10 @@ impl Content {
     fn description(self) -> &'static str {
         match self {
             Self::Scannable | Self::ReleaseFileOnly => COMPLETE_DESCRIPTION,
-            // No operating system was identified, however the layers failed to name one.
-            Self::PackageDatabaseOnly | Self::EmptyArchive | Self::NotAnArchive => {
-                UNSUPPORTED_IMAGE_DESCRIPTION
-            }
+            // A filesystem the run READ, which named no operating system.
+            Self::PackageDatabaseOnly | Self::EmptyArchive => UNSUPPORTED_FILESYSTEM_DESCRIPTION,
+            // No filesystem for the run to read at all.
+            Self::NotAnArchive => UNSUPPORTED_IMAGE_DESCRIPTION,
         }
     }
 
@@ -248,8 +247,7 @@ async fn given_pushed_image(
 
 /// The terminal description a scan reports is the one its own outcome asks for, on every
 /// path a basic scan is started by — so a run that identified no operating system reports the
-/// one unsupported-image sentence whatever its layers carried, and never the completion
-/// sentence.
+/// sentence for WHY it could not, and never the completion sentence.
 #[tokio::test]
 async fn the_terminal_description_states_why_the_image_was_not_examined() {
     let router = emulator();
@@ -346,8 +344,9 @@ async fn the_terminal_description_states_why_the_image_was_not_examined() {
         reported.insert(description);
     }
 
-    // The two sentences are two: the unsupported outcome words the class of failure in one
-    // sentence, and a run that examined the image words its own.
+    // The sentences are as many as the outcomes: a filesystem read and found wanting, an
+    // image with no filesystem to read, and a run that examined the image, each worded its
+    // own way.
     let expected_sentences: BTreeSet<String> = Content::ALL
         .iter()
         .map(|content| content.description().to_string())
@@ -359,8 +358,8 @@ async fn the_terminal_description_states_why_the_image_was_not_examined() {
     );
     assert_eq!(
         reported.len(),
-        2,
-        "case \"the whole table\": expected two distinct sentences across the outcomes, \
+        3,
+        "case \"the whole table\": expected three distinct sentences across the outcomes, \
          got {reported:?}"
     );
 }

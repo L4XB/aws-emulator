@@ -6,14 +6,11 @@
 //! rule's stored record, and a request naming a prefix the registry holds no rule for is
 //! refused rather than answered with a shorter list.
 //!
-//! A reported rule is the stored record projected onto what the registry answers ABOUT a
-//! rule, and nothing is invented for a member the record holds no value for
-//! ([`reported_rule`]): `upstreamRegistry` is stored for the decisions that need to know the
-//! upstream and carried by no answer about a rule, exactly as `CreatePullThroughCacheRule`
-//! answers none, and `updatedAt`, "the date and time ... when the pull through cache rule was
-//! last updated", states that an update HAPPENED, so it is the instant
-//! `UpdatePullThroughCacheRule` left on the record and is absent from a rule no update has
-//! changed.
+//! A reported rule is the stored record as the create and the updates of the rule left it:
+//! `upstreamRegistry` is the upstream source registry the rule was created for and `updatedAt`
+//! the instant it was last written, both held on the record by `CreatePullThroughCacheRule`
+//! and `UpdatePullThroughCacheRule`, and nothing is invented here for a member the record
+//! holds no value for.
 //!
 //! ## Shape of an operation
 //!
@@ -157,28 +154,6 @@ fn invalid_parameter(
     )
 }
 
-/// One stored rule as this read reports it.
-///
-/// Every member comes from the record as the create and the updates of the rule left it —
-/// neither member the record can hold no value for is resolved or defaulted here:
-///
-/// * `upstreamRegistry` is withheld. The create stores what the request supplied for the
-///   decisions that need to know the upstream (`crate::state::upstream_needs_credential` and
-///   the other readers of a stored rule, which resolve the registry from the URL themselves),
-///   and no answer ABOUT a rule carries the member: `CreatePullThroughCacheRule` reports none
-///   even for a request that named one, and this read answers the same record;
-/// * `updatedAt`, "the date and time, in JavaScript date format, when the pull through cache
-///   rule was last updated", is reported exactly as the record holds it: the instant
-///   `UpdatePullThroughCacheRule` left there, and nothing at all for a rule no update has
-///   changed, since there is no such instant to report until one has.
-fn reported_rule(rule: &PullThroughCacheRule) -> PullThroughCacheRule {
-    PullThroughCacheRule {
-        // Stored, never reported: see this function's doc.
-        upstream_registry: None,
-        ..rule.clone()
-    }
-}
-
 impl<Eng> DescribePullThroughCacheRules<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
@@ -259,16 +234,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Read through the store's own reading of "that Region's rules"
         // ([`crate::state::cache_rules_in`]), in the prefix order it holds them in, which is the
-        // order a page boundary means the same thing in on the next call. Each rule is the
-        // stored record projected onto what the registry answers about a rule
-        // ([`reported_rule`]).
+        // order a page boundary means the same thing in on the next call. Each rule is reported
+        // as the record stands: every member comes from what the create and the updates of that
+        // rule left on it, and nothing is resolved or defaulted here.
         let candidates: Vec<(String, PullThroughCacheRule)> = store
             .cache_rules_in(&region)
             .filter_map(|rule| {
                 let prefix =
                     crate::state::normalize_prefix(rule.ecr_repository_prefix.as_deref()?);
                 (wanted.is_empty() || wanted.contains(prefix.as_str()))
-                    .then(|| (prefix, reported_rule(rule)))
+                    .then(|| (prefix, rule.clone()))
             })
             .collect();
 

@@ -44,7 +44,7 @@ use crate::wire::{
     assert_published_registry_authority, at,
     dialled_repository_reference, emulator_served_at_with_engine, given_layer_in_region,
     ok_in_region, published_registry_authority,
-    published_repository_prefix, registry_get, REGISTRY_ID,
+    published_repository_prefix, registry_get, registry_socket_name, REGISTRY_ID,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -103,15 +103,6 @@ const HOLDING_REGIONS: [&str; 3] = ["us-west-2", "eu-west-1", "cn-north-1"];
 /// smithy_query(query="shape",shape="Repository",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 /// ```
 const REPOSITORY_NAMES: [&str; 3] = ["ab", "team/app", "a.b_c--d"];
-
-/// The authority a caller reaches this emulator at when it is served at `base`: the base URL
-/// without its scheme, host and port together, which is the address every value this emulator
-/// announces is built on.
-fn served_authority(base: &str) -> &str {
-    base.split_once("://")
-        .map_or(base, |(_scheme, authority)| authority)
-        .trim_end_matches('/')
-}
 
 /// Call one operation of this service in `region`, which has to be served: the shared
 /// harness's call, addressed to this service's own regional endpoint host — a host that names
@@ -299,16 +290,16 @@ async fn a_pull_at_the_published_address_reaches_the_image_this_registry_holds()
             .await;
 
             // The `docker login` credential this registry issued that caller, and the URL it
-            // is pointed at: a URL dialled as given, so it carries the address this emulator
-            // is served at — the very endpoint the repository's own URI is published at.
+            // is pointed at: the registry the token was issued for, named over the very
+            // authority the repository's own URI is published at.
             let issued = call(&router, &case, region, "GetAuthorizationToken", &json!({})).await;
             let token = text(&case, &issued, "/authorizationData/0/authorizationToken");
             let proxy_endpoint = text(&case, &issued, "/authorizationData/0/proxyEndpoint");
             assert_eq!(
                 proxy_endpoint,
-                format!("https://{}", served_authority(served.base)),
-                "case {case:?}: expected the login URL to name the address this emulator is \
-                 served at, got {proxy_endpoint:?}"
+                format!("https://{}", registry_socket_name(&engine, region)),
+                "case {case:?}: expected the login URL to name the registry this token was \
+                 issued for, got {proxy_endpoint:?}"
             );
 
             let (status, served_body) = registry_get(

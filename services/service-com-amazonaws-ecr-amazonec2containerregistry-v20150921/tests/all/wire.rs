@@ -36,24 +36,6 @@ pub fn endpoint_host(region: &str) -> String {
 /// only kind of address a client on the machine an emulator runs on can reach.
 pub const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
 
-/// The endpoint the registry URL a `docker login` of a call made through this harness is
-/// pointed at is built on ([`announced_registry_url`]).
-///
-/// Its calls are addressed to [`endpoint_host`], which names a service and is therefore an
-/// endpoint no registry client can use, so the address reported to them is the one this
-/// emulator is served at ([`SERVED_URL_BASE`]) — host and port, without the scheme. A
-/// repository's own URI carries the authority its own registry is published at instead
-/// ([`published_registry_authority`]), which is another port of this same interface, followed by
-/// the repository's own name and nothing else.
-pub const ANNOUNCED_REGISTRY_ENDPOINT: &str = "127.0.0.1:9297";
-
-/// The registry URL a `docker login` of a call made through this harness is pointed at
-/// (`AuthorizationData$proxyEndpoint`): a scheme followed by the endpoint this emulator
-/// answers the caller's registry requests at ([`ANNOUNCED_REGISTRY_ENDPOINT`]).
-pub fn announced_registry_url() -> String {
-    format!("https://{ANNOUNCED_REGISTRY_ENDPOINT}")
-}
-
 /// The account id every generated emulator vends, spelled out here rather than imported
 /// so a wrong registry id in the implementation fails these tests.
 pub const REGISTRY_ID: &str = "000000000000";
@@ -234,6 +216,50 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
         "case {case:?}: a published authority carries the port of the socket serving its \
          registry, got {authority:?}"
     );
+}
+
+/// RULE: `AuthorizationData$proxyEndpoint` is the registry URL a `docker login` is pointed at
+/// — "The Amazon ECR registry URL format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`"
+/// — so it is `https://` followed by the REGISTRY the token was issued for, named the way that
+/// registry is: the owning account's registry id, the fixed `dkr` and `ecr` labels and the
+/// Region the call was signed for, which is what a client reads the registry id and the Region
+/// of a token out of, and the authority it joins a repository name to. The zone those labels
+/// stand over is one this emulator ANSWERS that registry in rather than the zone AWS serves its
+/// own registries in, which resolves nowhere near this process, so the value stays an address a
+/// client on this machine reaches the registry API at.
+///
+/// Asserted here, once, because every suite that reads a published login URL reads the same
+/// value out of it; a suite holding the engine compares it against that registry's own served
+/// name as well ([`registry_socket_name`]). Answers the authority, for a suite that then dials
+/// it.
+pub fn assert_login_registry_url(case: &str, region: &str, url: &str) -> String {
+    let authority = url
+        .strip_prefix("https://")
+        .unwrap_or_else(|| panic!("case {case:?}: expected an https registry URL, got {url:?}"));
+    assert!(
+        !authority.contains('/'),
+        "case {case:?}: expected a bare host[:port] a client dials as given, got {url:?}"
+    );
+    let host = service_common::data_plane_addressing::host_only(authority);
+    let labels = format!("{REGISTRY_ID}.dkr.ecr.{region}.");
+    assert!(
+        host.to_ascii_lowercase().starts_with(&labels),
+        "case {case:?}: expected the registry's own labels {labels:?} ahead of the zone it is \
+         served in, got {url:?}"
+    );
+    for suffix in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
+        assert!(
+            !host.to_ascii_lowercase().ends_with(suffix),
+            "case {case:?}: {url:?} names a registry in {suffix:?} — a zone AWS serves its own \
+             registries in, which this emulator does not answer in"
+        );
+    }
+    assert!(
+        service_common::data_plane_addressing::names_the_loopback_interface(authority),
+        "case {case:?}: expected a registry name a client on this machine resolves to the \
+         interface this emulator's listeners are bound on, got {url:?}"
+    );
+    authority.to_string()
 }
 
 /// Read a reported `repositoryUri` the way a container client does: split it at the FIRST `/`

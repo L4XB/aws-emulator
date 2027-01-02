@@ -9,9 +9,10 @@
 //! address.** That is what each is composed of:
 //!
 //! * `AuthorizationData$proxyEndpoint` ("The registry URL to use for this authorization token
-//!   in a `docker login` command") is a URL a client DIALS as it was handed it, with no name to
-//!   resolve, so its authority IS one of those two endpoints, `host[:port]` whole, and nothing
-//!   is composed on top of either.
+//!   in a `docker login` command. The Amazon ECR registry URL format is
+//!   `https://aws_account_id.dkr.ecr.region.amazonaws.com`") names the registry the token was
+//!   issued for, over the authority this emulator publishes that registry at — so the registry
+//!   id and the Region in it are the RECORD's, never the arrival host's.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is split on the first `/` and the authority
 //!   ahead of it DIALLED, so it is the address serving that repository's own registry — the
@@ -51,7 +52,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::wire::{
     assert_published_registry_authority, at,
     dialled_repository_reference, emulator_served_at_with_engine, given_layer_in_region,
-    published_registry_authority, registry_get, REGISTRY_ID,
+    published_registry_authority, registry_get, registry_socket_name, REGISTRY_ID,
 };
 
 // The zones AWS publishes its own endpoints in are a sibling suite's list, imported rather
@@ -66,10 +67,10 @@ const DOCKER_CONFIG_MEDIA_TYPE: &str = "application/vnd.docker.container.image.v
 
 /// The label run every Amazon ECR registry host carries between the owning account's id and
 /// the Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents spells it
-/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). The authority a repository is
-/// PUBLISHED at carries it — those labels are what say which registry holds the repository —
-/// while the registry URL a `docker login` is pointed at is an address dialled as handed over
-/// and carries none, so it is spelled out here rather than imported.
+/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Both announced values carry it —
+/// those labels are what say WHICH registry a value names — and what this suite asserts is that
+/// the account and the Region in them are the record's and not the arrival host's, so it is
+/// spelled out here rather than imported.
 const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
 
 /// The tag the image of every row is pushed under.
@@ -89,10 +90,6 @@ struct Pairing {
     served_base: &'static str,
     /// The `Host` every call of the row carries.
     reached: &'static str,
-    /// The endpoint this emulator answers that caller's registry requests at: the arrival
-    /// endpoint where a registry request addressed there reaches this registry, and the served
-    /// address where it does not. Spelled out per row rather than derived.
-    published: &'static str,
 }
 
 /// The pairings the rows drive.
@@ -101,55 +98,46 @@ const PAIRINGS: &[Pairing] = &[
         case: "a client of a local emulator, talking to the socket it is served on",
         served_base: "https://127.0.0.1:9297",
         reached: "127.0.0.1:9297",
-        published: "127.0.0.1:9297",
     },
     Pairing {
         case: "a caller on the registry layout composed in the loopback zone",
         served_base: "https://127.0.0.1:36505",
         reached: "000000000000.dkr.ecr.us-west-2.localhost:36505",
-        published: "127.0.0.1:36505",
     },
     Pairing {
         case: "a caller on the registry host AWS publishes for this account",
         served_base: "https://127.0.0.1:9297",
         reached: "000000000000.dkr.ecr.eu-west-1.amazonaws.com",
-        published: "127.0.0.1:9297",
     },
     Pairing {
         case: "a caller on this service's own endpoint host, served under an operator's name",
         served_base: "https://registry.emulator.test:8443",
         reached: "api.ecr.eu-west-1.amazonaws.com",
-        published: "registry.emulator.test:8443",
     },
     Pairing {
         case: "a caller on the loopback name, served on an IPv6 socket",
         served_base: "https://[::1]:9443",
         reached: "localhost:9443",
-        published: "localhost:9443",
     },
     Pairing {
         case: "a caller on ANOTHER service's host, served at a host of this service",
         served_base: "https://ecr.localhost:8443",
         reached: "dynamodb.localhost:8443",
-        published: "ecr.localhost:8443",
     },
     Pairing {
         case: "a caller on the registry layout composed in an operator's own zone",
         served_base: "https://127.0.0.1:9297",
         reached: "000000000000.dkr.ecr.eu-west-1.registry.emulator.test:9297",
-        published: "127.0.0.1:9297",
     },
     Pairing {
         case: "a caller on the registry layout of ANOTHER account",
         served_base: "https://127.0.0.1:9297",
         reached: "111122223333.dkr.ecr.eu-west-1.localhost:9297",
-        published: "127.0.0.1:9297",
     },
     Pairing {
         case: "a caller on the registry layout of another partition's Region",
         served_base: "https://127.0.0.1:9297",
         reached: "000000000000.dkr.ecr.cn-north-1.amazonaws.com.cn",
-        published: "127.0.0.1:9297",
     },
 ];
 
@@ -167,14 +155,6 @@ const HOLDING_REGIONS: [&str; 2] = ["eu-west-1", "cn-north-1"];
 /// smithy_query(query="shape",shape="Repository",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 /// ```
 const REPOSITORY_NAMES: [&str; 2] = ["ab", "team/app"];
-
-/// The authority a caller reaches this emulator at when it is served at `base`: the base URL
-/// without its scheme, host and port together.
-fn served_authority(base: &str) -> &str {
-    base.split_once("://")
-        .map_or(base, |(_scheme, authority)| authority)
-        .trim_end_matches('/')
-}
 
 /// Call one operation of this service in `region`, addressed to `host` — the pairing's own
 /// arrival endpoint, which this crate's shared harness fixes and this suite varies.
@@ -275,43 +255,49 @@ fn assert_repository_address(
 }
 
 /// The authority of the registry URL `url` a `docker login` of that caller is pointed at,
-/// asserted to be one of the two endpoints this emulator is reached at with nothing composed
-/// on top of either: it is DIALLED as it was handed over, so it carries a `host[:port]` and no
-/// name to resolve.
-fn dialled_endpoint(pairing: &Pairing, case: &str, url: &str) -> String {
+/// asserted to NAME the registry the token was issued for — the registry of `region`, named by
+/// the registry id this emulator owns, the fixed labels and that Region, over the authority
+/// this emulator publishes that registry at — with nothing of the arrival host in it and no
+/// name of AWS's own to resolve.
+fn dialled_endpoint(
+    pairing: &Pairing,
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    region: &str,
+    url: &str,
+) -> String {
     let authority = url
         .strip_prefix("https://")
         .unwrap_or_else(|| panic!("case {case:?}: expected an https registry URL, got {url:?}"));
-    let served = served_authority(pairing.served_base);
     assert!(
-        authority == pairing.reached || authority == served,
-        "case {case:?}: expected the authority of {url:?} to be the endpoint the caller reached \
-         ({:?}) or the address this emulator is served at ({served:?}) — a client dials it as it \
-         was handed it, so nothing may be composed on top of either — got {authority:?}",
-        pairing.reached
-    );
-    assert!(
-        authority == served
-            || ::service_common::data_plane_addressing::names_the_loopback_interface(authority),
-        "case {case:?}: expected an address a client on this machine can dial — the served \
-         address {served:?} or a name of the loopback interface this emulator's listeners are \
-         bound on — got {authority:?}"
+        !authority.contains('/'),
+        "case {case:?}: expected a bare host[:port] a client dials as given, got {url:?}"
     );
     assert_eq!(
-        authority, pairing.published,
-        "case {case:?}: expected the endpoint this emulator answers this caller's registry \
-         requests at, got {authority:?}"
+        authority,
+        registry_socket_name(engine, region),
+        "case {case:?}: expected the registry this emulator issued the token for, named over \
+         the authority it publishes that registry at — nothing of the host the caller addressed \
+         ({:?}) — got {authority:?}",
+        pairing.reached
+    );
+    let host = ::service_common::data_plane_addressing::host_only(authority)
+        .to_ascii_lowercase();
+    assert!(
+        host.starts_with(&format!("{REGISTRY_ID}{REGISTRY_LABEL_RUN}{region}.")),
+        "case {case:?}: expected this account's registry in {region:?} — the record's account \
+         and Region — ahead of the zone it is served in, got {authority:?}"
     );
     assert!(
-        !authority.to_ascii_lowercase().contains(REGISTRY_LABEL_RUN),
-        "case {case:?}: expected an endpoint of this emulator, got the registry host spelling \
-         {authority:?}, which is a name rather than an address"
+        ::service_common::data_plane_addressing::names_the_loopback_interface(authority),
+        "case {case:?}: expected a name a client on this machine resolves to the interface this \
+         emulator's listeners are bound on, got {authority:?}"
     );
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
-            !authority.to_ascii_lowercase().contains(suffix),
-            "case {case:?}: {authority:?} carries a name under {suffix:?} — a zone AWS publishes \
-             its own endpoints in, which this emulator does not answer in"
+            !host.ends_with(suffix),
+            "case {case:?}: {authority:?} names a registry under {suffix:?} — a zone AWS \
+             publishes its own endpoints in, which this emulator does not answer in"
         );
     }
     authority.to_string()
@@ -423,10 +409,10 @@ async fn a_published_uri_names_the_registry_and_a_login_url_an_endpoint_answered
                 )
                 .await;
 
-                // The URL a `docker login` of that same caller is pointed at is one of the two
-                // endpoints this emulator is reached at, behind a scheme: a client dials it as
-                // given, and this registry's `/v2` plane answers there and at the published
-                // name alike.
+                // The URL a `docker login` of that same caller is pointed at names the
+                // registry the token was issued for, over the authority this emulator
+                // publishes that registry at: this registry's `/v2` plane answers there and at
+                // the published address alike.
                 let issued = call_at(
                     &router,
                     &case,
@@ -437,7 +423,7 @@ async fn a_published_uri_names_the_registry_and_a_login_url_an_endpoint_answered
                 )
                 .await;
                 let proxy_endpoint = text(&case, &issued, "/authorizationData/0/proxyEndpoint");
-                let dialled = dialled_endpoint(pairing, &case, &proxy_endpoint);
+                let dialled = dialled_endpoint(pairing, &engine, &case, region, &proxy_endpoint);
 
                 // What the addresses are FOR: a client holding only the published URI dials
                 // the authority with the credential this call issued and is served the manifest

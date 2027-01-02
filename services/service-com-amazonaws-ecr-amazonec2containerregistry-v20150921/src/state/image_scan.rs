@@ -19,6 +19,15 @@ pub struct LayerFilesystem {
     /// The package manager whose installed-package database the layer carries (see
     /// [`PACKAGE_DATABASE_PATHS`]), or `None` where it carries none.
     pub package_manager: Option<String>,
+    /// Whether the layer's bytes READ as a filesystem archive at all — the archive a
+    /// filesystem layer IS, whether or not it carries anything a basic scan reports on.
+    ///
+    /// It is what tells a filesystem a run read and found nothing to report on from bytes
+    /// that were no filesystem for it to read, which is the difference the two
+    /// unsupported-image sentences state ([`basic_scan_outcome`]). `false` for bytes that
+    /// are no readable archive, and for a DESCRIPTOR read out of a manifest document,
+    /// which carries none of the blob's content.
+    pub read_as_archive: bool,
 }
 
 impl LayerFilesystem {
@@ -31,7 +40,8 @@ impl LayerFilesystem {
 
     /// Take over whatever `other` identified that this one has not: an image's
     /// filesystem is the union of its layers', so a release file in one layer and a
-    /// package database in another identify the same image between them.
+    /// package database in another identify the same image between them — and an image ONE
+    /// of whose layers read as an archive is an image whose filesystem was read.
     pub(super) fn absorb(&mut self, other: &Self) {
         if self.operating_system.is_none() {
             self.operating_system = other.operating_system.clone();
@@ -39,6 +49,7 @@ impl LayerFilesystem {
         if self.package_manager.is_none() {
             self.package_manager = other.package_manager.clone();
         }
+        self.read_as_archive |= other.read_as_archive;
     }
 }
 
@@ -111,10 +122,23 @@ pub(super) const MAX_RELEASE_FILE_BYTES: u64 = 64 * 1024;
 /// Entry names are compared after their leading `./` or `/` is dropped, because a layer
 /// built by one tool lists `etc/os-release` and one built by another lists
 /// `./etc/os-release` for the same file.
+///
+/// Whether the bytes read as an archive AT ALL is kept beside what was identified in them
+/// ([`LayerFilesystem::read_as_archive`]): an archive carrying no member is an empty
+/// filesystem this scan did read, while bytes whose first member cannot be read are no
+/// filesystem for it to read.
 pub fn scan_layer_filesystem(blob: &[u8]) -> LayerFilesystem {
     use ::std::io::Read;
 
     let mut found = LayerFilesystem::default();
+    // Whether a member of the archive was read before one failed to read, which is what
+    // tells an archive truncated partway through — read as one up to that point — from
+    // bytes that are no archive at all.
+    let mut read_a_member = false;
+    // The bytes are an archive unless a member of them says otherwise below: an archive
+    // that yields its members, and one that yields none because it carries none, are both
+    // filesystems this scan read.
+    let mut read_as_archive = true;
     // The decompressed stream is read through a bound, so a layer whose compressed bytes
     // expand without limit costs this call a bounded amount of work.
     let decompressed: Box<dyn Read> = if blob.starts_with(&[0x1f, 0x8b]) {
@@ -128,10 +152,12 @@ pub fn scan_layer_filesystem(blob: &[u8]) -> LayerFilesystem {
     };
     for entry in entries.take(MAX_SCANNED_LAYER_ENTRIES) {
         // A member this archive cannot read is where the archive ends: what was read
-        // before it still stands.
+        // before it still stands, and bytes that yielded no member at all are no archive.
         let Ok(entry) = entry else {
+            read_as_archive = read_a_member;
             break;
         };
+        read_a_member = true;
         let Ok(path) = entry.path() else {
             continue;
         };
@@ -160,6 +186,7 @@ pub fn scan_layer_filesystem(blob: &[u8]) -> LayerFilesystem {
             break;
         }
     }
+    found.read_as_archive = read_as_archive;
     found
 }
 
@@ -404,13 +431,20 @@ pub fn basic_scan_findings(
 /// image's filesystem ([`scanned_filesystem`]) — that is what basic scanning reports
 /// operating-system package vulnerabilities against, and the installed-package database
 /// only decides WHICH packages such a run enumerates, so a filesystem carrying none lists
-/// no package rather than ending the run. An image whose layers name no operating system is
-/// one basic scanning does not support, and the run ends `FAILED` carrying the one sentence
-/// Amazon ECR words that class of failure with ([`UNSUPPORTED_IMAGE_SCAN_DESCRIPTION`]):
-/// the sentence names what was not supported — the operating system and/or the package
-/// manager — rather than how the layers failed to yield one, so layers that are no readable
-/// archive and a filesystem naming no operating system report it alike. Neither outcome is
-/// the default: each follows from what the layers carry.
+/// no package rather than ending the run.
+///
+/// An image whose layers name no operating system is one basic scanning does not support,
+/// and the run ends `FAILED` stating WHY it could not report on the image — which is what
+/// the description is for, and Amazon ECR words the two reasons differently:
+///
+/// * the run READ the image's filesystem and identified no operating system or package
+///   manager in it, which is [`UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION`];
+/// * nothing the image declares as a filesystem layer read as a filesystem at all — layer
+///   bytes that are no archive, and layers the registry holds no blob for — so there was no
+///   filesystem to identify anything in, which is [`UNSUPPORTED_IMAGE_SCAN_DESCRIPTION`].
+///
+/// Which one a run reports therefore follows from what examining THAT image came to
+/// ([`LayerFilesystem::read_as_archive`]), and no outcome is the default.
 pub fn basic_scan_outcome(
     image: &ImageRecord,
     layers: &BTreeMap<String, LayerBlob>,
@@ -422,9 +456,14 @@ pub fn basic_scan_outcome(
             description: Some(SCAN_COMPLETE_DESCRIPTION.to_string()),
         };
     }
+    let description = if identified.read_as_archive {
+        UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION
+    } else {
+        UNSUPPORTED_IMAGE_SCAN_DESCRIPTION
+    };
     ImageScanStatus {
         status: Some(SCAN_STATUS_FAILED.to_string()),
-        description: Some(UNSUPPORTED_IMAGE_SCAN_DESCRIPTION.to_string()),
+        description: Some(description.to_string()),
     }
 }
 
@@ -566,11 +605,15 @@ pub const UNSUPPORTED_IMAGE_TYPE_MESSAGE: &str = "The image is of a type that ca
 mod tests {
     use super::*;
 
-    /// The sentence a terminal run that identified no operating system reports, spelled out
-    /// here rather than imported so a change to the constant the handler reads fails this
-    /// test.
-    const UNSUPPORTED: &str =
+    /// The sentence a terminal run that READ the image's filesystem and identified no
+    /// operating system in it reports, spelled out here rather than imported so a change to
+    /// the constant the handler reads fails this test.
+    const UNSUPPORTED_FILESYSTEM: &str =
         "UnsupportedImageError: The operating system and/or package manager are not supported.";
+
+    /// The sentence a terminal run reports for an image none of whose declared layers read
+    /// as a filesystem at all, spelled out for the same reason.
+    const UNSUPPORTED_IMAGE: &str = "UnsupportedImageError: The image is not supported.";
 
     /// The sentence a run that examined the image reports, spelled out for the same reason.
     const COMPLETED: &str = "The scan was completed successfully.";
@@ -677,12 +720,16 @@ mod tests {
     }
 
     /// A terminal basic scan reports `COMPLETE` and the completion sentence exactly where it
-    /// identified the operating system of the scanned image's filesystem, and `FAILED` with
-    /// the ONE unsupported-image sentence wherever it identified none — whatever the layers
-    /// carried instead, which is what that sentence names the class of rather than the shape
-    /// of one image.
+    /// identified the operating system of the scanned image's filesystem, and `FAILED`
+    /// wherever it identified none — stating WHICH of the two reasons it could not report on
+    /// the image: a filesystem it read and found nothing in, or no filesystem to read at
+    /// all.
+    ///
+    /// The rows span what the rule generalises over: what the layers carry (a release file,
+    /// a package database, neither), how they are encoded (gzipped, plain, bytes that are no
+    /// archive), how many there are, and whether the repository holds a blob for them.
     #[test]
-    fn a_run_that_identifies_no_operating_system_reports_one_unsupported_sentence() {
+    fn a_terminal_run_states_why_it_could_not_report_on_the_image() {
         let cases = vec![
             Case {
                 case: "a release file and an installed-package database",
@@ -724,31 +771,40 @@ mod tests {
                     true,
                 ))],
                 status: SCAN_STATUS_FAILED,
-                description: UNSUPPORTED,
+                description: UNSUPPORTED_FILESYSTEM,
             },
             Case {
                 case: "a filesystem carrying neither",
                 layers: vec![held(archive(&[("usr/bin/app", "the application")], true))],
                 status: SCAN_STATUS_FAILED,
-                description: UNSUPPORTED,
+                description: UNSUPPORTED_FILESYSTEM,
             },
             Case {
                 case: "a compressed archive carrying no member at all",
                 layers: vec![held(archive(&[], true))],
                 status: SCAN_STATUS_FAILED,
-                description: UNSUPPORTED,
+                description: UNSUPPORTED_FILESYSTEM,
             },
             Case {
                 case: "an uncompressed archive carrying no member at all",
                 layers: vec![held(archive(&[], false))],
                 status: SCAN_STATUS_FAILED,
-                description: UNSUPPORTED,
+                description: UNSUPPORTED_FILESYSTEM,
             },
             Case {
                 case: "bytes that are no archive at all",
                 layers: vec![held(b"these bytes are no tar archive".to_vec())],
                 status: SCAN_STATUS_FAILED,
-                description: UNSUPPORTED,
+                description: UNSUPPORTED_IMAGE,
+            },
+            Case {
+                case: "several layers of bytes that are no archive",
+                layers: vec![
+                    held(b"the first layer is no tar archive".to_vec()),
+                    held(b"and neither is the second".to_vec()),
+                ],
+                status: SCAN_STATUS_FAILED,
+                description: UNSUPPORTED_IMAGE,
             },
             Case {
                 case: "bytes that are no archive beside an archive naming no operating system",
@@ -757,7 +813,7 @@ mod tests {
                     held(archive(&[("usr/bin/app", "the application")], true)),
                 ],
                 status: SCAN_STATUS_FAILED,
-                description: UNSUPPORTED,
+                description: UNSUPPORTED_FILESYSTEM,
             },
             Case {
                 case: "an image declaring a layer the repository holds no blob for",
@@ -766,7 +822,7 @@ mod tests {
                     registered: false,
                 }],
                 status: SCAN_STATUS_FAILED,
-                description: UNSUPPORTED,
+                description: UNSUPPORTED_IMAGE,
             },
         ];
 

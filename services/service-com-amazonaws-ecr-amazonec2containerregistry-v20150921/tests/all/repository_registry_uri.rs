@@ -402,18 +402,19 @@ async fn a_pull_at_the_reported_uri_reaches_the_repository_it_names() {
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: expected an authorizationToken, got {issued}"))
             .to_string();
-        // The login URL is the endpoint this caller reached, behind a scheme: it is dialled as
-        // it is handed over. The repository's own URI is the ADDRESS serving its own registry,
-        // and this registry's `/v2` plane answers at either, which is what this pair says.
+        // The login URL names the registry this token was issued for, over the authority that
+        // registry is published at. The repository's own URI is the ADDRESS serving that same
+        // registry, and this registry's `/v2` plane answers at either, which is what this pair
+        // says.
         let proxy_endpoint = at(&issued, "/authorizationData/0/proxyEndpoint")
             .as_str()
             .unwrap_or_default()
             .to_string();
         assert_eq!(
             proxy_endpoint,
-            crate::wire::announced_registry_url(),
-            "case {case:?}: expected the login URL to name the endpoint this emulator \
-             answers this caller at, got {proxy_endpoint:?}"
+            format!("https://{}", crate::wire::registry_socket_name(&engine, region)),
+            "case {case:?}: expected the login URL to name the registry this token was issued \
+             for, got {proxy_endpoint:?}"
         );
         assert_eq!(
             reported_host,
@@ -712,14 +713,13 @@ async fn a_pull_with_each_regions_credential_reaches_that_regions_own_image() {
             // Each Region's repository is published at that Region's registry's own address,
             // with the repository as the path.
             assert_published_address(&case, &engine, uri, region, pair.name);
-            // The token's own registry URL is the endpoint this caller reached, behind a
-            // scheme: it is DIALLED as it is handed over, so it carries the address and the
-            // port this process answers on rather than a name to resolve.
+            // The token's own registry URL names the registry it was issued for — that
+            // Region's — over the authority this emulator publishes that registry at.
             assert_eq!(
                 proxy_endpoint,
-                crate::wire::announced_registry_url(),
-                "case {case:?}: expected the {region:?} login URL to name the endpoint this \
-                 emulator answers at, got {proxy_endpoint:?}"
+                format!("https://{}", crate::wire::registry_socket_name(&engine, region)),
+                "case {case:?}: expected the {region:?} login URL to name that Region's own \
+                 registry, got {proxy_endpoint:?}"
             );
 
             let pulled = pull_manifest(&router, authority, path, &token).await;

@@ -8,9 +8,9 @@
 //! 1. A scan's terminal status is the outcome of examining the image it was started on: it
 //!    reaches `COMPLETE`, the status whose findings are a statement about the image, only
 //!    where the run identified the operating system and package manager whose packages it
-//!    reports on, and otherwise ends `FAILED` with the unsupported-image description. The
-//!    images here are built on layers whose bytes are no filesystem archive, so no
-//!    operating system is identifiable in them and no scan of one ends in a clean success
+//!    reports on, and otherwise ends `FAILED` stating why it could not. The
+//!    images here are built on layers whose bytes are no filesystem archive, so there was no
+//!    filesystem for the run to read and no scan of one ends in a clean success
 //!    a CI gate would read as a pass. (The other direction — a filesystem a scan does
 //!    identify — is `crate::image_scan_filesystem`'s.)
 //! 2. `ImageArchivedException` and `ScanNotFoundException` interpolate the request: the
@@ -30,11 +30,11 @@ use crate::wire::{at, call, emulator, emulator_with_engine, given_layer, ok, ok_
 use ecr::ops::types::ImageScanStatus;
 use ecr::state;
 
-/// The `description` Amazon ECR reports beside the terminal status of a run whose image it
-/// could not scan, spelled out here rather than imported so a change to the constant the
-/// handler reads fails this suite.
-const UNSUPPORTED_IMAGE_DESCRIPTION: &str =
-    "UnsupportedImageError: The operating system and/or package manager are not supported.";
+/// The `description` Amazon ECR reports beside the terminal status of a run that could not
+/// read the scanned image's filesystem at all — these images' layers are no archive — spelled
+/// out here rather than imported so a change to the constant the handler reads fails this
+/// suite.
+const UNSUPPORTED_IMAGE_DESCRIPTION: &str = "UnsupportedImageError: The image is not supported.";
 
 /// The manifest member each image form declares its filesystem layers in: the Docker image
 /// manifest V2 schema 2 and the OCI image manifest use `layers` (descriptors), the older V2
@@ -160,8 +160,8 @@ async fn findings(
     .await
 }
 
-/// A started scan ends at the outcome of examining its image: for an image whose operating
-/// system nothing identified, the unsupported-image status with no findings block — never a
+/// A started scan ends at the outcome of examining its image: for an image none of whose
+/// layers read as a filesystem, the unsupported-image status with no findings block — never a
 /// clean `COMPLETE`.
 ///
 /// The rows differ along what the rule generalises over: the manifest form the image was

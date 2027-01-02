@@ -55,10 +55,13 @@ fn invalid_upstream_url_message(url: &str) -> String {
 struct Case<'a> {
     name: &'a str,
     prefix: &'a str,
-    /// `upstreamRegistry` as the request carries it; `None` leaves the member out. No answer
-    /// about a rule carries the member back, whether the create named one or not, so the row's
-    /// value is only ever part of the request ([`assert_rule`]).
+    /// `upstreamRegistry` as the request carries it; `None` leaves the member out. Every
+    /// answer about the rule reports the registry it caches FROM, which is this value where
+    /// the request carried one and [`Case::reported_upstream_registry`] either way.
     upstream_registry: Option<&'a str>,
+    /// The `UpstreamRegistry` value every answer about the rule reports: the one the request
+    /// named, or the one `upstream_registry_url` identifies where it named none.
+    reported_upstream_registry: &'a str,
     upstream_registry_url: &'a str,
     /// `upstreamRepositoryPrefix` as the request carries it; `None` leaves the member out,
     /// so the rule stores none and reports none back — an absent upstream prefix is what
@@ -81,6 +84,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "ecr-public, every optional member omitted",
             prefix: "ecr-public-cache",
             upstream_registry: None,
+            reported_upstream_registry: "ecr-public",
             upstream_registry_url: "public.ecr.aws",
             upstream_repository_prefix: None,
             credential_arn: None,
@@ -90,6 +94,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "docker-hub, named registry with a credential and an upstream prefix",
             prefix: "docker-hub-cache",
             upstream_registry: Some("docker-hub"),
+            reported_upstream_registry: "docker-hub",
             upstream_registry_url: "registry-1.docker.io",
             upstream_repository_prefix: Some("library"),
             credential_arn: Some(CREDENTIAL_ARN),
@@ -99,6 +104,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "github-container-registry, registry resolved from ghcr.io",
             prefix: "ghcr-cache",
             upstream_registry: None,
+            reported_upstream_registry: "github-container-registry",
             upstream_registry_url: "ghcr.io",
             upstream_repository_prefix: None,
             credential_arn: Some(OTHER_CREDENTIAL_ARN),
@@ -108,6 +114,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "gitlab-container-registry, both ARNs carried",
             prefix: "gitlab-cache",
             upstream_registry: Some("gitlab-container-registry"),
+            reported_upstream_registry: "gitlab-container-registry",
             upstream_registry_url: "registry.gitlab.com",
             upstream_repository_prefix: Some("group/project"),
             credential_arn: Some(CREDENTIAL_ARN),
@@ -117,6 +124,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "k8s, registry resolved from registry.k8s.io",
             prefix: "k8s-cache",
             upstream_registry: None,
+            reported_upstream_registry: "k8s",
             upstream_registry_url: "registry.k8s.io",
             upstream_repository_prefix: Some("kube"),
             credential_arn: None,
@@ -126,6 +134,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "quay, named registry and the default upstream prefix",
             prefix: "quay-cache",
             upstream_registry: Some("quay"),
+            reported_upstream_registry: "quay",
             upstream_registry_url: "quay.io",
             upstream_repository_prefix: None,
             credential_arn: Some(CREDENTIAL_ARN),
@@ -135,6 +144,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "azure-container-registry, registry resolved from <custom>.azurecr.io",
             prefix: "azure-cache",
             upstream_registry: None,
+            reported_upstream_registry: "azure-container-registry",
             upstream_registry_url: "contoso.azurecr.io",
             upstream_repository_prefix: None,
             credential_arn: Some(CREDENTIAL_ARN),
@@ -144,6 +154,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "ecr, registry resolved from <accountId>.dkr.ecr.<region>.amazonaws.com",
             prefix: "ecr-cache",
             upstream_registry: None,
+            reported_upstream_registry: "ecr",
             upstream_registry_url: "000000000000.dkr.ecr.us-east-2.amazonaws.com",
             upstream_repository_prefix: Some("team"),
             credential_arn: None,
@@ -153,6 +164,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "chainguard, a registry the model documents no URL for",
             prefix: "chainguard-cache",
             upstream_registry: Some("chainguard"),
+            reported_upstream_registry: "chainguard",
             upstream_registry_url: "cgr.dev",
             upstream_repository_prefix: None,
             credential_arn: Some(OTHER_CREDENTIAL_ARN),
@@ -162,6 +174,7 @@ fn create_cases() -> Vec<Case<'static>> {
             name: "a prefix written with the trailing slash the prefix doc allows",
             prefix: "slash-cache/",
             upstream_registry: Some("quay"),
+            reported_upstream_registry: "quay",
             upstream_registry_url: "quay.io",
             upstream_repository_prefix: None,
             credential_arn: None,
@@ -192,14 +205,18 @@ fn create_request(case: &Case<'_>) -> Value {
 
 /// Assert that `rule` — a create response or a described rule — reports what the row says.
 ///
-/// `upstreamRegistry` is absent from every answer about a rule, whichever operation answered
-/// and whether the create named a registry or left the member out, and so is `updatedAt` while
-/// nothing has updated the rule.
+/// `upstreamRegistry` is the registry the rule caches FROM, so every answer about the rule
+/// carries it whichever operation answered and whether the create named it or left it to be
+/// read off the upstream URL.
 fn assert_rule(case: &Case<'_>, label: &str, rule: &Value) {
     let expectations = [
         ("/ecrRepositoryPrefix", json!(case.prefix)),
         ("/upstreamRegistryUrl", json!(case.upstream_registry_url)),
         ("/registryId", json!(REGISTRY_ID)),
+        (
+            "/upstreamRegistry",
+            json!(case.reported_upstream_registry),
+        ),
         (
             "/upstreamRepositoryPrefix",
             case.upstream_repository_prefix
@@ -230,11 +247,12 @@ fn assert_rule(case: &Case<'_>, label: &str, rule: &Value) {
         at(rule, "/createdAt")
     );
     // Asked of the KEY, which is what a client branching on an optional member's presence
-    // reads: neither member is carried at all, rather than carried empty.
-    for withheld in ["upstreamRegistry", "updatedAt"] {
+    // reads: `CreatePullThroughCacheRule`'s own output shape models no `updatedAt`, so its
+    // answer carries the member not at all rather than carrying it empty.
+    if label.contains("create") {
         assert!(
-            !carries(rule, withheld),
-            "case {:?}: {label} carries no {withheld}, got {rule:?}",
+            !carries(rule, "updatedAt"),
+            "case {:?}: {label} carries no updatedAt, got {rule:?}",
             case.name
         );
     }
@@ -488,9 +506,8 @@ async fn an_upstream_registry_the_url_does_not_name_is_refused() {
     .await;
     assert_eq!(
         at(&created, "/upstreamRegistry"),
-        Value::Null,
-        "the URL resolved to a supported registry, and no answer about a rule carries the \
-         member anyway, got {created:?}"
+        json!("ecr-public"),
+        "the URL resolved to the registry it names, which the answer reports, got {created:?}"
     );
 }
 
@@ -946,8 +963,9 @@ async fn a_prefix_a_refused_create_left_free_takes_the_next_rule() {
         ("/ecrRepositoryPrefix", json!(prefix)),
         ("/upstreamRegistryUrl", json!("public.ecr.aws")),
         ("/registryId", json!(REGISTRY_ID)),
-        // The request named no `upstreamRegistry`, so the rule stores and reports none.
-        ("/upstreamRegistry", Value::Null),
+        // The request named no `upstreamRegistry`, so the rule is for the registry its
+        // upstream URL identifies, which is what the answer reports.
+        ("/upstreamRegistry", json!("ecr-public")),
     ] {
         assert_eq!(
             at(&created, pointer),

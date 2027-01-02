@@ -7,13 +7,15 @@
 //!
 //! RULE: an answer about a pull through cache rule reports the members the record holds and
 //! invents nothing for the ones it does not, so `DescribePullThroughCacheRules` answers a rule
-//! exactly as the create of that rule answered it. Two members of
-//! `com.amazonaws.ecr#PullThroughCacheRule` are optional and observable by their absence
-//! (smithy_query shape=PullThroughCacheRule): `upstreamRegistry` is carried by no answer about
-//! a rule, whether or not the create named one, and `updatedAt` — "the date and time, in
-//! JavaScript date format, when the pull through cache rule was last updated" — states that an
-//! update happened, so it is absent until `UpdatePullThroughCacheRule` has set it (which
-//! `pull_through_cache_rule_update_instant.rs` covers).
+//! as the create of that rule answered it, plus the members only the read models. Two members of
+//! `com.amazonaws.ecr#PullThroughCacheRule` say what the record holds beyond the create's own
+//! request (smithy_query shape=PullThroughCacheRule): `upstreamRegistry`, "the name of the
+//! upstream source registry associated with the pull through cache rule", which is the registry
+//! the rule caches from — the one the request named, or the one its `upstreamRegistryUrl`
+//! identifies — and `updatedAt`, "the date and time, in JavaScript date format, when the pull
+//! through cache rule was last updated", the instant the record was last written (which
+//! `pull_through_cache_rule_update_instant.rs` covers), modelled on the read and not on the
+//! create's own output.
 
 use serde_json::{json, Value};
 
@@ -33,16 +35,22 @@ const OTHER_SECRET: &str =
 /// An IAM role ARN for `customRoleArn`, which the model constrains only by length.
 const ROLE: &str = "arn:aws:iam::000000000000:role/ecr-pull-through-cache";
 
-/// The two members this suite asserts no answer about a never-updated rule carries.
-const WITHHELD_MEMBERS: [&str; 2] = ["upstreamRegistry", "updatedAt"];
+/// The member only the READ models: `CreatePullThroughCacheRule`'s own output shape declares no
+/// `updatedAt`, so the create cannot carry it and a described rule carries it beside everything
+/// the create answered.
+const READ_ONLY_MEMBER: &str = "updatedAt";
 
 /// One row of the table: a rule to create, described by the request that creates it.
 struct Case<'a> {
     name: &'a str,
     prefix: &'a str,
     /// `upstreamRegistry` as the request carries it; `None` leaves the member out. Rows cover
-    /// both, because the rule holds whether or not the create named a registry.
+    /// both, because the rule is for one upstream registry whether or not the create named it.
     upstream_registry: Option<&'a str>,
+    /// The `UpstreamRegistry` value the rule is FOR, which every answer about it reports: the
+    /// one the request named, or the one `upstream_registry_url` identifies where it named
+    /// none.
+    reported_upstream_registry: &'a str,
     upstream_registry_url: &'a str,
     /// `upstreamRepositoryPrefix` as the request carries it; `None` leaves the member out.
     upstream_repository_prefix: Option<&'a str>,
@@ -62,6 +70,7 @@ fn cases() -> Vec<Case<'static>> {
             name: "ecr-public, every optional member omitted",
             prefix: "ecr-public-cache",
             upstream_registry: None,
+            reported_upstream_registry: "ecr-public",
             upstream_registry_url: "public.ecr.aws",
             upstream_repository_prefix: None,
             credential_arn: None,
@@ -71,6 +80,7 @@ fn cases() -> Vec<Case<'static>> {
             name: "ecr-public with the upstream root prefix written out",
             prefix: "ecr-public-root-cache",
             upstream_registry: Some("ecr-public"),
+            reported_upstream_registry: "ecr-public",
             upstream_registry_url: "public.ecr.aws",
             upstream_repository_prefix: Some("ROOT"),
             credential_arn: None,
@@ -80,6 +90,7 @@ fn cases() -> Vec<Case<'static>> {
             name: "quay named, with the trailing slash the prefix doc allows",
             prefix: "quay-cache/",
             upstream_registry: Some("quay"),
+            reported_upstream_registry: "quay",
             upstream_registry_url: "quay.io",
             upstream_repository_prefix: None,
             credential_arn: Some(SECRET),
@@ -89,6 +100,7 @@ fn cases() -> Vec<Case<'static>> {
             name: "docker-hub resolved from registry-1.docker.io, upstream prefix carried",
             prefix: "docker-hub-cache",
             upstream_registry: None,
+            reported_upstream_registry: "docker-hub",
             upstream_registry_url: "registry-1.docker.io",
             upstream_repository_prefix: Some("library"),
             credential_arn: Some(SECRET),
@@ -98,6 +110,7 @@ fn cases() -> Vec<Case<'static>> {
             name: "github-container-registry resolved from ghcr.io, both credentials carried",
             prefix: "ghcr-cache",
             upstream_registry: None,
+            reported_upstream_registry: "github-container-registry",
             upstream_registry_url: "ghcr.io",
             upstream_repository_prefix: None,
             credential_arn: Some(OTHER_SECRET),
@@ -107,6 +120,7 @@ fn cases() -> Vec<Case<'static>> {
             name: "azure-container-registry, a caller-labelled upstream host",
             prefix: "azure-cache",
             upstream_registry: None,
+            reported_upstream_registry: "azure-container-registry",
             upstream_registry_url: "contoso.azurecr.io",
             upstream_repository_prefix: Some("team"),
             credential_arn: Some(SECRET),
@@ -116,6 +130,7 @@ fn cases() -> Vec<Case<'static>> {
             name: "an Amazon ECR upstream reached through a role",
             prefix: "ecr-cache",
             upstream_registry: None,
+            reported_upstream_registry: "ecr",
             upstream_registry_url: "000000000000.dkr.ecr.us-east-2.amazonaws.com",
             upstream_repository_prefix: None,
             credential_arn: None,
@@ -125,6 +140,7 @@ fn cases() -> Vec<Case<'static>> {
             name: "chainguard, a registry the documentation gives no URL for",
             prefix: "chainguard-cache",
             upstream_registry: Some("chainguard"),
+            reported_upstream_registry: "chainguard",
             upstream_registry_url: "cgr.dev",
             upstream_repository_prefix: None,
             credential_arn: Some(OTHER_SECRET),
@@ -187,33 +203,49 @@ async fn a_described_rule_is_the_rule_the_create_answered() {
             &create_request(&case),
         )
         .await;
-        for member in WITHHELD_MEMBERS {
-            assert!(
-                !carries(&created, member),
-                "case {:?}: the create of a rule carries no {member}, got {created:?}",
-                case.name
-            );
-        }
+        // The upstream registry the rule caches from, named by the request or read off its
+        // URL, is what both answers report.
+        assert_eq!(
+            at(&created, "/upstreamRegistry"),
+            json!(case.reported_upstream_registry),
+            "case {:?}: expected the create to report the upstream registry the rule caches \
+             from, got {created:?}",
+            case.name
+        );
+        assert!(
+            !carries(&created, READ_ONLY_MEMBER),
+            "case {:?}: the create's output shape models no {READ_ONLY_MEMBER}, got {created:?}",
+            case.name
+        );
 
         let rule = described(&router, case.name, case.prefix).await;
-        for member in WITHHELD_MEMBERS {
-            assert!(
-                !carries(&rule, member),
-                "case {:?}: the described rule carries no {member}, got {rule:?}",
-                case.name
-            );
-        }
+        assert_eq!(
+            at(&rule, "/upstreamRegistry"),
+            json!(case.reported_upstream_registry),
+            "case {:?}: expected the described rule to report the upstream registry it caches \
+             from, got {rule:?}",
+            case.name
+        );
+        assert!(
+            carries(&rule, READ_ONLY_MEMBER),
+            "case {:?}: the described rule reports when it was last written, got {rule:?}",
+            case.name
+        );
 
-        // Field for field the rule as created: the record is one, so the two answers report the
-        // same members with the same values.
+        // Field for field the rule as created, plus the member only the read models: the
+        // record is one, so the two answers report the same values for everything both carry.
         let created_members = created.as_object().expect("the create answers a structure");
         let rule_members = rule.as_object().expect("a described rule is a structure");
-        let created_keys: ::std::collections::BTreeSet<&String> = created_members.keys().collect();
-        let rule_keys: ::std::collections::BTreeSet<&String> = rule_members.keys().collect();
+        let created_keys: ::std::collections::BTreeSet<&str> =
+            created_members.keys().map(String::as_str).collect();
+        let mut expected_keys = created_keys.clone();
+        expected_keys.insert(READ_ONLY_MEMBER);
+        let rule_keys: ::std::collections::BTreeSet<&str> =
+            rule_members.keys().map(String::as_str).collect();
         assert_eq!(
-            rule_keys, created_keys,
-            "case {:?}: the described rule carries the members the create answered, got \
-             {rule:?} against {created:?}",
+            rule_keys, expected_keys,
+            "case {:?}: the described rule carries the members the create answered and the one \
+             only the read models, got {rule:?} against {created:?}",
             case.name
         );
         for (member, value) in created_members {

@@ -10,16 +10,18 @@
 //! an upstream registry that authenticates its callers with a credential of its own when the
 //! request carries no credential to reach it with.
 //!
-//! The optional `upstreamRegistry` and `upstreamRepositoryPrefix` are stored as the request
-//! supplied them and are never back-filled with a resolved registry or the `ROOT` default:
-//! the rule reports a member only when the caller wrote it, and what an absent member MEANS
-//! is applied where the rule is used.
+//! The optional `upstreamRepositoryPrefix` is stored as the request supplied it and is never
+//! back-filled with the `ROOT` default: the rule reports a member only when the caller wrote
+//! it, and what an absent member MEANS is applied where the rule is used.
 //!
-//! `upstreamRegistry` is stored but never reported: the registry answers the upstream a rule
-//! caches from with `upstreamRegistryUrl` alone, so the stored enum is read by the decisions
-//! that need it (which upstream authenticates its callers, which one a role may be assumed
-//! for) and left out of every answer about the rule, this one and
-//! `DescribePullThroughCacheRules` alike.
+//! `upstreamRegistry` is the upstream source registry the rule IS for, so it is stored and
+//! reported whether or not the request named it: a request that named none still created a
+//! rule for one registry — the one its `upstreamRegistryUrl` identifies
+//! ([`crate::state::upstream_registry_for_url`]) — and that is the registry every decision
+//! about the rule is taken on and every answer about it reports. `updatedAt` is the instant
+//! the rule was last written, which a create is: it is set here and refreshed by
+//! `UpdatePullThroughCacheRule`, and read back by `DescribePullThroughCacheRules` (this
+//! operation's own output shape models no `updatedAt`).
 //!
 //! ## Shape of an operation
 //!
@@ -258,10 +260,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what the rule is keyed by below, and what the upstream is compared against.
         let region = crate::state::request_region(ctx.parts());
 
-        // The upstream source: named by the request, or resolved from the URL syntax the
-        // `upstreamRegistryUrl` member documents per registry. A URL that names none of
-        // the supported registries, with no `upstreamRegistry` saying which one it is, is
-        // a registry this operation cannot cache from.
+        // The upstream source registry the rule is FOR: named by the request, or resolved
+        // from the URL syntax the `upstreamRegistryUrl` member documents per registry. A URL
+        // that names none of the supported registries, with no `upstreamRegistry` saying
+        // which one it is, is a registry this operation cannot cache from.
         //
         // A request that DOES name `upstreamRegistry` is taken at its word rather than
         // cross-checked against the URL: the documented URL syntax covers eight of the
@@ -269,16 +271,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // those eight are host shapes with a caller-chosen label, so the model does not
         // determine the URL of every registry a caller may legitimately name.
         //
-        // What the rule STORES is only what the request supplied ([`upstream_registry`]
-        // below): `upstreamRegistry` is an optional member of this input, so a request
-        // that left it out named no upstream registry and nothing is invented for it. The
-        // stored value is for the decisions that need to know the upstream, not for the
-        // answers: no response about a rule carries the member (see this module's doc).
-        // The registry the URL RESOLVES to is still what the decisions that need one are
-        // taken on, here and in every reader of a stored rule
-        // (`crate::state::upstream_needs_credential`), which resolves it from the URL the
-        // same way.
-        let upstream_registry = input.upstream_registry.clone();
+        // What the rule STORES is that registry, resolved or named: a rule is created for
+        // ONE upstream registry whether or not the request spelled which, so the record
+        // carries it and every answer about the rule reports it (see this module's doc). It
+        // is also what the decisions that need to know the upstream are taken on, here and
+        // in every reader of a stored rule (`crate::state::upstream_needs_credential`).
         let resolved_upstream_registry = match input.upstream_registry {
             // A value outside `UpstreamRegistry` was already refused at the boundary.
             Some(registry) => registry,
@@ -376,11 +373,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The upstream prefix the rule prepends is stored as the request supplied it, for
-        // the same reason `upstreamRegistry` is: both are optional members of this input,
-        // and the registry reports back what the caller wrote. "When this field isn't
-        // specified, Amazon ECR will use the ROOT" is about what the rule DOES — a rule
-        // storing no upstream prefix caches from the upstream's own root
+        // The upstream prefix the rule prepends is stored as the request supplied it:
+        // the member is optional, and the registry reports back what the caller wrote.
+        // "When this field isn't specified, Amazon ECR will use the ROOT" is about what the
+        // rule DOES — a rule storing no upstream prefix caches from the upstream's own root
         // (`crate::state::registry_pull`, which reads an absent prefix and the explicit
         // `ROOT` alike) — not about a value the answer invents.
         let upstream_repository_prefix = input.upstream_repository_prefix;
@@ -437,14 +433,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             custom_role_arn: input.custom_role_arn,
             upstream_role_arn: input.upstream_role_arn,
             upstream_repository_prefix,
-            upstream_registry,
+            upstream_registry: Some(resolved_upstream_registry),
             // `updatedAt` is "the date and time, in JavaScript date format, when the pull
-            // through cache rule was last updated", so it states that an update HAPPENED:
-            // a rule this create has just registered has been through none, so the record
-            // carries no such instant and the reads of it report none until
-            // `UpdatePullThroughCacheRule` sets one. This operation's own output shape
-            // models no `updatedAt` at all.
-            updated_at: None,
+            // through cache rule was last updated": a create is the first write of the
+            // record, so the rule is last updated as of this call and the reads of it report
+            // that instant until `UpdatePullThroughCacheRule` refreshes it. This operation's
+            // own output shape models no `updatedAt` at all.
+            updated_at: Some(now),
         };
 
         // The response is the stored rule projected onto this operation's output shape,
@@ -454,8 +449,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             upstream_registry_url: rule.upstream_registry_url.clone(),
             created_at: rule.created_at,
             registry_id: rule.registry_id.clone(),
-            // Stored, never reported: see this module's doc.
-            upstream_registry: None,
+            // The upstream registry the rule was created for, off the record that holds it.
+            upstream_registry: rule.upstream_registry.clone(),
             credential_arn: rule.credential_arn.clone(),
             custom_role_arn: rule.custom_role_arn.clone(),
             upstream_role_arn: rule.upstream_role_arn.clone(),

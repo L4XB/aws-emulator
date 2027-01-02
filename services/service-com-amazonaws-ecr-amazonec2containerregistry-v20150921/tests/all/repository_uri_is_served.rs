@@ -36,11 +36,12 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
     assert_published_registry_authority, at, emulator_served_at_with_engine,
-    published_repository_prefix, published_registry_authority, registry_get, REGISTRY_ID,
+    published_repository_prefix, published_registry_authority, registry_get, registry_socket_name,
+    REGISTRY_ID,
 };
 
-/// One pairing of the two endpoints: where this emulator is SERVED, the `Host` a caller
-/// ARRIVED on, and the endpoint a `docker login` of that caller is pointed at.
+/// One pairing of the two endpoints: where this emulator is SERVED and the `Host` a caller
+/// ARRIVED on.
 struct Pairing {
     case: &'static str,
     /// The base URL the router is served at, which is what `OperationContext::endpoint`
@@ -48,11 +49,6 @@ struct Pairing {
     served_base: &'static str,
     /// The `Host` the caller's own calls carry.
     reached: &'static str,
-    /// The endpoint this emulator answers that caller's registry requests at: the arrival
-    /// host where a registry request addressed there reaches this registry, and the served
-    /// address where it does not. Spelled out per row rather than derived, so a value built on
-    /// anything else fails these rows.
-    published: &'static str,
 }
 
 /// The pairings the rows drive. Each states WHY the value is the one it is, in the case text:
@@ -65,37 +61,31 @@ const PAIRINGS: &[Pairing] = &[
         case: "a caller on this service's own AWS endpoint host, served on a loopback socket",
         served_base: "https://127.0.0.1:9297",
         reached: "api.ecr.us-west-2.amazonaws.com",
-        published: "127.0.0.1:9297",
     },
     Pairing {
         case: "a caller on the emulator's own socket, served under a name of an operator's own",
         served_base: "https://registry.emulator.test:8443",
         reached: "127.0.0.1:8443",
-        published: "127.0.0.1:8443",
     },
     Pairing {
         case: "a caller on the loopback name, served on an IPv6 socket",
         served_base: "https://[::1]:9443",
         reached: "localhost:9443",
-        published: "localhost:9443",
     },
     Pairing {
         case: "a caller on ANOTHER service's host, served at a host of this service",
         served_base: "https://ecr.localhost:8443",
         reached: "dynamodb.localhost:8443",
-        published: "ecr.localhost:8443",
     },
     Pairing {
         case: "a caller on a registry host of one Region, served on a loopback socket",
         served_base: "https://127.0.0.1:9297",
         reached: "000000000000.dkr.ecr.us-west-2.localhost:9297",
-        published: "127.0.0.1:9297",
     },
     Pairing {
         case: "a caller on the loopback name, served under an operator's name with no port",
         served_base: "https://registry.emulator.test",
         reached: "localhost",
-        published: "localhost",
     },
 ];
 
@@ -240,9 +230,9 @@ async fn the_repository_uri_is_the_address_serving_its_registry() {
                     );
                 }
 
-                // The URL a `docker login` of that same caller is pointed at is dialled as
-                // given, so it carries the endpoint this emulator answers that caller at —
-                // the very endpoint the repository's own URI is published at.
+                // The URL a `docker login` of that same caller is pointed at names the
+                // registry the token was issued for, over the very authority the repository's
+                // own URI is published at.
                 let issued = call_at(
                     &router,
                     &case,
@@ -257,16 +247,17 @@ async fn the_repository_uri_is_the_address_serving_its_registry() {
                     panic!("case {case:?}: expected an https registry URL, got {proxy_endpoint:?}")
                 });
                 assert_eq!(
-                    dialled, pairing.published,
-                    "case {case:?}: expected the login URL to carry the endpoint this emulator \
-                     answers this caller at, got {proxy_endpoint:?}"
+                    dialled,
+                    registry_socket_name(&engine, region),
+                    "case {case:?}: expected the login URL to name the registry this token was \
+                     issued for, got {proxy_endpoint:?}"
                 );
 
                 // What the addresses are FOR: dialled as they were handed over, with the
                 // credential this call issued, this registry's `/v2` plane answers both at the
-                // address the repository is published at and at the login URL's endpoint.
+                // address the repository is published at and at the login URL's name.
                 let token = text(&case, &issued, "/authorizationData/0/authorizationToken");
-                for dialable in [authority.as_str(), pairing.published] {
+                for dialable in [authority.as_str(), dialled] {
                     let (status, answered) =
                         registry_get(&router, dialable, "/v2/", &token, None).await;
                     assert_eq!(

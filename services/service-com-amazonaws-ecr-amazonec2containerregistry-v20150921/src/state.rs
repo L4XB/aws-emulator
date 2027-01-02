@@ -291,16 +291,29 @@ pub const SCAN_COMPLETE_DESCRIPTION: &str = "The scan was completed successfully
 /// — the wording Amazon ECR reports beside [`SCAN_STATUS_IN_PROGRESS`].
 pub const SCAN_IN_PROGRESS_DESCRIPTION: &str = "The scan is in progress.";
 
-/// The `imageScanStatus.description` of a run that could not identify the operating system
-/// of the image it was started on — the ONE sentence Amazon ECR words that outcome with,
-/// whatever the image's layers carried. The whole sentence is FIXED text with no part taken
-/// from the request or from state, and the `UnsupportedImageError: ` prefix is the
-/// machine-readable part of it: what follows the prefix names the class of failure (the
-/// operating system and the package manager a basic scan reports packages of), not one
-/// image's own shape, so a run that read no archive at all and one that read a filesystem
-/// naming no operating system report the same sentence.
-pub const UNSUPPORTED_IMAGE_SCAN_DESCRIPTION: &str =
+/// The `imageScanStatus.description` of a run that READ the image's filesystem and
+/// identified no operating system or package manager in it — the sentence Amazon ECR words
+/// THAT outcome with.
+///
+/// The whole sentence is FIXED text with no part taken from the request or from state, and
+/// the `UnsupportedImageError: ` prefix is the machine-readable part of it: what follows the
+/// prefix names what the run could not identify — the operating system and the package
+/// manager a basic scan reports packages of — in a filesystem it did read.
+pub const UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION: &str =
     "UnsupportedImageError: The operating system and/or package manager are not supported.";
+
+/// The `imageScanStatus.description` of a run that could not examine the image at all:
+/// nothing the image's manifest declares as a filesystem layer read as a filesystem, so
+/// there was no filesystem to identify an operating system in.
+///
+/// Fixed text with no part taken from the request or from state, like
+/// [`UNSUPPORTED_FILESYSTEM_SCAN_DESCRIPTION`], and carrying the same machine-readable
+/// prefix; what follows it states that the IMAGE is one basic scanning does not support,
+/// rather than naming something missing from a filesystem that was read. Which of the two a
+/// run reports follows from what examining that image came to
+/// ([`basic_scan_outcome`]).
+pub const UNSUPPORTED_IMAGE_SCAN_DESCRIPTION: &str =
+    "UnsupportedImageError: The image is not supported.";
 
 /// How often one image may be scanned: "A basic image scan can only be started once per
 /// 24 hours on an individual image. This limit includes if an image was scanned on

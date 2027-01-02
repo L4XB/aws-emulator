@@ -14,16 +14,20 @@
 //! login`"), it expires [`AUTHORIZATION_TOKEN_LIFETIME`] after this call, and it is
 //! reported beside the registry URL a `docker login` points at.
 //!
-//! That URL is where `docker login` and every pull after it GO, so it names the address this
-//! caller can reach the registry API at: the endpoint this emulator answers that caller's
-//! registry requests at, behind a scheme (`crate::state::registry_login_url` over
-//! `crate::state::announced_registry_endpoint`), rather than the host AWS publishes its own
-//! registries at, which resolves nowhere near this process — and `crate::service`'s registry
-//! data plane is what answers there. A repository's `repositoryUri` is the registry's own NAME
-//! instead, in the zone and on the port that registry's own socket is served at, because it is
-//! read for the registry it
-//! names as well as dialled (`crate::state::registry_address`) — and this plane answers at
-//! either address, for the same credential.
+//! That URL is the registry a `docker login` authenticates against and every pull after it
+//! goes to, so it names THE REGISTRY the token was issued for, in the spelling that registry
+//! is published and served under: the registry's own documented labels — the owning account's
+//! registry id, the fixed `dkr` and `ecr` labels and the Region — over an address this
+//! emulator answers that registry's registry API at
+//! (`crate::state::registry_login_url` over `crate::state::published_registry_name`, composed
+//! on `crate::state::published_registry_authority`, the very authority a repository of that
+//! registry is published at). It is therefore the SAME registry authority
+//! `Repository$repositoryUri` carries ahead of the repository's own name, so a client that
+//! logs in at this URL and then pushes or pulls what `DescribeRepositories` reported is
+//! talking to one registry. The zone those labels stand over is the one this emulator answers
+//! that address in rather than a zone AWS serves its own registries in, which resolves nowhere
+//! near this process (`crate::state::registry_address`); `crate::service`'s registry data
+//! plane is what answers there, for either spelling.
 //! WHICH registry the token speaks for is recorded with the issue, and a pull
 //! presenting it addresses that registry (`crate::state::registry_v2`).
 //!
@@ -232,14 +236,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ECR registry is one account's in one Region, so a pull presenting one of these
         // credentials addresses that Region's registry.
         let region = crate::state::request_region(ctx.parts());
-        // The registry URL a `docker login` is pointed at: the endpoint this emulator answers
-        // this caller's registry requests at, behind a scheme — an address dialled as it is
-        // handed over, where this registry's own data plane answers (see the module docs).
-        // One registry URL for every object reported, because every object authorizes the
-        // same caller against the registry it reaches: an entry's `registryIds` value is
-        // `@deprecated` and moves no permissions scope.
-        let proxy_endpoint =
-            crate::state::registry_login_url(&crate::state::announced_registry_endpoint(ctx));
+        // The registry URL a `docker login` is pointed at: this registry's own documented
+        // name — its registry id, the fixed labels and its Region — over the authority this
+        // emulator publishes that registry's repositories at, behind a scheme. One registry
+        // URL for every object reported, because every object authorizes the same caller
+        // against the registry it reaches: an entry's `registryIds` value is `@deprecated`
+        // and moves no permissions scope. The authority is resolved before the store guard
+        // below is taken, because publishing a registry opens a socket and no lock is held
+        // across an await.
+        let registry_authority = crate::state::published_registry_authority(
+            &*self.engine,
+            &state,
+            ctx,
+            &region,
+        )
+        .await;
+        let proxy_endpoint = crate::state::registry_login_url(
+            &crate::state::published_registry_name(&registry_authority, &region),
+        );
 
         // Every password this call needs, minted BEFORE any of them is recorded: a call
         // that cannot mint one of the credentials it was asked for is answered with the

@@ -6,9 +6,9 @@
 //! of the scanned image's content. A run reaches `COMPLETE` — the status whose findings
 //! block, with its completion instant and its per-severity counts, is readable — exactly
 //! where the layers the image's manifest declares carry, between them, an operating-system
-//! release file; an image whose layers name no operating system ends `FAILED` carrying the
-//! one unsupported-image sentence, whatever the layers did carry — bytes that are no
-//! archive, an archive with no member, a filesystem naming no operating system. The
+//! release file; an image whose layers name no operating system ends `FAILED` stating WHY
+//! the run could not report on it — the filesystem it read named no operating system or
+//! package manager, or nothing the image declares read as a filesystem at all. The
 //! installed-package database decides WHICH packages a run enumerates, not whether it runs.
 //! Neither outcome is the default.
 //!
@@ -38,8 +38,15 @@ use ecr::state;
 /// change to the constant the handler reads fails this suite. Shared with
 /// `crate::scan_on_push` and `crate::scan_status_description`, so the suites cannot drift
 /// apart on it.
-pub(crate) const UNSUPPORTED_IMAGE_DESCRIPTION: &str =
+pub(crate) const UNSUPPORTED_FILESYSTEM_DESCRIPTION: &str =
     "UnsupportedImageError: The operating system and/or package manager are not supported.";
+
+/// The `description` Amazon ECR reports beside the terminal status of a run that could not
+/// read the image's filesystem at all — none of the layers it declares is one this registry
+/// could read as an archive. Spelled out for the same reason as
+/// [`UNSUPPORTED_FILESYSTEM_DESCRIPTION`], and shared with the suites beside it.
+pub(crate) const UNSUPPORTED_IMAGE_DESCRIPTION: &str =
+    "UnsupportedImageError: The image is not supported.";
 
 /// The `description` of a run that examined the image and finished, spelled out here for
 /// the same reason as [`UNSUPPORTED_IMAGE_DESCRIPTION`].
@@ -105,7 +112,9 @@ fn tar_bytes(files: Files<'_>) -> Vec<u8> {
 enum Outcome {
     /// The scan examined the filesystem and finished: findings are readable.
     Complete,
-    /// The scan identified no operating system in the image's layers.
+    /// The scan read the image's filesystem and identified no operating system in it.
+    UnsupportedFilesystem,
+    /// Nothing the image declares as a filesystem layer read as a filesystem at all.
     UnsupportedImage,
 }
 
@@ -116,6 +125,10 @@ impl Outcome {
             Self::Complete => json!({
                 "status": state::SCAN_STATUS_COMPLETE,
                 "description": COMPLETE_DESCRIPTION,
+            }),
+            Self::UnsupportedFilesystem => json!({
+                "status": state::SCAN_STATUS_FAILED,
+                "description": UNSUPPORTED_FILESYSTEM_DESCRIPTION,
             }),
             Self::UnsupportedImage => json!({
                 "status": state::SCAN_STATUS_FAILED,
@@ -303,7 +316,7 @@ async fn the_terminal_scan_status_follows_the_scanned_filesystem() {
                 ("lib/apk/db/installed", ""),
                 ("usr/bin/app", "the application this image ships"),
             ])],
-            outcome: Outcome::UnsupportedImage,
+            outcome: Outcome::UnsupportedFilesystem,
         },
         Case {
             // The rpm database is a DIRECTORY, so a plain file at its path is not one — and
@@ -323,30 +336,32 @@ async fn the_terminal_scan_status_follows_the_scanned_filesystem() {
                 ("usr/bin/app", "the application this image ships"),
                 ("etc/hostname", "builder\n"),
             ])],
-            outcome: Outcome::UnsupportedImage,
+            outcome: Outcome::UnsupportedFilesystem,
         },
         Case {
-            // The recorded case: a single-layer image whose layer is an EMPTY gzipped tar,
-            // so the scan read a filesystem carrying no member at all.
+            // A single-layer image whose layer is an EMPTY gzipped tar: the scan read a
+            // filesystem, and that filesystem carries no member at all.
             case: "a gzipped archive carrying no member at all",
             repository: "fs-empty-archive",
             layers: vec![Layer::Gzipped(&[])],
-            outcome: Outcome::UnsupportedImage,
+            outcome: Outcome::UnsupportedFilesystem,
         },
         Case {
             case: "an uncompressed archive carrying no member at all",
             repository: "fs-empty-plain-archive",
             layers: vec![Layer::Plain(&[])],
-            outcome: Outcome::UnsupportedImage,
+            outcome: Outcome::UnsupportedFilesystem,
         },
         Case {
+            // One layer of the image read as a filesystem, so the image's filesystem WAS
+            // read — and named no operating system.
             case: "bytes that are no archive beside an archive carrying no filesystem",
             repository: "fs-opaque-and-archive",
             layers: vec![
                 Layer::Opaque("these bytes are no tar archive"),
                 Layer::Gzipped(&[("usr/bin/app", "the application this image ships")]),
             ],
-            outcome: Outcome::UnsupportedImage,
+            outcome: Outcome::UnsupportedFilesystem,
         },
         Case {
             case: "layer bytes that are not an archive at all",

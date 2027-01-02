@@ -11,13 +11,14 @@
 //! UNIT the member documents — "the Unix time in seconds and milliseconds", so a whole
 //! number of milliseconds and nothing finer, whatever precision the host clock carries —
 //! and its
-//! `proxyEndpoint` is the registry URL a `docker login` is pointed at, which this emulator
-//! answers the registry API on: `proxyEndpoint` is where `docker login` and every pull after
-//! it GO, and AWS's own `https://aws_account_id.dkr.ecr.region.amazonaws.com` resolves
-//! nowhere near this process, so the value names the endpoint this emulator answered the
-//! call at (`service/registry_v2.rs` is what serves a registry request there). Which
-//! registry the token speaks FOR is recorded with the issue — a pull presenting it reaches
-//! that Region's registry — rather than spelled into the URL.
+//! `proxyEndpoint` is the registry URL a `docker login` is pointed at
+//! ("The Amazon ECR registry URL format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`"):
+//! the REGISTRY the token was issued for, named by its own registry id, the fixed `dkr` and
+//! `ecr` labels and the Region the call was signed for, over a zone this emulator answers that
+//! registry in — AWS's own zone resolves nowhere near this process
+//! (`service/registry_v2.rs` is what serves a registry request at the address those labels
+//! stand over). Which registry the token speaks FOR is therefore read off the URL as well as
+//! recorded with the issue — a pull presenting it reaches that Region's registry.
 //! An entry's `registryIds` VALUE changes nothing about what is issued for it, because the
 //! member is `@deprecated` — "specifying a registry ID doesn't change the permissions scope
 //! of the authorization token" — so what the list decides is HOW MANY entries come back,
@@ -37,7 +38,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    announced_registry_url, call, emulator, ok, ok_in_region, registry_get, REGION, REGISTRY_ID,
+    assert_login_registry_url, call, emulator, ok, ok_in_region, registry_get, REGION, REGISTRY_ID,
 };
 
 /// The user half of the `user:password` pair the token decodes to, as the handler's
@@ -74,14 +75,6 @@ const MEMBER_PROXY: &str = "proxyEndpoint";
 /// An account id that is NOT this emulator's registry.
 const OTHER_REGISTRY_ID: &str = "123456789012";
 
-/// The registry URL every token issued through this harness must name: the endpoint this
-/// emulator answers the caller's registry requests at (see the module docs and
-/// [`announced_registry_url`]). It carries no Region of its own — an address is an address,
-/// and which registry the token speaks for is recorded with the issue.
-fn expected_proxy_endpoint() -> String {
-    announced_registry_url()
-}
-
 /// Ten distinct 12-digit account ids — the modelled maximum of
 /// `GetAuthorizationTokenRegistryIdList` (`@length(min: 1, max: 10)`), every entry
 /// matching `RegistryId`'s `^[0-9]{12}$`.
@@ -100,8 +93,9 @@ fn unix_now() -> f64 {
 /// Calls `GetAuthorizationToken` with `request` against `region`, asserts the answer
 /// carries `expected` entries — one per registry id the request named, one for the default
 /// registry when it named none — and asserts everything the rule says about each of them,
-/// bar uniqueness (which only a set of them shows). Answers the encoded tokens in the order
-/// they were reported, so a caller can collect them.
+/// bar uniqueness (which only a set of them shows). Answers, in the order they were
+/// reported, each entry's encoded token and the authority of the registry URL it was
+/// reported beside — so a caller can collect the tokens and dial what they were issued for.
 ///
 /// The decoded password is a secret, so nothing here ever prints it — only its length.
 async fn issue(
@@ -110,7 +104,7 @@ async fn issue(
     region: &str,
     request: &Value,
     expected: usize,
-) -> Vec<String> {
+) -> Vec<(String, String)> {
     let before = unix_now();
     let body = ok_in_region(router, case, region, "GetAuthorizationToken", request).await;
     let after = unix_now();
@@ -131,21 +125,30 @@ async fn issue(
         .iter()
         .enumerate()
         .map(|(index, data)| {
-            assert_one_entry(&format!("{case} (entry {index})"), &body, data, before, after)
+            assert_one_entry(
+                &format!("{case} (entry {index})"),
+                region,
+                &body,
+                data,
+                before,
+                after,
+            )
         })
         .collect()
 }
 
 /// Asserts everything the rule says about ONE reported `authorizationData` object, and
-/// answers the encoded token it carries. `before` and `after` bracket the call's own
-/// instant, in seconds since the Unix epoch.
+/// answers the encoded token it carries together with the authority of the registry URL it
+/// names. `before` and `after` bracket the call's own instant, in seconds since the Unix
+/// epoch.
 fn assert_one_entry(
     case: &str,
+    region: &str,
     body: &Value,
     data: &Value,
     before: f64,
     after: f64,
-) -> String {
+) -> (String, String) {
     let members: BTreeSet<&str> = data
         .as_object()
         .unwrap_or_else(|| panic!("case {case:?}: expected an AuthorizationData object, got {data}"))
@@ -211,13 +214,11 @@ fn assert_one_entry(
     let proxy_endpoint = data[MEMBER_PROXY]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a string proxyEndpoint in {body}"));
-    let expected = expected_proxy_endpoint();
-    assert_eq!(
-        proxy_endpoint, expected,
-        "case {case:?}: expected the registry URL {expected:?}, got {proxy_endpoint:?}"
-    );
+    // The registry URL names the registry this call was signed for, in the spelling this
+    // emulator serves that registry under (`crate::wire`'s one reading of the member).
+    let authority = assert_login_registry_url(case, region, proxy_endpoint);
 
-    token
+    (token, authority)
 }
 
 #[tokio::test]
@@ -280,7 +281,7 @@ async fn every_call_mints_one_aws_user_token_per_requested_registry() {
                 expected,
             )
             .await;
-            for token in tokens {
+            for (token, _) in tokens {
                 assert!(
                     seen.insert(token),
                     "case {case:?}: call {round} repeated an already issued token"
@@ -390,14 +391,14 @@ async fn two_independent_registries_issue_different_tokens() {
     );
 }
 
-/// The registry URL a token names is the address this emulator answers the registry API at,
-/// whatever Region the call was signed for: it is an address the client DIALS next, and the
-/// one address it can reach is the endpoint it is already talking to. The rows span the
-/// published Region naming forms rather than one recorded Region, and each one's URL is then
-/// dialled with the credential that token carries — so the value is proved to be served
-/// rather than merely well shaped.
+/// The registry URL a token names is the registry it was issued for, named by its own labels
+/// over a zone this emulator answers that registry in, whatever Region the call was signed
+/// for — so a client reads the registry id and the Region out of it and still reaches the
+/// registry API by it. The rows span the published Region naming forms rather than one
+/// recorded Region, and each one's URL is then dialled with the credential that token carries
+/// — so the value is proved to be served rather than merely well shaped.
 #[tokio::test]
-async fn the_proxy_endpoint_names_the_address_the_registry_api_is_served_at() {
+async fn the_proxy_endpoint_names_the_registry_the_token_was_issued_for() {
     // Regions spanning the naming forms AWS publishes: a classic three-part name, a
     // numbered one, a four-part one, and a non-`aws` partition's.
     let regions = ["us-east-1", "ap-southeast-2", "us-gov-west-1", "cn-north-1"];
@@ -415,19 +416,14 @@ async fn the_proxy_endpoint_names_the_address_the_registry_api_is_served_at() {
             .as_str()
             .unwrap_or_else(|| panic!("case {region:?}: expected a string proxyEndpoint in {body}"))
             .to_string();
-        let expected = expected_proxy_endpoint();
-        assert_eq!(
-            endpoint, expected,
-            "case {region:?}: expected the registry URL {expected:?}, got {endpoint:?}"
-        );
+        let authority = assert_login_registry_url(region, region, &endpoint);
         let token = body["authorizationData"][0][MEMBER_TOKEN]
             .as_str()
             .unwrap_or_else(|| panic!("case {region:?}: expected a token in {body}"))
             .to_string();
         // The one thing the URL is FOR: a `docker login` at it is answered by this
         // registry's own API, with the credential the token carries.
-        let authority = endpoint.strip_prefix("https://").unwrap_or(&endpoint);
-        let (status, served) = registry_get(&router, authority, "/v2/", &token, None).await;
+        let (status, served) = registry_get(&router, &authority, "/v2/", &token, None).await;
         assert_eq!(
             status, 200,
             "case {region:?}: the registry API must answer at {endpoint:?}, got HTTP \
@@ -478,13 +474,8 @@ async fn one_authorization_data_object_is_reported_per_requested_registry_id() {
         // Every object reported is a credential this registry HONOURS, not a filler entry
         // padding the list to the requested count: each one opens the registry API at the
         // very URL it was reported beside.
-        for (index, token) in tokens.iter().enumerate() {
-            let authority = expected_proxy_endpoint();
-            let authority = authority
-                .strip_prefix("https://")
-                .unwrap_or(&authority)
-                .to_string();
-            let (status, served) = registry_get(&router, &authority, "/v2/", token, None).await;
+        for (index, (token, authority)) in tokens.iter().enumerate() {
+            let (status, served) = registry_get(&router, authority, "/v2/", token, None).await;
             assert_eq!(
                 status, 200,
                 "case {case:?}: the credential reported at entry {index} must open the \

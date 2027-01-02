@@ -187,6 +187,9 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
             json!({
                 "ecrRepositoryPrefix": "cfn-bare",
                 "upstreamRegistryUrl": UPSTREAM_REGISTRY_URL,
+                // The declaration named no upstream registry, so the rule is for the one its
+                // upstream URL identifies, which Amazon ECR's own read of the rule reports.
+                "upstreamRegistry": UPSTREAM_REGISTRY,
             }),
         ),
         (
@@ -202,6 +205,7 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
             json!({
                 "ecrRepositoryPrefix": "cfn-full/images",
                 "upstreamRegistryUrl": UPSTREAM_REGISTRY_URL,
+                "upstreamRegistry": UPSTREAM_REGISTRY,
                 "upstreamRepositoryPrefix": "docker",
                 "customRoleArn": FIRST_ROLE,
             }),
@@ -218,6 +222,7 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
             json!({
                 "ecrRepositoryPrefix": "cfn-yaml",
                 "upstreamRegistryUrl": UPSTREAM_REGISTRY_URL,
+                "upstreamRegistry": UPSTREAM_REGISTRY,
                 "upstreamRepositoryPrefix": "library",
             }),
         ),
@@ -248,10 +253,10 @@ async fn a_declared_pull_through_cache_rule_is_registered_in_ecr_with_its_upstre
         }
         // Nothing the declaration did not state is reported: a client reading member presence
         // as "the template set it" is never handed a value it never wrote. `upstreamRegistry`
-        // is absent from every row, declared or not: Amazon ECR's own read of a rule carries
-        // the member for no rule, so a stack cannot report it either.
+        // is not among them — it is the upstream source registry the rule IS for, which Amazon
+        // ECR's own read of a rule reports whether the declaration named it or left it to be
+        // read off the upstream URL, so every row above expects it.
         for absent in [
-            "upstreamRegistry",
             "upstreamRepositoryPrefix",
             "customRoleArn",
             "credentialArn",

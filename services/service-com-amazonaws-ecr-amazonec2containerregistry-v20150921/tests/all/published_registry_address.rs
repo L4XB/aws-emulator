@@ -7,13 +7,12 @@
 //! own question:
 //!
 //! * `AuthorizationData$proxyEndpoint` ("The registry URL to use for this authorization
-//!   token in a `docker login` command") is a URL a client DIALS as it is handed over, so it
-//!   names the endpoint the caller reached, or the one this emulator is served at, behind a
-//!   scheme. AWS publishes its own registry host there
-//!   (`https://aws_account_id.dkr.ecr.region.amazonaws.com`), which resolves nowhere near
-//!   this process, and a name under any zone AWS publishes its own endpoints in resolves
-//!   nowhere either; the endpoint the caller is already talking to is the one address it can
-//!   reach. This suite is what varies that endpoint.
+//!   token in a `docker login` command. The Amazon ECR registry URL format is
+//!   `https://aws_account_id.dkr.ecr.region.amazonaws.com`") names the REGISTRY the token was
+//!   issued for — its registry id, the fixed labels and the Region — over the authority that
+//!   registry is published at, so it is the same registry whichever endpoint the caller
+//!   reached this emulator on, and never a name in a zone AWS publishes its own endpoints in,
+//!   which resolves nowhere near this process. This suite is what varies that endpoint.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is read by splitting it on the first `/`:
 //!   a container client DIALS what is ahead of it and asks it for
@@ -62,25 +61,17 @@ use crate::wire::{
     assert_published_registry_authority, at,
     dialled_repository_reference, endpoint_host, given_layer, given_layer_in_region, ok,
     ok_in_region, published_registry_authority,
-    published_repository_uri, registry_get, registry_host_in, ANNOUNCED_REGISTRY_ENDPOINT, REGION,
+    published_repository_uri, registry_get, registry_host_in, registry_socket_name,
+    REGION,
     REGISTRY_ID,
 };
 
 /// One endpoint a caller reaches this emulator on: where the endpoint travels (the `Host`
-/// header, the request URI's authority, or neither) and the address the registry URL a
-/// `docker login` of that call is pointed at is built on, port included.
+/// header, the request URI's authority, or neither).
 struct Endpoint {
     case: &'static str,
     host: Option<String>,
     uri_authority: Option<&'static str>,
-    announced_endpoint: String,
-}
-
-impl Endpoint {
-    /// The registry URL a `docker login` of such a call is pointed at.
-    fn login_url(&self) -> String {
-        format!("https://{}", self.announced_endpoint)
-    }
 }
 
 /// A registry host of the layout AWS publishes, served in `zone` on `port`:
@@ -92,95 +83,80 @@ fn registry_authority(zone: &str, port: &str) -> String {
 }
 
 /// The endpoints the table drives, spanning the forms a caller reaches this emulator by.
+///
+/// What each reported value carries is the same whichever of them a call arrived on: the
+/// address serving the registry that holds the repository, and the registry the token was
+/// issued for — neither is composed from the endpoint the caller reached.
 fn endpoints() -> Vec<Endpoint> {
     vec![
         Endpoint {
+            // A host in a zone AWS publishes its OWN endpoints in, which resolves nowhere
+            // near this process.
             case: "the registry endpoint host ECR publishes for this account and Region",
             host: Some(format!("{REGISTRY_ID}.dkr.ecr.{REGION}.amazonaws.com")),
             uri_authority: None,
-            // A host in a zone AWS publishes its OWN endpoints in resolves nowhere near
-            // this process, so this caller is reported the address this emulator is served
-            // at instead.
-            announced_endpoint: ANNOUNCED_REGISTRY_ENDPOINT.to_string(),
         },
         Endpoint {
             case: "the emulator's own socket",
             host: Some("127.0.0.1:9297".to_string()),
             uri_authority: None,
-            announced_endpoint: "127.0.0.1:9297".to_string(),
         },
         Endpoint {
             case: "a loopback name with another port",
             host: Some("localhost:39355".to_string()),
             uri_authority: None,
-            announced_endpoint: "localhost:39355".to_string(),
         },
         Endpoint {
             case: "an endpoint carried only on the request URI",
             host: None,
             uri_authority: Some("127.0.0.1:8443"),
-            announced_endpoint: "127.0.0.1:8443".to_string(),
         },
         Endpoint {
+            // A host that names ONE registry answers for that Region alone.
             case: "a registry host of this account and Region, served in a local zone",
             host: Some(registry_authority("localhost", "9297")),
             uri_authority: None,
-            // A host that names ONE registry answers for that Region alone, so it is no
-            // endpoint to point every `docker login` of this caller at: the served address is
-            // reported, and it answers for every registry this emulator serves.
-            announced_endpoint: ANNOUNCED_REGISTRY_ENDPOINT.to_string(),
         },
         Endpoint {
             case: "a registry host of another Region, served in a local zone",
             host: Some(format!("{REGISTRY_ID}.dkr.ecr.us-east-1.localhost:39355")),
             uri_authority: None,
-            announced_endpoint: ANNOUNCED_REGISTRY_ENDPOINT.to_string(),
         },
         Endpoint {
             case: "this service's control-plane endpoint host, which names a service",
             host: Some(endpoint_host(REGION)),
             uri_authority: None,
-            // No registry client can use a host that routes to a service, so the address
-            // this emulator is served at is reported instead.
-            announced_endpoint: ANNOUNCED_REGISTRY_ENDPOINT.to_string(),
         },
         Endpoint {
+            // A host the front door resolves to THIS service reaches this service's own
+            // registry plane.
             case: "a host of THIS service an operator serves the emulator at",
             host: Some("ecr.localhost:39355".to_string()),
             uri_authority: None,
-            // A host the front door resolves to THIS service reaches this service's own
-            // registry plane, so the caller is reported the address it is already talking
-            // to rather than one it may not reach — and the registry names this service
-            // announces are written in that host's own zone.
-            announced_endpoint: "ecr.localhost:39355".to_string(),
         },
         Endpoint {
+            // That host routes to the service its first label names, so no registry
+            // request addressed to it reaches this plane.
             case: "a host of ANOTHER service the emulator serves",
             host: Some("dynamodb.localhost:39355".to_string()),
             uri_authority: None,
-            // That host routes to the service its first label names, so no registry
-            // request addressed to it reaches this plane: the served address is reported.
-            announced_endpoint: ANNOUNCED_REGISTRY_ENDPOINT.to_string(),
         },
         Endpoint {
             case: "a Host that is no endpoint at all",
             host: Some("elsewhere.example.com/registry".to_string()),
             uri_authority: None,
-            announced_endpoint: ANNOUNCED_REGISTRY_ENDPOINT.to_string(),
         },
         Endpoint {
+            // Another zone AWS publishes its own endpoints in, and so another host this
+            // emulator does not answer on.
             case: "a registry host in the China partition's zone",
             host: Some(format!("{REGISTRY_ID}.dkr.ecr.cn-north-1.amazonaws.com.cn")),
             uri_authority: None,
-            // Another zone AWS publishes its own endpoints in, and so another host this
-            // emulator does not answer on.
-            announced_endpoint: ANNOUNCED_REGISTRY_ENDPOINT.to_string(),
         },
         Endpoint {
             case: "this service's dual-stack endpoint host",
             host: Some(format!("api.ecr.{REGION}.api.aws")),
             uri_authority: None,
-            announced_endpoint: ANNOUNCED_REGISTRY_ENDPOINT.to_string(),
         },
     ]
 }
@@ -397,12 +373,12 @@ async fn every_reported_repository_uri_names_the_registry_this_emulator_answers_
                  {deleted_uri:?}"
             );
 
-            // The `docker login` endpoint is the address this emulator answers this caller
-            // at, behind a scheme: the client dials it as it was handed over, with the
-            // credential it was issued, and never a host in AWS's own zone.
+            // The `docker login` endpoint names the registry the token was issued for, over
+            // the authority this emulator publishes that registry at: the client dials it
+            // with the credential it was issued, and never a host in AWS's own zone.
             let issued = call_at(&router, &endpoint, "GetAuthorizationToken", &json!({})).await;
             let proxy_endpoint = text(&case, &issued, "/authorizationData/0/proxyEndpoint");
-            let expected_login = endpoint.login_url();
+            let expected_login = format!("https://{}", registry_socket_name(&engine, REGION));
             assert_eq!(
                 proxy_endpoint, expected_login,
                 "case {case:?}: expected the token's registry URL to be \
@@ -422,9 +398,8 @@ async fn a_repository_uri_does_not_move_with_the_endpoint_the_read_arrived_on() 
     // The URI is an ADDRESS: every reader is handed the address serving the registry that
     // holds the repository, with the repository as the path, whichever endpoint that reader
     // reached this emulator on. What no reader's endpoint moves either is the stored record's
-    // identity: the owning account and the ARN. The URL its own `docker login` is pointed at
-    // is dialled as given, so THAT one carries the endpoint this emulator answered it at,
-    // port included.
+    // identity: the owning account and the ARN. Nor does it move the registry its own `docker
+    // login` is pointed at, which is that same registry named by its own labels.
     let (router, engine) = emulator();
     let endpoints = endpoints();
     let creating = &endpoints[0];
@@ -472,9 +447,9 @@ async fn a_repository_uri_does_not_move_with_the_endpoint_the_read_arrived_on() 
         let proxy_endpoint = text(endpoint.case, &issued, "/authorizationData/0/proxyEndpoint");
         assert_eq!(
             proxy_endpoint,
-            endpoint.login_url(),
-            "case {:?}: expected the login URL to name the endpoint this read was answered \
-             at, got {proxy_endpoint:?}",
+            format!("https://{}", registry_socket_name(&engine, REGION)),
+            "case {:?}: expected the login URL to name this read's own registry, got \
+             {proxy_endpoint:?}",
             endpoint.case
         );
     }
@@ -571,13 +546,14 @@ async fn a_pull_at_the_reported_repository_uri_reaches_this_registry() {
 async fn the_login_url_never_names_a_zone_aws_publishes_its_own_endpoints_in() {
     // The half of the rule that cannot be read off one value: WHEREVER the call came from —
     // a host under any of the zones AWS publishes its own endpoints in included — the URL a
-    // `docker login` is pointed at names the endpoint this emulator answered that caller at,
-    // and a client that dials what it was handed reaches this registry's Docker Registry v2
-    // endpoint with the credential it was issued. A name under one of those zones resolves
-    // nowhere near this process, so reporting one would send the next client out of the
-    // emulated environment entirely. The repository's own URI is this registry's own name in
-    // that endpoint's zone, with the repository as its path, and this registry's v2 plane
-    // answers whatever host a request for it arrived on — so both addresses reach it.
+    // `docker login` is pointed at names the registry this emulator issued the token for, in
+    // a zone this emulator answers that registry in, and a client that dials what it was
+    // handed reaches this registry's Docker Registry v2 endpoint with the credential it was
+    // issued. A name under one of AWS's zones resolves nowhere near this process, so
+    // reporting one would send the next client out of the emulated environment entirely. The
+    // repository's own URI is the address serving that same registry, with the repository as
+    // its path, and this registry's v2 plane answers whatever host a request for it arrived
+    // on — so both addresses reach it.
     for endpoint in endpoints() {
         let (router, engine) = emulator();
         let case = endpoint.case;
@@ -612,9 +588,10 @@ async fn the_login_url_never_names_a_zone_aws_publishes_its_own_endpoints_in() {
             .unwrap_or_else(|| panic!("case {case:?}: {proxy_endpoint:?} is no https URL"))
             .to_string();
         assert_eq!(
-            login_authority, endpoint.announced_endpoint,
-            "case {case:?}: expected proxyEndpoint to carry the endpoint this emulator \
-             answered this caller at, got {login_authority:?}"
+            login_authority,
+            registry_socket_name(&engine, REGION),
+            "case {case:?}: expected proxyEndpoint to name the registry this emulator issued \
+             the token for, got {login_authority:?}"
         );
         for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
             assert!(
@@ -745,12 +722,12 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
     }
 }
 
-/// The host half of an authority, with an IPv6 literal left as it was written: the text ahead
-/// of the LAST `:`, which is where a `host:port` carries its port.
-fn host_of(authority: &str) -> &str {
+/// The port half of an authority: the text after the LAST `:`, which is where a `host:port`
+/// carries its port, and nothing for an authority carrying none.
+fn port_of(authority: &str) -> Option<&str> {
     match authority.rsplit_once(':') {
-        Some((host, port)) if !port.contains(']') => host,
-        _ => authority,
+        Some((_host, port)) if !port.contains(']') => Some(port),
+        _ => None,
     }
 }
 
@@ -836,21 +813,22 @@ async fn each_registrys_published_address_is_dialled_with_that_registrys_credent
                 "case {case:?}: expected the address serving the registry holding the \
                  repository, got {authority:?}"
             );
-            // The two published values address one process: the login URL carries the
-            // endpoint this emulator answers that caller at, and the repository's own URI
-            // carries the address serving the registry holding it, so a client that logs
-            // in where the token says and pushes where the repository URI says stays inside
-            // this emulator.
+            // The two published values address one process: the login URL names the registry
+            // the token was issued for, over the very authority that registry's repositories
+            // are published at, so a client that logs in where the token says and pushes
+            // where the repository URI says stays inside this emulator and inside one
+            // registry.
             assert_eq!(
-                dialled, endpoint.announced_endpoint,
-                "case {case:?}: expected the login URL to carry the endpoint this emulator \
-                 answers this caller at, got {dialled:?}"
+                dialled,
+                registry_socket_name(&engine, region),
+                "case {case:?}: expected the login URL to name that Region's own registry, \
+                 got {dialled:?}"
             );
             assert_eq!(
-                host_of(dialled),
-                host_of(&endpoint.announced_endpoint),
-                "case {case:?}: expected the login URL to carry the host this emulator \
-                 answers this caller at, got {dialled:?}"
+                port_of(dialled),
+                port_of(authority),
+                "case {case:?}: expected the login URL to carry the port serving that \
+                 registry, got {dialled:?}"
             );
             assert_eq!(
                 path, name,

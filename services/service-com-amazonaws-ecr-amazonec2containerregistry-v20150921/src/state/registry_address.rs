@@ -93,21 +93,25 @@
 //! ([`repository_uri`]), because a client DIALS that authority to ask it
 //! for that name. The
 //! URL a
-//! `docker login` is pointed at is the address this emulator answered that caller at behind a
-//! scheme ([`registry_login_url`] over [`announced_registry_endpoint`]), port included, because
-//! that one is dialled as it was handed over by a client that has not read a repository yet.
-//! The same `/v2` plane answers at either, for the same credential, for every repository every
-//! registry this emulator serves holds.
+//! `docker login` is pointed at is THAT SAME registry, named by its own documented labels over
+//! that same address, behind a scheme ([`registry_login_url`] over
+//! `super::registry_socket::published_registry_name`), because that one is read for the
+//! registry it names as much as dialled. The same `/v2` plane answers at either, for the same
+//! credential, for every repository every registry this emulator serves holds.
 //!
 //! # What a `docker login` is pointed at
 //!
 //! `AuthorizationData$proxyEndpoint` ("The registry URL to use for this authorization token
-//! in a `docker login` command") is a URL rather than a name a client reads anything out of:
-//! it is handed to `docker login` and DIALLED as given, with the credential the token carries,
-//! so it is built on the endpoint this emulator answers THAT caller's registry requests at
-//! ([`announced_registry_endpoint`]) behind a scheme ([`registry_login_url`]) — the one
-//! address a client on this machine can open a connection to without resolving a name at all,
-//! port included. The credential it was issued with is honoured whichever address a client
+//! in a `docker login` command. The Amazon ECR registry URL format is
+//! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") names the REGISTRY the token was
+//! issued for: a client hands it to `docker login` and also reads the registry id and the
+//! Region out of it, and joins its authority to a repository name to address an image. So it
+//! is that registry's own documented name — the owning account's registry id, the fixed labels
+//! and the Region (`super::registry_socket::published_registry_name`) — over an address this
+//! emulator answers that registry's `/v2` plane at, behind a scheme ([`registry_login_url`]):
+//! the same registry authority [`repository_uri`] carries, in the zone that address is
+//! announced in rather than the zone AWS serves its own registries in, which resolves nowhere
+//! near this process. The credential it was issued with is honoured whichever address a client
 //! then addresses: the `/v2` plane claims the request whatever host it arrived on.
 //!
 //! An Amazon ECR registry is one account's in ONE Region, which is why a repository is keyed
@@ -529,27 +533,30 @@ pub const PARTITION_DNS_SUFFIXES: [(&str, &str); 6] = [
     ("eu-isoe-", "cloud.adc-e.uk"),
 ];
 
-/// `https://<endpoint>` — the registry URL a `docker login` is pointed at: the endpoint this
-/// emulator answers that caller's registry requests at ([`announced_registry_endpoint`]),
-/// behind a scheme.
+/// `https://<registry>` — the registry URL a `docker login` is pointed at: the registry the
+/// token was issued for, behind a scheme.
 ///
 /// `AuthorizationData$proxyEndpoint` states the shape — "The Amazon ECR registry URL
-/// format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`" — a scheme followed by the
-/// registry's address. Here that is the ADDRESS this emulator answered the caller at rather
-/// than the NAME one registry is published under
-/// (`super::registry_socket::published_registry_authority`), because the two members answer
-/// different questions: this URL is handed to `docker login` by a client that has read no
-/// repository yet, so it has to be an address this emulator certainly answers that caller at,
-/// port included, while a repository's URI names the registry holding THAT repository.
-/// Nothing is lost by the difference: the credential this URL was issued with is honoured
-/// whichever of the two a client addresses, because this registry's `/v2` plane claims a
-/// request whatever host it arrived on (`crate::service::registry_v2`), and the registry a
-/// request is answered for is read off the address it arrived at — a registry host this
-/// service publishes or AWS does ([`dialled_registry_region`]), one registry's own socket
+/// format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`" — a scheme followed by
+/// the REGISTRY, which is why `registry` is that registry's own documented name
+/// (`super::registry_socket::published_registry_name`) over the authority its repositories
+/// are published at (`super::registry_socket::published_registry_authority`): the value
+/// carries the registry id and the Region a client reads a registry out of it by, and it is
+/// the same registry authority `Repository$repositoryUri` carries ahead of the repository's
+/// own name, so a `docker login` here authenticates against the registry those URIs name.
+/// The labels stand over the zone this emulator answers that address in rather than a zone
+/// AWS serves its own registries in, where the name resolves at genuine Amazon ECR instead
+/// ([`registry_host`]).
+///
+/// The credential the URL was issued with is honoured whichever spelling of that registry a
+/// client then addresses, because this registry's `/v2` plane claims a request whatever host
+/// it arrived on (`crate::service::registry_v2`), and the registry a request is answered for
+/// is read off the address it arrived at — a registry host this service publishes or AWS does
+/// ([`dialled_registry_region`]), one registry's own socket
 /// (`super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`) — or,
 /// for an address serving every registry, off the credential presented.
-pub fn registry_login_url(announced_endpoint: &str) -> String {
-    format!("https://{announced_endpoint}")
+pub fn registry_login_url(registry: &str) -> String {
+    format!("https://{registry}")
 }
 
 #[cfg(test)]
@@ -741,6 +748,65 @@ mod tests {
                          read back off {qualified:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_login_url_is_the_registry_it_was_issued_for_over_an_address_serving_it() {
+        // RULE: the registry URL a `docker login` is pointed at
+        // (`AuthorizationData$proxyEndpoint`, "The Amazon ECR registry URL format is
+        // `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is `https://` followed by the
+        // REGISTRY the token was issued for, named by the owning account's registry id, the
+        // fixed `dkr` and `ecr` labels and the serving Region — so a client reads both out of
+        // it — over a zone this emulator answers that registry in rather than the zone AWS
+        // serves its own registries in. The rows cross the addresses this emulator publishes a
+        // registry at (the socket forms the core binds, an address carrying no port, and an
+        // operator's own serving host) with Regions of several partitions, none of them a
+        // recorded one.
+        let registry_id = registry_id();
+        let addresses = [
+            ("an IPv4 loopback socket", "127.0.0.1:38189"),
+            ("an IPv6 loopback socket", "[::1]:38190"),
+            ("the loopback name with a port", "localhost:39355"),
+            ("an address carrying no port", "127.0.0.1"),
+            ("a host an operator serves this emulator at", "registry.emulator.test:8443"),
+        ];
+        for (case, authority) in addresses {
+            for region in ["us-east-1", "eu-west-1", "cn-north-1", "us-iso-east-1"] {
+                let case = format!("{case} ({authority}), {region}");
+                let url = registry_login_url(&crate::state::published_registry_name(
+                    authority, region,
+                ));
+                let named = url.strip_prefix("https://").unwrap_or_else(|| {
+                    panic!("case {case:?}: expected a scheme ahead of the registry, got {url:?}")
+                });
+                assert!(
+                    !named.contains('/'),
+                    "case {case:?}: expected a bare registry a client dials as given, got {url:?}"
+                );
+                // The labels a client reads the registry id and the Region out of, read back by
+                // the one reading of such a host.
+                let host = ::service_common::data_plane_addressing::host_only(named);
+                let parts = registry_host_parts(host).unwrap_or_else(|| {
+                    panic!("case {case:?}: expected {url:?} to name a registry")
+                });
+                assert_eq!(
+                    (parts.registry_id, parts.region),
+                    (registry_id.as_str(), region),
+                    "case {case:?}: expected this account's registry in {region:?}, got {url:?}"
+                );
+                // The zone is one this emulator answers that registry in, never a zone AWS
+                // publishes its own endpoints in — a name there resolves at genuine Amazon ECR.
+                assert_ne!(
+                    parts.zone,
+                    registry_dns_suffix(region),
+                    "case {case:?}: expected a zone this emulator answers in, got {url:?}"
+                );
+                assert!(
+                    !::service_common::data_plane_addressing::addresses_an_aws_endpoint(host),
+                    "case {case:?}: expected a registry this emulator serves, got {url:?}"
+                );
             }
         }
     }

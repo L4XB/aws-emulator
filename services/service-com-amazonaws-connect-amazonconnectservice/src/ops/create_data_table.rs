@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDataTable
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDataTable`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDataTable::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates one data table inside one instance.
+//!
+//! RULE: a create mints the resource from the request it was given and the state the account
+//! holds — the instance it is addressed to has to exist, the NAME it carries has to be one the
+//! name member admits once its surrounding whitespace is trimmed and has to be free inside that
+//! instance when case and surrounding whitespace are ignored, it may not open with a prefix the
+//! plane keeps for its own names, and the instance may not already hold the published number of
+//! tables — and what the create then STORES is what every later read of the table reports. The
+//! table is stored with neither attributes nor values, which "is a valid state for a table".
+//!
+//! The `Description` is held to the expression its shape PUBLISHES rather than to the one the
+//! on-disk snapshot spells, because the snapshot escapes that expression's backslashes a second
+//! time and so admits almost nothing: the member is withheld from the boundary walk and judged
+//! here (`skip_validation` in `super::types::create_data_table_types`,
+//! `crate::state::admits_data_table_description`).
 //!
 //! ## Shape of an operation
 //!
@@ -185,18 +192,127 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDataTable` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDataTableErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDataTable"))
+        // A tag key inside the namespace AWS keeps for its own tags is not a key this request may
+        // write, and the whole request is refused for it — the crate's single tag-key check,
+        // judged from the request alone before any state is resolved.
+        crate::state::reject_reserved_tag_keys(input.tags.as_ref())?;
+        // The NAME is judged from the request alone too, and before any state is resolved: a name
+        // the member does not admit is a client-input fault whatever this account holds. The
+        // member's own `@length` and `@pattern` are applied at the request boundary; what is left
+        // to the operation is the part of that requirement the expression cannot state — the count
+        // is of the name with its surrounding whitespace trimmed, so a name that is nothing but
+        // whitespace carries no characters at all (`crate::state::admits_data_table_name`) — and
+        // the prefixes this plane keeps for its own names
+        // (`crate::state::is_reserved_data_table_name`).
+        if !crate::state::admits_data_table_name(&input.name)
+            || crate::state::is_reserved_data_table_name(&input.name)
+        {
+            return Err(CreateDataTableErrorModeled::InvalidParameterException(
+                crate::state::invalid_parameter(NAME_PARAMETER),
+            )
+            .into());
+        }
+        // The DESCRIPTION is judged here in full, because the member is withheld from the boundary
+        // walk (`skip_validation` in `super::types::create_data_table_types`): the snapshot spells
+        // its expression with every backslash escaped a second time, so the boundary would refuse
+        // every description a caller can send. The published expression and that member's own
+        // length bound are applied instead (`crate::state::admits_data_table_description`), and a
+        // description outside either is refused as the parameter it is.
+        if input
+            .description
+            .as_deref()
+            .is_some_and(|description| !crate::state::admits_data_table_description(description))
+        {
+            return Err(CreateDataTableErrorModeled::InvalidParameterException(
+                crate::state::invalid_parameter(DESCRIPTION_PARAMETER),
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateDataTableErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // Minted before the instance is borrowed, so the borrow below is the only one.
+        // Identifiers need not be contiguous: a refused create simply leaves its id and its lock
+        // version unused.
+        let id = store.mint_resource_id();
+        let lock_version = store.mint_resource_id();
+        // The instance the table is created in. The data-table plane states `Instance not found.`
+        // for an instance it cannot resolve, as the operation of this plane that reads an
+        // instance's tables does (`crate::ops::evaluate_data_table_values`), so the plane refuses
+        // a missing instance in one voice.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            CreateDataTableErrorModeled::ResourceNotFoundException(
+                crate::state::addressed_instance_not_found(),
+            )
+        })?;
+
+        // "Must be unique for the instance using case-insensitive comparison": a name this
+        // instance already holds is refused in the error shape's own documented sentence, which
+        // quotes no name back.
+        if instance.data_table_id_named(&input.name).is_some() {
+            return Err(CreateDataTableErrorModeled::DuplicateResourceException(
+                DuplicateResourceException {
+                    message: Some(crate::state::SPECIFIED_NAME_ALREADY_EXISTS_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // "The number of tables per instance is limited to 100 per instance": a create that would
+        // grow this instance past that published quota is refused rather than served, in this
+        // service's one sentence for an exceeded limit.
+        if instance.data_tables.len() >= crate::state::DATA_TABLES_PER_INSTANCE_QUOTA {
+            return Err(
+                CreateDataTableErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(crate::state::LIMIT_EXCEEDED_MESSAGE.to_string()),
+                        // The modelled `Reason` is a union of the attached-file reasons
+                        // (`smithy_query(query="shape",shape="ServiceQuotaExceededExceptionReason")`),
+                        // none of which is about a data table, so this refusal states none.
+                        reason: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let arn = crate::state::data_table_arn(&instance.arn, &id);
+        let record = crate::state::DataTableRecord {
+            id: id.clone(),
+            arn: arn.clone(),
+            name: input.name,
+            description: input.description,
+            time_zone: input.time_zone,
+            value_lock_level: input.value_lock_level,
+            status: input.status,
+            lock_version,
+            tags: crate::state::tags_in(input.tags),
+            created_time: now,
+            last_modified_time: now,
+            last_modified_region: region,
+        };
+        let lock_version = record.to_lock_version();
+        instance.data_tables.insert(id.clone(), record);
+
+        Ok(CreateDataTableOutput {
+            id,
+            arn,
+            lock_version,
+        })
     }
 }
+
+/// The member this operation's refusal names a name it cannot accept by: the `Name` member as the
+/// model spells it, which is where the caller put the value
+/// ([`crate::state::invalid_parameter`]).
+const NAME_PARAMETER: &str = "Name";
+
+/// The same, for the `Description` member.
+const DESCRIPTION_PARAMETER: &str = "Description";

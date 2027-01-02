@@ -11,7 +11,22 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#CreateDataTableRequest")]
+// `skip_validation = ["Description"]`: `com.amazonaws.connect#DataTableDescription` carries its
+// `@pattern` in the published snapshot with every backslash of the expression escaped a second
+// time (`^[\\P{C}\r\n\t]+$`), so the expression the trait holds admits a literal backslash, `P`,
+// `{`, `C`, `}` and the three whitespace characters where the published one admits every
+// NON-CONTROL character: no description of the documented form satisfies it, and the boundary walk
+// would refuse every description a caller can send — for an operation AWS answers — with a
+// framework `ValidationException` this operation models nowhere. So the member comes off the
+// boundary and the handler applies the expression the model PUBLISHES, beside that member's own
+// length bound (`crate::state::admits_data_table_description`), in this operation's own modelled
+// `InvalidParameterException`. It is the same defect `crate::ops::types::quick_connect_boundary`
+// states for the phone destination's expression. `skip_validation` drops only this member's
+// constraint traits; every other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#CreateDataTableRequest",
+    skip_validation = ["Description"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateDataTableInput {
     pub instance_id: String,

@@ -19,13 +19,13 @@
 //! instance this account does not hold is answered with the not-found for that instance whatever
 //! the label's length — the bound is not applied ahead of the lookup.
 //!
-//! The data tables of an instance are what the rest of this plane stores, and nothing stores
-//! one yet: `CreateDataTable` and every other writer of a table or its values is still a
-//! scaffold of its own. So no `DataTableId` resolves to a table, and a request that gets past
-//! its bounds and names an instance this account holds is answered with the not-found for the
-//! table it addressed — which is what this store says, and the one answer that stays true until
-//! that plane records a table. Evaluating the values of a table that IS stored is that plane's
-//! own work; nothing can reach it today, and this operation answers "not written yet" for it
+//! The data tables of an instance are what the rest of this plane stores, and `CreateDataTable`
+//! is what records one: a request that gets past its bounds and names an instance this account
+//! holds resolves the table it addressed — by identifier or by ARN, with or without a version
+//! alias (`crate::state::InstanceRecord::data_table_addressed`) — and is answered with the
+//! not-found for a table the instance does not hold. Evaluating the VALUES of a table that is
+//! stored is the value plane's own work, and every operation that records a value is still a
+//! scaffold of its own, so a table holds none; this operation answers "not written yet" for it
 //! rather than values nothing computed.
 //!
 //! ## Shape of an operation
@@ -319,13 +319,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::addressed_instance_not_found(),
             )
         })?;
-        // The table the request addresses, resolved against the tables this instance holds. The
-        // plane that records one is still scaffolded (see this module's documentation), so no
-        // instance holds a table yet and the addressed table is reported missing — the values
-        // the request asked to evaluate belong to a table that is not there to evaluate them
-        // against. The refusal follows the STORE, so a table that plane records later resolves
-        // here without this path changing.
-        let Some(table) = instance.data_table(&input.data_table_id) else {
+        // The table the request addresses, resolved against the tables this instance holds,
+        // whichever way the request spelled it (see this module's documentation). The refusal
+        // follows the STORE, so a table `CreateDataTable` recorded resolves here and one the
+        // instance does not hold is reported missing.
+        let Some(table) = instance.data_table_addressed(&input.data_table_id) else {
             return Err(
                 EvaluateDataTableValuesErrorModeled::ResourceNotFoundException(
                     crate::state::specified_resource_not_found(),
@@ -333,10 +331,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        // Evaluating the values of a table that IS stored is what the data-table plane's own
-        // scaffolds have to bring: nothing can reach here until one of them records a table,
-        // and an evaluated value nothing computed is not an answer this emulator may give — so
-        // the honest answer for that day is "not written yet" rather than values of its own.
+        // Evaluating the values of a table that IS stored is what the data-table VALUE plane's
+        // scaffolds have to bring: nothing records a value yet, and an evaluated value nothing
+        // computed is not an answer this emulator may give — so the honest answer for that day is
+        // "not written yet" rather than values of its own.
         let _ = (table, &input.values, input.time_zone.as_deref());
         Err(crate::scaffolded::Scaffolded::not_implemented(
             "EvaluateDataTableValues",

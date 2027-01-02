@@ -431,13 +431,18 @@ pub use test_case_executions::{
     TEST_CASE_ID_APPLIED_MAX_LENGTH, TEST_CASE_ID_PARAMETER,
 };
 
-/// The data tables an instance holds, how an operation resolves the one a request addresses and
-/// the rule an attribute name is held to: one concern of its own, so its own file, re-exported so
-/// a handler reaches it through `crate::state` like everything else here.
+/// The data tables an instance holds, what `CreateDataTable` records for one, how an operation
+/// resolves the one a request addresses and the rules a table's name and an attribute's name are
+/// held to: one concern of its own, so its own file, re-exported so a handler reaches it through
+/// `crate::state` like everything else here.
 mod data_tables;
 pub use data_tables::{
-    admits_attribute_name, attribute_name_requirement, attribute_names_refusal, DataTableRecord,
-    DATA_TABLE_NAME_MAX_LENGTH, DATA_TABLE_NAME_MIN_LENGTH, DATA_TABLE_NAME_PATTERN,
+    admits_attribute_name, admits_data_table_description, admits_data_table_name,
+    attribute_name_requirement, attribute_names_refusal, comparable_data_table_name,
+    data_table_arn, is_reserved_data_table_name, DataTableRecord, DATA_TABLES_PER_INSTANCE_QUOTA,
+    DATA_TABLE_DESCRIPTION_MAX_LENGTH, DATA_TABLE_DESCRIPTION_PATTERN, DATA_TABLE_NAME_MAX_LENGTH,
+    DATA_TABLE_NAME_MIN_LENGTH, DATA_TABLE_NAME_PATTERN, DATA_TABLE_SEGMENT,
+    RESERVED_DATA_TABLE_NAME_PREFIXES, TABLE_VERSION_ALIASES,
 };
 
 /// The quick connects (transfer destinations) an instance holds, the rule a configuration is
@@ -1668,9 +1673,9 @@ pub struct InstanceRecord {
     /// `ListTestCaseExecutions` pages over (see
     /// [`Self::test_case_execution_entries`]).
     pub test_case_executions: BTreeMap<String, TestCaseExecutionRecord>,
-    /// This instance's data tables, keyed by data table id — the records the data-table plane
-    /// writes (`CreateDataTable` and the rest of it are scaffolds of their own) and
-    /// [`Self::data_table`] resolves.
+    /// This instance's data tables, keyed by data table id — the records `CreateDataTable`
+    /// writes, [`Self::data_table`] and [`Self::data_table_addressed`] resolve and
+    /// `DescribeDataTable` projects. Bounded by [`DATA_TABLES_PER_INSTANCE_QUOTA`].
     pub data_tables: BTreeMap<String, DataTableRecord>,
     /// This instance's prompts, keyed by prompt id — the records `CreatePrompt` writes and
     /// `DescribePrompt` projects. Bounded by [`PROMPTS_PER_INSTANCE_QUOTA`].

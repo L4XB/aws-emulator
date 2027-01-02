@@ -25,7 +25,10 @@
 //! * the PAYLOAD a call sends is refused to the caller only when no JSON value can be read
 //!   out of it, and one holding nothing but whitespace is refused as holding no content; a
 //!   payload whose first value is complete reaches the runtime, which answers the unmarshal
-//!   error for whatever follows it.
+//!   error for whatever follows it;
+//! * the CLIENT CONTEXT a call sends is DELIVERED to the runtime whatever its document spells,
+//!   so one the runtime cannot build a context object out of fails the invocation the way a
+//!   handler fails rather than being refused as a bad request.
 //!
 //! The rows differ along what each rule generalises over: which members a client context
 //! document carries, which qualifier a call names and where it names it, which class of
@@ -840,4 +843,161 @@ async fn a_payload_is_refused_only_where_no_json_value_can_be_read_out_of_it() {
         }
     }
     delete_function(&router, "the payload hand-off", name).await;
+}
+
+/// The header AWS reports the version an invocation ran in.
+const EXECUTED_VERSION_HEADER: &str = "x-amz-executed-version";
+
+/// One row of the client-context delivery table: the document the call sends (as its own text,
+/// which the call base64-encodes), and the failure the RUNTIME comes to for it — `None` for a
+/// document it builds a context object out of.
+struct DeliveredContext {
+    case: &'static str,
+    document: &'static str,
+    error_type: Option<&'static str>,
+    error_message: Option<&'static str>,
+}
+
+/// The `ClientContext` a call sends is DELIVERED to the runtime, which reads it: a document the
+/// runtime cannot build a context object out of fails the INVOCATION the way a handler fails —
+/// 200 with the runtime's own error document, `X-Amz-Function-Error: Unhandled` and the version
+/// that ran — rather than being refused as a bad request.
+///
+/// The rows differ along what the rule generalises over: which JSON type the document spells
+/// (an object, a literal, a number, an array, a string, a boolean) and text that is no JSON at
+/// all, so each reaches the runtime and is answered under the class that runtime reports for
+/// it.
+#[tokio::test]
+async fn a_client_context_the_runtime_cannot_read_fails_the_run_and_not_the_request() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let name = "probe-delivered-context";
+    create_function(&router, name, &[("index.py", CONTEXT_REPORT)], HANDLER, 10, false).await;
+
+    let rows: &[DeliveredContext] = &[
+        DeliveredContext {
+            case: "an object, which the runtime builds a context out of",
+            document: r#"{"custom":{"k":"v"}}"#,
+            error_type: None,
+            error_message: None,
+        },
+        DeliveredContext {
+            case: "a literal naming no document",
+            document: "null",
+            error_type: None,
+            error_message: None,
+        },
+        DeliveredContext {
+            case: "a number",
+            document: "12",
+            error_type: Some("AttributeError"),
+            error_message: Some("'int' object has no attribute 'get'"),
+        },
+        DeliveredContext {
+            case: "an array",
+            document: r#"[{"custom":{}}]"#,
+            error_type: Some("AttributeError"),
+            error_message: Some("'list' object has no attribute 'get'"),
+        },
+        DeliveredContext {
+            case: "a string",
+            document: r#""client""#,
+            error_type: Some("AttributeError"),
+            error_message: Some("'str' object has no attribute 'get'"),
+        },
+        DeliveredContext {
+            case: "a boolean",
+            document: "true",
+            error_type: Some("AttributeError"),
+            error_message: Some("'bool' object has no attribute 'get'"),
+        },
+    ];
+
+    for row in rows {
+        let case = row.case;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(row.document);
+        let answered = invoke(
+            &router,
+            name,
+            b"{}",
+            &[("x-amz-client-context", encoded.as_str())],
+        )
+        .await;
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case:?}: expected the invocation to be served, got {} {}",
+            answered.status,
+            answered.text()
+        );
+        assert_eq!(
+            answered.header(EXECUTED_VERSION_HEADER).as_deref(),
+            Some("$LATEST"),
+            "case {case:?}: expected the version that ran to be reported, got {}",
+            answered.text()
+        );
+        match (row.error_type, row.error_message) {
+            (Some(error_type), Some(error_message)) => {
+                assert_eq!(
+                    answered.header(FUNCTION_ERROR_HEADER).as_deref(),
+                    Some("Unhandled"),
+                    "case {case:?}: expected the handler-error signal, got {}",
+                    answered.text()
+                );
+                assert_eq!(
+                    (
+                        answered.member("errorType").as_deref(),
+                        answered.member("errorMessage").as_deref(),
+                    ),
+                    (Some(error_type), Some(error_message)),
+                    "case {case:?}: expected the runtime's own failure, got {}",
+                    answered.text()
+                );
+            }
+            _ => {
+                assert_eq!(
+                    answered.header(FUNCTION_ERROR_HEADER).as_deref(),
+                    None,
+                    "case {case:?}: expected a clean run, got {}",
+                    answered.text()
+                );
+                assert_eq!(
+                    answered.value("client_context_absent"),
+                    json!(row.document == "null"),
+                    "case {case:?}: expected the handler to read the context the call sent, \
+                     got {}",
+                    answered.text()
+                );
+            }
+        }
+    }
+
+    // Text that is no JSON at all reaches the runtime too, and is answered under the class that
+    // runtime reports for a client context it cannot parse.
+    let unparseable = base64::engine::general_purpose::STANDARD.encode("not json");
+    let answered = invoke(
+        &router,
+        name,
+        b"{}",
+        &[("x-amz-client-context", unparseable.as_str())],
+    )
+    .await;
+    assert_eq!(
+        (
+            answered.status,
+            answered.header(FUNCTION_ERROR_HEADER).as_deref(),
+            answered.member("errorType").as_deref(),
+        ),
+        (200, Some("Unhandled"), Some("Runtime.LambdaContextUnmarshalError")),
+        "case \"text that is no JSON\": expected the runtime's own unmarshal failure, got {} {}",
+        answered.status,
+        answered.text()
+    );
+    let reported = answered.member("errorMessage").unwrap_or_default();
+    assert!(
+        reported.starts_with("Unable to parse Client Context JSON: "),
+        "case \"text that is no JSON\": expected the unmarshal sentence, got {reported:?}"
+    );
+    delete_function(&router, "the delivered client context", name).await;
 }

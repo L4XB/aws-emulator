@@ -220,23 +220,26 @@ pub fn invocation_parameters_violation(
     // then process the client information in your Lambda function as you choose through the
     // context variable": the context travels to the function as the `ClientContext` of the
     // `Invoke` one dispatch of the task makes
-    // ([`super::maintenance_window_task_calls`]), so what it has to be is what THAT member has
-    // to be — base64-encoded JSON whose document is an OBJECT, the members of which the
-    // runtime builds the function's context from — read through that operation's own reading
-    // of it rather than a second one here
-    // (`service_com_amazonaws_lambda_awsgirapiservice::state::invocation_client_context`), down
-    // to its indifference to the value's padding. A value that is not one is a context no
-    // invocation of this task could ever carry. The modelled length admits nothing empty
-    // (`length 1..8000`).
+    // ([`super::maintenance_window_task_calls`]), so the value is DECODED the way that member
+    // is decoded — base64 whose bytes are text, down to its indifference to the value's padding
+    // (`service_com_amazonaws_lambda_awsgirapiservice::state::invocation_client_context`) — and
+    // the document it decodes to is held to what a client information document IS: a JSON
+    // OBJECT, the members of which the runtime builds the function's context from. A value that
+    // is neither is a context no invocation of this task could ever carry. The modelled length
+    // admits nothing empty (`length 1..8000`).
     if let Some(context) = parameters
         .lambda
         .as_ref()
         .and_then(|block| block.client_context.as_deref())
         .filter(|context| !context.is_empty())
     {
-        if ::service_com_amazonaws_lambda_awsgirapiservice::state::invocation_client_context::client_context_document(context)
-            .is_none()
-        {
+        let document =
+            ::service_com_amazonaws_lambda_awsgirapiservice::state::invocation_client_context::client_context_document(context);
+        let carries_members = document.is_some_and(|document| {
+            ::serde_json::from_str::<::serde_json::Value>(&document)
+                .is_ok_and(|document| document.is_object())
+        });
+        if !carries_members {
             return Some(not_base64_json_message(
                 LAMBDA_CLIENT_CONTEXT_MEMBER,
                 TASK_TYPE_LAMBDA,

@@ -10,6 +10,11 @@
 //! writes into its `START`/`END`/`REPORT` log lines and carries in the error document of a
 //! handler that raised. An answer that started no invocation names a freshly minted id.
 //!
+//! And the CALLER may name that invocation itself, by sending the same header on the request:
+//! the id it sent is then the invocation's own, on every entry point that starts one, and a
+//! value that is no UUID is refused with the modelled `InvalidRequestContentException` before
+//! anything is invoked.
+//!
 //! Every row drives real HTTP requests through the router, and the rows differ along what
 //! the rule generalises over: the runtime the function runs (Python, node), the qualifier
 //! the invocation names (the unpublished version, a published version, an alias), how the
@@ -972,4 +977,225 @@ async fn reserve(router: &MultiServiceRouter, name: &str, reserved: i64) {
         stored.status,
         stored.text()
     );
+}
+
+/// The header a CALLER names its own request in, which is the same header the answer names it
+/// in (`service::request_id_header`).
+const CALLER_REQUEST_ID_HEADER: &str = "x-amzn-requestid";
+
+/// What an invocation whose caller-named request id is no UUID is refused with: fixed text
+/// with no variable part at all.
+const INVALID_REQUEST_ID: &str =
+    "Invalid Request ID: The 'x-amzn-RequestId' header must be a valid UUID format string.";
+
+/// The wire error code that refusal carries, which the model documents for a request header
+/// that is invalid.
+const INVALID_REQUEST_CONTENT: &str = "InvalidRequestContentException";
+
+/// The error code a refusal states, under either channel the protocol carries it in: the
+/// envelope's own `__type` member, or the header an SDK reads it off.
+fn error_code(answered: &Answer) -> String {
+    answered
+        .json()
+        .get("__type")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| answered.header("x-amzn-errortype"))
+        .unwrap_or_else(|| answered.text())
+}
+
+/// The `message` of a wire error, under either casing the JSON envelope uses.
+fn refusal_message(answered: &Answer) -> String {
+    let document = answered.json();
+    document
+        .get("message")
+        .or_else(|| document.get("Message"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| answered.text())
+}
+
+/// A caller that names its own request id names the INVOCATION: the id it sent is the id the
+/// run reports as `context.aws_request_id` and the id the answer names, on every entry point
+/// that starts an invocation.
+///
+/// The rows differ along what the rule generalises over: the spelling of the UUID the caller
+/// sends (a version 4 id as an SDK mints one, the same id in upper case, the nil id) — the id
+/// is ADOPTED rather than interpreted, so every well-formed one travels whole.
+#[tokio::test]
+async fn an_invocation_runs_under_the_request_id_its_caller_named() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let name = "probe-caller-named-id";
+    create_function(&router, name, PYTHON_REPORTS_ITS_REQUEST_ID, "python3.12").await;
+
+    let rows: &[(&str, &str)] = &[
+        ("a version 4 id, as an SDK mints one", "8b5d1d8e-0f9e-4a47-9f2e-7c6a0b1d2e3f"),
+        ("the same id in upper case", "8B5D1D8E-0F9E-4A47-9F2E-7C6A0B1D2E44"),
+        ("the nil id", "00000000-0000-0000-0000-000000000000"),
+    ];
+    for (case, named) in rows {
+        let answered = invoke_run(&router, name, &[(CALLER_REQUEST_ID_HEADER, named)]).await;
+        assert_eq!(
+            answered.status,
+            200,
+            "case {case}: expected the invocation to be served, got {} {}",
+            answered.status,
+            answered.text()
+        );
+        assert_eq!(
+            answered.request_id(),
+            *named,
+            "case {case}: expected the answer to name the request the caller named, got {:?}",
+            answered.request_id()
+        );
+        assert_eq!(
+            answered.json().get("request").and_then(Value::as_str),
+            Some(*named),
+            "case {case}: expected the run to report the caller's id as its own, got {}",
+            answered.text()
+        );
+    }
+
+    // The same holds on the other entry points that start an invocation: the queued event and
+    // the response-streaming run are named by the id their caller named too.
+    let named = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    let queued = invoke(
+        &router,
+        name,
+        &[
+            (CALLER_REQUEST_ID_HEADER, named),
+            ("x-amz-invocation-type", "Event"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (queued.status, queued.request_id().as_str()),
+        (202, named),
+        "case \"an asynchronous invocation\": expected the queued invocation to be named by its \
+         caller, got {} {}",
+        queued.status,
+        queued.text()
+    );
+    let streamed_id = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f60";
+    let streamed = call(
+        &router,
+        "POST",
+        &format!("/2021-11-15/functions/{name}/response-streaming-invocations"),
+        b"{}",
+        &[(CALLER_REQUEST_ID_HEADER, streamed_id)],
+    )
+    .await;
+    assert_eq!(
+        (streamed.status, streamed.request_id().as_str()),
+        (200, streamed_id),
+        "case \"a response-streaming invocation\": expected the answer to name the request the \
+         caller named, got {} {}",
+        streamed.status,
+        streamed.text()
+    );
+    assert!(
+        streamed.text().contains(streamed_id),
+        "case \"a response-streaming invocation\": the run reports its own invocation in the \
+         stream, so {streamed_id:?} must be in {:?}",
+        streamed.text()
+    );
+}
+
+/// A caller-named request id that is no UUID is REFUSED before anything is invoked: the
+/// modelled 400 carrying the one sentence that states what the header must be, whichever entry
+/// point and whichever invocation type the call asked for.
+///
+/// The rows differ along what the rule generalises over: how the value fails to be a UUID (text
+/// that is no id, a group the wrong width, the unhyphenated spelling, a digit no hexadecimal
+/// alphabet holds, an empty value) crossed with every entry point that starts an invocation and
+/// each invocation type it takes — including the asynchronous one, whose acceptance would
+/// otherwise be answered 202, and the response stream, which would otherwise be opened.
+#[tokio::test]
+async fn a_caller_named_request_id_that_is_no_uuid_is_refused() {
+    let _stream = one_invocation_stream_at_a_time().await;
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    let name = "probe-caller-id-refusal";
+    create_function(&router, name, PYTHON_REPORTS_ITS_REQUEST_ID, "python3.12").await;
+
+    let values: &[(&str, &str)] = &[
+        ("text that is no id", "not-a-uuid"),
+        ("a group the wrong width", "8b5d1d8-0f9e-4a47-9f2e-7c6a0b1d2e3f"),
+        ("the unhyphenated spelling", "8b5d1d8e0f9e4a479f2e7c6a0b1d2e3f"),
+        (
+            "a digit no hexadecimal alphabet holds",
+            "8b5d1d8g-0f9e-4a47-9f2e-7c6a0b1d2e3f",
+        ),
+        ("an empty value", ""),
+    ];
+    // One entry point that starts an invocation per row: where it is bound, and the
+    // invocation type it asks for where that is a header of its own.
+    struct EntryPoint {
+        case: &'static str,
+        uri: String,
+        invocation_type: Option<&'static str>,
+    }
+    let entry_points: Vec<EntryPoint> = vec![
+        EntryPoint {
+            case: "Invoke, synchronously",
+            uri: format!("{FUNCTIONS_URI}/{name}/invocations"),
+            invocation_type: None,
+        },
+        EntryPoint {
+            case: "Invoke, asynchronously",
+            uri: format!("{FUNCTIONS_URI}/{name}/invocations"),
+            invocation_type: Some("Event"),
+        },
+        EntryPoint {
+            case: "Invoke, as a dry run",
+            uri: format!("{FUNCTIONS_URI}/{name}/invocations"),
+            invocation_type: Some("DryRun"),
+        },
+        EntryPoint {
+            case: "InvokeWithResponseStream",
+            uri: format!("/2021-11-15/functions/{name}/response-streaming-invocations"),
+            invocation_type: None,
+        },
+        EntryPoint {
+            case: "InvokeAsync",
+            uri: format!("/2014-11-13/functions/{name}/invoke-async"),
+            invocation_type: None,
+        },
+    ];
+    for (case, value) in values {
+        for point in &entry_points {
+            let entry_point = point.case;
+            let mut headers = vec![(CALLER_REQUEST_ID_HEADER, *value)];
+            if let Some(invocation_type) = point.invocation_type {
+                headers.push(("x-amz-invocation-type", invocation_type));
+            }
+            let answered = call(&router, "POST", &point.uri, b"{}", &headers).await;
+            assert_eq!(
+                answered.status,
+                400,
+                "case {case:?} on {entry_point}: expected the modelled refusal, got {} {}",
+                answered.status,
+                answered.text()
+            );
+            assert!(
+                error_code(&answered).contains(INVALID_REQUEST_CONTENT),
+                "case {case:?} on {entry_point}: expected {INVALID_REQUEST_CONTENT}, got {:?}",
+                error_code(&answered)
+            );
+            assert_eq!(
+                refusal_message(&answered),
+                INVALID_REQUEST_ID,
+                "case {case:?} on {entry_point}: expected {INVALID_REQUEST_ID:?}, got {:?}",
+                refusal_message(&answered)
+            );
+            assert_eq!(
+                answered.header("content-type").as_deref(),
+                Some("application/json"),
+                "case {case:?} on {entry_point}: a refusal is a JSON document, got {:?}",
+                answered.header("content-type")
+            );
+        }
+    }
 }

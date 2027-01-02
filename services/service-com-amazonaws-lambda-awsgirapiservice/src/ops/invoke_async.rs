@@ -254,6 +254,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A client may name this invocation itself, in the `x-amzn-RequestId` header, exactly
+        // as on `Invoke`: the id it named is the id the invocation runs under, and a value that
+        // is no UUID is the modelled 400 before anything is resolved, queued or run
+        // (`crate::service::request_id_header`).
+        let caller_request_id =
+            crate::service::request_id_header::caller_request_id(ctx).map_err(|message| {
+                InvokeAsyncError::from(InvokeAsyncErrorModeled::InvalidRequestContentException(
+                    InvalidRequestContentException {
+                        r#type: None,
+                        message: Some(message.to_string()),
+                    },
+                ))
+            })?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(InvokeAsyncErrorModeled::ServiceException(ServiceException {
                 r#type: None,
@@ -401,7 +414,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The invocation this call accepts is the one its answer names: the id the run
         // reports as `context.aws_request_id` and logs its own lines under (see
         // `crate::service::request_id_header`).
-        let request_id = crate::service::request_id_header::starting_invocation();
+        let request_id = crate::service::request_id_header::starting_invocation_named_by(
+            caller_request_id.as_deref(),
+        );
         let delivered = if stopped {
             record.record_stopped_async_invocation(&version, &request_id, input.invoke_args, now);
             None

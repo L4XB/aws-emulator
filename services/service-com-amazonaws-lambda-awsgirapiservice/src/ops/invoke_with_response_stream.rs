@@ -316,6 +316,13 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             return Err(service_error("Lambda state is not reachable on this engine"));
         };
 
+        // A client may name this invocation itself, in the `x-amzn-RequestId` header, exactly
+        // as on `Invoke`: the id it named is the id the invocation runs under and its answer
+        // reports, and a value that is no UUID is the modelled 400 before anything is resolved
+        // or run — this entry point opens no stream for a request AWS refuses
+        // (`crate::service::request_id_header`).
+        let caller_request_id = crate::service::request_id_header::caller_request_id(ctx)
+            .map_err(|message| invalid_request_content(message.to_string()))?;
         // A `Qualifier` outside the pattern its member declares names no version or alias
         // at all, so it is refused as the request violation it is, before anything is
         // looked up (`crate::state::admitted_qualifier`).
@@ -374,11 +381,11 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
 
         let payload = input.payload.as_deref().unwrap_or_default();
         // "Up to 3,583 bytes of base64-encoded data about the invoking client to pass to
-        // the function in the context object": the handler is given the DECODED document, a
-        // value carrying no such document — one that is not base64, or whose base64 is no
-        // JSON object — is refused rather than passed on as itself, and a value past the
-        // quota is refused because this route DELIVERS it: every invocation it serves is
-        // synchronous (`crate::state::invocation_client_context`).
+        // the function in the context object": the handler is given the DECODED document, so a
+        // value that does not DECODE is refused rather than passed on as itself, and a value
+        // past the quota is refused because this route DELIVERS it: every invocation it serves
+        // is synchronous (`crate::state::invocation_client_context`). What the document holds
+        // is the runtime's to read, as on `Invoke`.
         let client_context = crate::state::invocation_client_context(
             input.client_context.as_deref(),
             CLIENT_CONTEXT_IS_DELIVERED,
@@ -561,11 +568,13 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             client_context,
             tenant_id: input.tenant_id.clone(),
             cognito_identity,
-            // The run's own id, minted here with the rest of what the run needs. It is
-            // stated as the invocation this answer names once the invocation is ADMITTED
-            // below, so a request refused instead keeps a response id of its own (see
-            // `crate::service::request_id_header`).
-            request_id: crate::state::mint_request_id(),
+            // The run's own id: the one its CALLER named, or one minted here with the rest of
+            // what the run needs. It is stated as the invocation this answer names once the
+            // invocation is ADMITTED below, so a request refused instead keeps a response id of
+            // its own (see `crate::service::request_id_header`).
+            request_id: crate::service::request_id_header::invocation_request_id(
+                caller_request_id.as_deref(),
+            ),
             // The X-Ray trace context this invocation runs with: the chain the caller
             // named, under the rule the function's `TracingConfig` mode gives
             // (`crate::state::execution::trace_context`). It is the very context the

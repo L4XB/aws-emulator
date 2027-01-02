@@ -71,6 +71,18 @@
 //! that cannot be performed is the modelled failure for it — the hook that raised, or the
 //! restore budget the phase ran past — and never a result no handler produced.
 //!
+//! Two members of the REQUEST are read before any of that and passed on rather than judged.
+//! The `x-amzn-RequestId` header a client may name its own request in NAMES THE INVOCATION: a
+//! value that is a UUID is the id the run reports as `context.aws_request_id` and the id this
+//! answer names, and one that is not is the modelled `InvalidRequestContentException` —
+//! "a request header is invalid. For example, the 'x-amzn-RequestId' header is not a valid
+//! UUID string" — refused whichever invocation type the request asked for, before anything is
+//! resolved, queued, metered or run (`crate::service::request_id_header`). And the
+//! `ClientContext` is DECODED and handed to the runtime, which builds the context object out
+//! of it: what the decoded document holds is that runtime's to read, so a document it cannot
+//! build a context object from fails the RUN the way a handler fails rather than being refused
+//! as a bad request (`crate::state::invocation_client_context`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -421,6 +433,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // A client may name this invocation itself, in the `x-amzn-RequestId` header: the id
+        // it named is the id the invocation runs under and its answer reports, and a value
+        // that is no UUID is the modelled 400 before anything is resolved, queued, metered or
+        // run — whichever invocation type the request asked for, since the header is read off
+        // the request alone (`crate::service::request_id_header`).
+        let caller_request_id =
+            crate::service::request_id_header::caller_request_id(ctx).map_err(|message| {
+                InvokeError::from(InvokeErrorModeled::InvalidRequestContentException(
+                    InvalidRequestContentException {
+                        r#type: None,
+                        message: Some(message.to_string()),
+                    },
+                ))
+            })?;
         // A `Qualifier` outside the pattern its member declares names no version or alias
         // at all, so it is refused as the request violation it is, before anything is
         // looked up (`crate::state::admitted_qualifier`).
@@ -466,13 +492,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // synchronously invoked functions only."
         let log_type = input.log_type.clone();
         // "Up to 3,583 bytes of base64-encoded data about the invoking client to pass to
-        // the function in the context object": the handler is given the DECODED document,
-        // which is what `context.client_context` is on the real runtime. A value carrying no
-        // such document — one that is not base64, or whose base64 is no JSON object — is
-        // refused rather than passed on as itself, a value past the quota is refused where it
-        // would be DELIVERED, and an asynchronous invocation — whose answer "only includes a
-        // status code" and whose queued event is not this request — is handed none of it
-        // (`crate::state::invocation_client_context`).
+        // the function in the context object": the handler is given the DECODED document, and
+        // the object the handler reads (`context.client_context`) is the one its own runtime
+        // builds out of it — so a value that does not DECODE is refused rather than passed on
+        // as itself, a value past the quota is refused where it would be DELIVERED, and an
+        // asynchronous invocation — whose answer "only includes a status code" and whose queued
+        // event is not this request — is handed none of it
+        // (`crate::state::invocation_client_context`). What the document holds is the runtime's
+        // to read: one it cannot build a context object from fails the RUN, as a handler fails.
         let client_context = crate::state::invocation_client_context(
             input.client_context.as_deref(),
             invocation_type != INVOCATION_TYPE_EVENT,
@@ -812,7 +839,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if stopped {
                 record.record_stopped_async_invocation(
                     &version,
-                    &crate::service::request_id_header::starting_invocation(),
+                    &crate::service::request_id_header::starting_invocation_named_by(
+                        caller_request_id.as_deref(),
+                    ),
                     payload,
                     now,
                 );
@@ -923,7 +952,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // the identity the delivery's own run reports: the event is invoked on
                     // behalf of the caller that queued it.
                     cognito_identity: cognito_identity.clone(),
-                    request_id: crate::service::request_id_header::starting_invocation(),
+                    request_id: crate::service::request_id_header::starting_invocation_named_by(
+                        caller_request_id.as_deref(),
+                    ),
                     // The X-Ray trace context the queued invocation runs with: the chain
                     // its CALLER named, read off this request's own tracing header, under
                     // the rule the function's `TracingConfig` mode gives, linking back to
@@ -1155,7 +1186,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reports as `context.aws_request_id`, writes into its `START`/`END`/`REPORT`
             // lines and carries in the error document of a handler that raised (see
             // `crate::service::request_id_header`).
-            request_id: crate::service::request_id_header::starting_invocation(),
+            request_id: crate::service::request_id_header::starting_invocation_named_by(
+                caller_request_id.as_deref(),
+            ),
             // The X-Ray trace context this invocation runs with, which the run reports to
             // the handler in `_X_AMZN_TRACE_ID`: the chain this caller named, continued or
             // started under the rule the function's `TracingConfig` mode gives, linking back

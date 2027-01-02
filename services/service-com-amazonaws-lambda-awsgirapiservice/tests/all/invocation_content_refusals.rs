@@ -5,11 +5,12 @@
 //!
 //! The rules under test:
 //!
-//! * a `ClientContext` is base64 whose bytes are a JSON OBJECT — the document the runtime
-//!   builds `context.client_context` from — so a value that is not base64 and one whose
-//!   base64 decodes to anything that is not an object are the SAME refusal: the modelled
-//!   `InvalidRequestContentException` (400) carrying one fixed sentence, with nothing of the
-//!   value echoed back, and nothing of the function run;
+//! * a `ClientContext` is DECODED and passed on: the service holds the value to being base64
+//!   whose bytes are text — the document the runtime builds `context.client_context` out of —
+//!   so a value it cannot decode is the modelled `InvalidRequestContentException` (400)
+//!   carrying one fixed sentence, with nothing of the value echoed back and nothing of the
+//!   function run, while a value that DOES decode is handed to the invocation whatever JSON
+//!   the document holds;
 //! * a request body is read as UTF-8 BEFORE its JSON structure is, so a byte no UTF-8
 //!   sequence can begin or continue is refused by NAMING that byte in hexadecimal — as the
 //!   start byte or the middle byte it is — at the position the reader stopped on having
@@ -17,9 +18,9 @@
 //!   it. The same reading belongs to every operation that takes a payload, so it is asserted
 //!   on `Invoke` and on `InvokeAsync`.
 //!
-//! The rows differ along what each rule generalises over: which half of the client-context
-//! rule a value fails (the base64, or the JSON type it decodes to), and which byte a body
-//! carries, where it stands and which class of encoding fault it falls in.
+//! The rows differ along what each rule generalises over: how a client-context value fails to
+//! decode and which JSON type a decodable one spells, and which byte a body carries, where it
+//! stands and which class of encoding fault it falls in.
 
 use std::sync::Arc;
 
@@ -34,8 +35,8 @@ const CLIENT_CONTEXT_HEADER: &str = "x-amz-client-context";
 /// The header `Invoke$InvocationType` is bound to.
 const INVOCATION_TYPE_HEADER: &str = "x-amz-invocation-type";
 
-/// What a `ClientContext` carrying no base64-encoded JSON object is refused with: fixed text
-/// with no variable part at all.
+/// What a `ClientContext` this service cannot decode is refused with: fixed text with no
+/// variable part at all.
 const INVALID_CLIENT_CONTEXT: &str = "Client context must be a valid Base64-encoded JSON object.";
 
 /// The fixed prefixes a payload refusal carries: the request body, then the payload inside
@@ -97,25 +98,16 @@ fn encoded(text: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_client_context_that_is_no_base64_encoded_json_object_is_refused() {
+async fn a_client_context_is_refused_only_where_it_cannot_be_decoded() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     create_active_function(&router, &engine, "client-context", &package_bytes(48)).await;
 
-    // One row per way a value fails the rule: the base64 itself (characters no alphabet
-    // holds, padding that does not add up, a value that is not there at all), and — for a
-    // value that decodes — each JSON type that is no object, text that is no JSON, and bytes
-    // that are no text.
+    // One row per way a value fails to DECODE: characters no alphabet holds, a length no
+    // base64 spells, and bytes that are no text.
     let refused: &[(&str, String)] = &[
         ("characters no base64 alphabet holds", "not base64!!".to_string()),
-        ("base64 whose padding does not add up", "QQ".to_string()),
-        ("an empty value", String::new()),
-        ("base64 of text that is no JSON", encoded("not json")),
-        ("base64 of a JSON array", encoded(r#"[{"custom":{}}]"#)),
-        ("base64 of a JSON string", encoded(r#""client""#)),
-        ("base64 of a JSON number", encoded("12")),
-        ("base64 of a JSON literal", encoded("null")),
-        ("base64 of an object left open", encoded(r#"{"custom":"#)),
+        ("a value of a length no base64 spells", "QQQQQ".to_string()),
         (
             "base64 of bytes that are no text",
             base64::engine::general_purpose::STANDARD.encode([0xff_u8, 0xfe, 0x00]),
@@ -155,9 +147,10 @@ async fn a_client_context_that_is_no_base64_encoded_json_object_is_refused() {
         );
     }
 
-    // And the values that DO carry a document are not refused: an object is a client context
-    // whichever members it holds, and a call that sends no client context at all carries
-    // nothing to refuse.
+    // And every value that DECODES is passed on rather than judged here: an object whichever
+    // members it holds, each JSON type that is no object, text that is no JSON at all, and a
+    // value that is not there at all — what a runtime handed such a document makes of it is the
+    // RUNTIME's to report, and the request itself is not refused.
     let served: &[(&str, Option<String>)] = &[
         ("an empty object", Some(encoded("{}"))),
         (
@@ -165,6 +158,13 @@ async fn a_client_context_that_is_no_base64_encoded_json_object_is_refused() {
             Some(encoded(r#"{"custom":{"k":"v"},"env":{"e":"1"},"client":{"app_title":"t"}}"#)),
         ),
         ("an object with whitespace around it", Some(encoded(" {\"custom\":{}} "))),
+        ("a JSON array", Some(encoded(r#"[{"custom":{}}]"#))),
+        ("a JSON string", Some(encoded(r#""client""#))),
+        ("a JSON number", Some(encoded("12"))),
+        ("a JSON literal", Some(encoded("null"))),
+        ("text that is no JSON", Some(encoded("not json"))),
+        ("an object left open", Some(encoded(r#"{"custom":"#))),
+        ("an empty value", Some(String::new())),
         ("no client context at all", None),
     ];
     for (case, value) in served {

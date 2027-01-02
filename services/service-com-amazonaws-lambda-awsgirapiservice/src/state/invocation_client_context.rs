@@ -5,15 +5,19 @@
 //!
 //! Every operation that takes one — `Invoke`, `InvokeWithResponseStream` — documents the
 //! member as "up to 3,583 bytes of base64-encoded data about the invoking client to pass to
-//! the function in the context object", and the object the handler then reads
-//! (`context.client_context`) has named members on it. So the value a caller sends is TWO
-//! things at once: base64, and a JSON OBJECT once decoded. A value that is neither carries no
-//! client context for the runtime to build that object from, so the invocation is refused
-//! before the handler runs, with the modelled `InvalidRequestContentException`.
+//! the function in the context object". What the service does with it is DECODE it and PASS
+//! IT ON: the document the base64 spells is what travels to the execution environment, and
+//! the object the handler reads (`context.client_context`) is the one its own runtime builds
+//! out of that document. So the service holds the value to being DECODABLE — base64 whose
+//! bytes are text — and to the quota; what JSON the document holds, and whether a context
+//! object can be built out of it at all, belongs to the RUNTIME that reads it, and a runtime
+//! that cannot read it fails the invocation the way a handler fails, with the run's own error
+//! document rather than with a refusal of the request.
 //!
-//! The two failures are ONE refusal with ONE message ([`INVALID_CLIENT_CONTEXT_MESSAGE`]):
-//! what the caller is told is what the member has to be, which is the same sentence whether
-//! the value never decoded or decoded to something that is no object.
+//! A value the service cannot decode carries no document to pass on, so such an invocation is
+//! refused before the handler runs, with the modelled `InvalidRequestContentException` and one
+//! message ([`INVALID_CLIENT_CONTEXT_MESSAGE`]): what the caller is told is what the member has
+//! to be, and nothing of the value itself is echoed back.
 //!
 //! # The quota, and who is given the context
 //!
@@ -31,11 +35,11 @@
 //! value is held to everything it is held to where it is DELIVERED, so an asynchronous
 //! invocation accepts whatever the request carried and hands on none of it.
 
-/// What an invocation whose `ClientContext` is no base64-encoded JSON object is refused with.
+/// What an invocation whose `ClientContext` this service cannot decode is refused with.
 ///
 /// Fixed text with no variable part: it states what the member must be, so a value that is
-/// not base64 and one whose base64 decodes to something that is not a JSON object are told
-/// the same thing — and nothing of the value itself is echoed back.
+/// not base64 and one whose base64 is no text at all are told the same thing — and nothing of
+/// the value itself is echoed back.
 pub const INVALID_CLIENT_CONTEXT_MESSAGE: &str =
     "Client context must be a valid Base64-encoded JSON object.";
 
@@ -43,15 +47,17 @@ pub const INVALID_CLIENT_CONTEXT_MESSAGE: &str =
 /// `context.client_context` from — and `None` when it carries none, which is what
 /// [`INVALID_CLIENT_CONTEXT_MESSAGE`] is answered for.
 ///
-/// A document is carried when the value is base64, its bytes are text, and that text is a
-/// JSON OBJECT: an array, a bare literal, a number or a string are JSON that no client
-/// context's members can be read off.
+/// A document is carried when the value is base64 and its bytes are text: that text is what
+/// travels to the execution environment, whatever it spells. A document that is no JSON object
+/// — an array, a bare literal, a number, a string, text that is no JSON at all — is still the
+/// document the caller sent, and what the runtime reading it makes of it is the RUNTIME's to
+/// report (see the module docs).
 ///
 /// The base64 is read with its PADDING indifferent: the quota the member publishes is 3,583
 /// bytes ([`MAX_CLIENT_CONTEXT_BYTES`]), which is not a multiple of four, so a caller sizing
 /// its context to that figure sends a value no padded alphabet can spell — and a value AWS
-/// takes. What a value has to decode to is unchanged, so one whose bytes are no JSON object
-/// carries no client context however it is padded.
+/// takes. What a value has to decode to is unchanged, so one whose bytes are no text carries
+/// no client context however it is padded.
 #[must_use]
 pub fn client_context_document(encoded: &str) -> Option<String> {
     let engine = ::base64::engine::GeneralPurpose::new(
@@ -60,9 +66,7 @@ pub fn client_context_document(encoded: &str) -> Option<String> {
             .with_decode_padding_mode(::base64::engine::DecodePaddingMode::Indifferent),
     );
     let bytes = ::base64::Engine::decode(&engine, encoded).ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    let document = ::serde_json::from_str::<::serde_json::Value>(&text).ok()?;
-    document.is_object().then_some(text)
+    String::from_utf8(bytes).ok()
 }
 
 /// The largest `ClientContext` an invocation that DELIVERS one accepts: "up to 3,583 bytes
@@ -105,8 +109,8 @@ pub fn client_context_too_large_message(size: usize) -> String {
 /// the sentence the modelled `InvalidRequestContentException` carries.
 ///
 /// Everything the member is held to is held to it where it is DELIVERED: the quota
-/// ([`MAX_CLIENT_CONTEXT_BYTES`]) and the document the runtime has to build the context object
-/// out of ([`INVALID_CLIENT_CONTEXT_MESSAGE`]) are both requirements of handing the value to a
+/// ([`MAX_CLIENT_CONTEXT_BYTES`]) and the decoding the document has to come out of
+/// ([`INVALID_CLIENT_CONTEXT_MESSAGE`]) are both requirements of handing the value to a
 /// handler. An invocation that delivers none hands on nothing and reads nothing, so it accepts
 /// whatever the request carried.
 pub fn invocation_client_context(
@@ -137,22 +141,31 @@ mod tests {
         ::base64::Engine::encode(&::base64::engine::general_purpose::STANDARD, text)
     }
 
-    /// RULE: the value carries a client context exactly when it is base64 whose bytes are a
-    /// JSON object; every other value carries none.
+    /// RULE: the value carries the document its base64 DECODES to, whatever that document
+    /// spells; only a value that does not decode to text carries none.
     ///
-    /// The rows span what the rule generalises over: the base64 itself (characters no
-    /// alphabet holds, padding that does not add up, the empty value), and — for a value that
-    /// does decode — which JSON type it decoded to, including each type that is not an object
-    /// and bytes that are no text at all.
+    /// The rows span what the rule generalises over: which JSON type the document is (an
+    /// object with every member, an object with none, an array, a string, a number, a
+    /// literal), text that is no JSON at all, text outside the basic plane, and — on the
+    /// other side — each way the base64 itself fails to decode: characters no alphabet holds,
+    /// a length no base64 spells, and bytes that are no text.
     #[test]
-    fn a_client_context_is_base64_whose_bytes_are_a_json_object() {
-        let objects: &[(&str, &str)] = &[
+    fn a_client_context_is_whatever_its_base64_decodes_to() {
+        let documents: &[(&str, &str)] = &[
             ("an empty object", "{}"),
             ("the documented members", r#"{"custom":{"k":"v"},"env":{},"client":{}}"#),
             ("an object with whitespace around it", " \n{\"custom\":{}}\n "),
             ("an object carrying text outside the basic plane", r#"{"env":{"k":"✓"}}"#),
+            // The runtime reads these, and what it makes of each is its own to report: the
+            // service passes the document on as the caller sent it.
+            ("a JSON array", r#"[{"custom":{}}]"#),
+            ("a JSON string", r#""client""#),
+            ("a JSON number", "12"),
+            ("a JSON literal", "null"),
+            ("text that is no JSON", "not json"),
+            ("an object left open", r#"{"custom":"#),
         ];
-        for (case, document) in objects {
+        for (case, document) in documents {
             let carried = client_context_document(&encoded(document));
             assert_eq!(
                 carried.as_deref(),
@@ -163,14 +176,8 @@ mod tests {
 
         let refused: &[(&str, String)] = &[
             ("characters no base64 alphabet holds", "not base64!!".to_string()),
-            ("base64 whose padding does not add up", "QQ".to_string()),
-            ("no value at all", String::new()),
-            ("base64 of text that is no JSON", encoded("not json")),
-            ("base64 of a JSON array", encoded("[1,2]")),
-            ("base64 of a JSON string", encoded(r#""client""#)),
-            ("base64 of a JSON number", encoded("12")),
-            ("base64 of a JSON literal", encoded("null")),
-            ("base64 of an object left open", encoded(r#"{"custom":"#)),
+            ("a value of a length no base64 spells", "QQQQQ".to_string()),
+            ("a value one character long", "Q".to_string()),
             (
                 "base64 of bytes that are no text",
                 ::base64::Engine::encode(
@@ -310,6 +317,21 @@ mod tests {
             Ok(None),
             "case \"not delivered\": expected the value accepted and dropped, got {accepted:?}"
         );
+
+        // A document that DOES decode is handed on whatever it spells: reading it is the
+        // runtime's, so none of these is a refusal of the request.
+        for (case, document) in [
+            ("a JSON array", r#"[{"custom":{}}]"#),
+            ("a JSON number", "12"),
+            ("text that is no JSON", "not json"),
+        ] {
+            let carried = invocation_client_context(Some(&encoded(document)), true);
+            assert_eq!(
+                carried,
+                Ok(Some(document.to_string())),
+                "case {case:?}: expected the document handed on, got {carried:?}"
+            );
+        }
     }
 
     /// The quota sentence names the size the request carried and the limit it reached.

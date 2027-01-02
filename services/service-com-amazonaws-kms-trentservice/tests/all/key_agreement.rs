@@ -32,8 +32,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    b64, data_key_pair_region, enabled_key, ok, ok_in, refused, router, sealing_key_in, text,
-    tracked_last_usage, unb64, REGION,
+    b64, data_key_pair_region, enabled_key, key_spec_region, ok, ok_in, refused, router,
+    sealing_key_in, text, tracked_last_usage, unb64, REGION,
 };
 
 /// The operation under test.
@@ -128,13 +128,19 @@ where
 const INVALID_PUBLIC_KEY_MESSAGE: &str = "";
 
 /// A key of `key_spec` under [`KEY_AGREEMENT`], as (key id, key ARN).
+///
+/// Created through the endpoint of a Region that OFFERS the spec
+/// ([`super::harness::key_spec_region`]), which is where every call about the key is then
+/// sent: an agreement is a property of the two key pairs, not of the endpoint that holds
+/// one of them.
 async fn agreement_key(
     router: &MultiServiceRouter,
     key_spec: &str,
     description: &str,
 ) -> (String, String) {
-    let metadata = super::harness::create_key(
+    let metadata = super::harness::create_key_in(
         router,
+        key_spec_region(key_spec),
         &json!({"Description": description, "KeySpec": key_spec, "KeyUsage": KEY_AGREEMENT}),
     )
     .await;
@@ -144,13 +150,15 @@ async fn agreement_key(
     )
 }
 
-/// The DER-encoded X.509 public key `GetPublicKey` publishes for `identifier`.
+/// The DER-encoded X.509 public key `GetPublicKey` publishes for `identifier`, read
+/// through the endpoint of `region`.
 async fn published_public_key(
     router: &MultiServiceRouter,
     case: &str,
+    region: &str,
     identifier: &str,
 ) -> Vec<u8> {
-    let answer = ok(router, "GetPublicKey", &json!({"KeyId": identifier})).await;
+    let answer = ok_in(router, region, "GetPublicKey", &json!({"KeyId": identifier})).await;
     unb64(case, &answer, "PublicKey")
 }
 
@@ -191,11 +199,13 @@ async fn peer_key_pair(
 /// answer the whole response.
 async fn derive(
     router: &MultiServiceRouter,
+    region: &str,
     identifier: &str,
     public_key: &[u8],
 ) -> Value {
-    ok(
+    ok_in(
         router,
+        region,
         OPERATION,
         &json!({
             "KeyId": identifier,
@@ -217,11 +227,12 @@ async fn derive_shared_secret_answers_the_agreement_the_peer_computes() {
 
     for row in CURVE_CASES {
         let case = row.key_spec;
+        let region = key_spec_region(row.key_spec);
         let (key_id, key_arn) = agreement_key(&router, row.key_spec, "agreement").await;
 
         // The key reports the one algorithm list its usage selects, so what the service
         // says the key can do and what it then does cannot disagree.
-        let metadata = super::harness::describe(&router, &key_id).await;
+        let metadata = super::harness::describe_in(&router, region, &key_id).await;
         assert_eq!(
             metadata["KeyUsage"],
             json!(KEY_AGREEMENT),
@@ -233,11 +244,11 @@ async fn derive_shared_secret_answers_the_agreement_the_peer_computes() {
             "case {case}: expected KeyAgreementAlgorithms [{ECDH}], got {metadata}"
         );
 
-        let kms_public_key = published_public_key(&router, case, &key_id).await;
+        let kms_public_key = published_public_key(&router, case, region, &key_id).await;
         let (peer_private_key, peer_public_key) =
             peer_key_pair(&router, case, &wrapping_key, row.key_spec).await;
 
-        let answer = derive(&router, &key_id, &peer_public_key).await;
+        let answer = derive(&router, region, &key_id, &peer_public_key).await;
         let shared_secret = unb64(case, &answer, "SharedSecret");
         let expected = (row.agree)(case, &peer_private_key, &kms_public_key);
 
@@ -291,17 +302,26 @@ async fn the_shared_secret_depends_only_on_the_two_key_pairs() {
 
     for row in CURVE_CASES {
         let case = row.key_spec;
+        let region = key_spec_region(row.key_spec);
         let (key_id, _) = agreement_key(&router, row.key_spec, "determinism").await;
         let (_, peer_public_key) =
             peer_key_pair(&router, case, &wrapping_key, row.key_spec).await;
         let (_, other_public_key) =
             peer_key_pair(&router, case, &wrapping_key, row.key_spec).await;
 
-        let first = unb64(case, &derive(&router, &key_id, &peer_public_key).await, "SharedSecret");
-        let again = unb64(case, &derive(&router, &key_id, &peer_public_key).await, "SharedSecret");
+        let first = unb64(
+            case,
+            &derive(&router, region, &key_id, &peer_public_key).await,
+            "SharedSecret",
+        );
+        let again = unb64(
+            case,
+            &derive(&router, region, &key_id, &peer_public_key).await,
+            "SharedSecret",
+        );
         let other = unb64(
             case,
-            &derive(&router, &key_id, &other_public_key).await,
+            &derive(&router, region, &key_id, &other_public_key).await,
             "SharedSecret",
         );
 
@@ -326,19 +346,20 @@ async fn the_shared_secret_is_symmetric_between_two_kms_keys() {
 
     for row in CURVE_CASES {
         let case = row.key_spec;
+        let region = key_spec_region(row.key_spec);
         let (alice, _) = agreement_key(&router, row.key_spec, "alice").await;
         let (bob, _) = agreement_key(&router, row.key_spec, "bob").await;
-        let alice_public_key = published_public_key(&router, case, &alice).await;
-        let bob_public_key = published_public_key(&router, case, &bob).await;
+        let alice_public_key = published_public_key(&router, case, region, &alice).await;
+        let bob_public_key = published_public_key(&router, case, region, &bob).await;
 
         let from_alice = unb64(
             case,
-            &derive(&router, &alice, &bob_public_key).await,
+            &derive(&router, region, &alice, &bob_public_key).await,
             "SharedSecret",
         );
         let from_bob = unb64(
             case,
-            &derive(&router, &bob, &alice_public_key).await,
+            &derive(&router, region, &bob, &alice_public_key).await,
             "SharedSecret",
         );
 
@@ -382,7 +403,7 @@ async fn a_public_key_on_another_curve_is_refused() {
         let (_, peer_public_key) = peer_key_pair(&router, &case, &wrapping_key, peer_spec).await;
         let (status, code, message) = refused(
             &router,
-            REGION,
+            key_spec_region(key_spec),
             OPERATION,
             &json!({
                 "KeyId": key_id,
@@ -431,7 +452,8 @@ async fn a_public_key_on_another_curve_is_refused() {
     // that curve (the final coordinate byte flipped), and the uncompressed point alone,
     // without the `SubjectPublicKeyInfo` the member is documented to carry (the last 65
     // bytes of a P-256 structure: `0x04`, then each 32-byte coordinate).
-    let published = published_public_key(&router, "built from the published key", &key_id).await;
+    let published =
+        published_public_key(&router, "built from the published key", REGION, &key_id).await;
     let mut off_the_curve = published.clone();
     if let Some(last) = off_the_curve.last_mut() {
         *last ^= 0x01;
@@ -585,7 +607,7 @@ async fn an_unusable_key_and_a_dry_run_are_refused() {
     );
     // The same request without the dry run succeeds, so the refusal was the dry run and
     // nothing else about the request.
-    let answer = ok(&router, OPERATION, &request(&usable, false)).await;
+    let answer = ok_in(&router, REGION, OPERATION, &request(&usable, false)).await;
     assert_eq!(
         unb64("dry run", &answer, "SharedSecret").len(),
         32,
@@ -604,7 +626,7 @@ async fn deriving_a_shared_secret_is_a_recorded_use_of_the_key() {
     let (_, peer_public_key) =
         peer_key_pair(&router, "last usage", &wrapping_key, "ECC_NIST_P256").await;
 
-    derive(&router, &key_id, &peer_public_key).await;
+    derive(&router, REGION, &key_id, &peer_public_key).await;
 
     let answer = tracked_last_usage(&router, "last usage", &key_id, OPERATION, &Value::Null).await;
     assert_eq!(

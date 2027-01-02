@@ -25,13 +25,18 @@
 //!
 //! The rows span what the rule generalises over — the classes of key KMS refuses a data key
 //! for: an asymmetric key pair for encryption (of two RSA sizes), one for signing, one for
-//! deriving shared secrets, an SM2 pair, a symmetric key that performs MACs rather than
+//! deriving shared secrets, a symmetric key that performs MACs rather than
 //! encryption, a symmetric encryption key KMS holds in a state it cannot be used in, and an
 //! identifier of this Region's form KMS holds no key under. The symmetric encryption key, which
 //! KMS DOES wrap a data key with, is the row that must still be accepted. Each row is driven
 //! through both operations that name a key for a table — `CreateLookupTable` and
 //! `UpdateLookupTable` — and each is proved through the read that reports the table back,
 //! `GetLookupTable`.
+//!
+//! The `SM2` key pair is no row: KMS offers that spec "in China Regions only"
+//! (`smithy_query(query="doc",shape="CreateKeyRequest",member="KeySpec")`), so no key of it
+//! exists at the endpoint this suite signs for — the key pairs above cover the same kind of
+//! key.
 
 use serde_json::{json, Value};
 
@@ -130,12 +135,6 @@ fn rows() -> Vec<Row> {
             "an elliptic curve key pair for deriving shared secrets",
             "ECC_NIST_P384",
             "KEY_AGREEMENT",
-            false,
-        ),
-        Row::minted(
-            "an SM2 key pair for encryption and decryption",
-            "SM2",
-            "ENCRYPT_DECRYPT",
             false,
         ),
         Row::minted(

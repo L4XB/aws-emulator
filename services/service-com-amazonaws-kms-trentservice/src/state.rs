@@ -1583,11 +1583,13 @@ pub fn is_predefined_aws_alias(alias_name: &str) -> bool {
 
 /// Why an alias name is not one a caller may create.
 ///
-/// Three rules, all from the member's own documentation
+/// Four rules, all from the member's own documentation
 /// (`smithy_query(query="doc",shape="CreateAliasRequest",member="AliasName")`): the
 /// value "must begin with alias/ followed by a name", so the prefix is required and
-/// what follows it may not be empty; and "the alias name cannot begin with
-/// alias/aws/", which is reserved for AWS managed keys.
+/// what follows it may not be empty; it "can contain only alphanumeric characters,
+/// forward slashes (/), underscores (_), and dashes (-)", which is NARROWER than the
+/// character set `AliasNameType`'s modelled pattern admits; and "the alias name cannot
+/// begin with alias/aws/", which is reserved for AWS managed keys.
 ///
 /// They are kept APART because KMS answers them differently: a name that is not an
 /// alias name at all is a malformed request, while a name under the reserved
@@ -1600,17 +1602,23 @@ pub enum AliasNameRefusal {
     MissingPrefix,
     /// The name is the prefix with no name after it.
     EmptyName,
+    /// The name carries a character an alias name does not carry
+    /// ([`is_alias_name_character`]).
+    UnsupportedCharacter,
     /// The name is under the `alias/aws/` namespace, which is reserved.
     Reserved,
 }
 
 impl AliasNameRefusal {
-    /// How KMS words this refusal.
+    /// How KMS words this refusal of the name `alias_name`.
     ///
-    /// Every sentence is FIXED text: what the request got wrong is the name as a
-    /// whole, which the caller already holds, so none of the three interpolates the
-    /// rejected value.
-    pub fn message(self) -> String {
+    /// Three of the four sentences are FIXED text: what the request got wrong is the
+    /// name as a whole, or the namespace it is in, and the caller already holds both.
+    /// The character rule is the one that names the offending value: the refusal
+    /// reports WHICH name carries a character an alias name does not carry, since a
+    /// caller naming several aliases in one run learns from it which of them was
+    /// refused.
+    pub fn message(self, alias_name: &str) -> String {
         match self {
             Self::MissingPrefix => format!(
                 "Alias must start with the prefix \"{ALIAS_PREFIX}\". Please see \
@@ -1618,6 +1626,12 @@ impl AliasNameRefusal {
             ),
             Self::EmptyName => {
                 format!("Alias must have a name after the prefix \"{ALIAS_PREFIX}\".")
+            }
+            // Fixed text plus the rejected name, echoed exactly as the request wrote
+            // it: the characters themselves are not listed, because the name carries
+            // them.
+            Self::UnsupportedCharacter => {
+                format!("{alias_name}{UNSUPPORTED_ALIAS_CHARACTERS_SENTENCE}")
             }
             // Fixed text, naming neither the alias nor the key: the namespace is the
             // whole of what the request got wrong.
@@ -1649,10 +1663,47 @@ pub fn validate_alias_name(alias_name: &str) -> Result<(), AliasNameRefusal> {
     if name.is_empty() {
         return Err(AliasNameRefusal::EmptyName);
     }
-    if alias_name.starts_with(ALIAS_PREFIX_AWS_MANAGED) {
+    if names_the_reserved_namespace(alias_name) {
         return Err(AliasNameRefusal::Reserved);
     }
+    if !alias_name.chars().all(is_alias_name_character) {
+        return Err(AliasNameRefusal::UnsupportedCharacter);
+    }
     Ok(())
+}
+
+/// Whether `character` is one an alias name carries: "it can contain only alphanumeric
+/// characters, forward slashes (/), underscores (_), and dashes (-)"
+/// (`smithy_query(query="doc",shape="CreateAliasRequest",member="AliasName")`).
+///
+/// This is NARROWER than `AliasNameType`'s modelled `@pattern(^[a-zA-Z0-9:/_-]+$)`, which
+/// also admits `:`: the pattern is what the wire accepts, while the member's own sentence
+/// is what an alias name may be made of, so a value the pattern admits and the sentence
+/// does not reaches the handler and is refused there.
+#[must_use]
+pub fn is_alias_name_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '/' | '_' | '-')
+}
+
+/// How KMS words the refusal of an alias name carrying a character an alias name does not
+/// carry, after the name itself: "`<the alias name>` contains invalid characters for an
+/// alias". The name is the refusal's one variable part, taken from the request, and this
+/// is the rest of the sentence.
+const UNSUPPORTED_ALIAS_CHARACTERS_SENTENCE: &str = " contains invalid characters for an alias";
+
+/// Whether `alias_name` is in the namespace reserved for the keys Amazon Web Services
+/// manages, compared WITHOUT REGARD TO CASE.
+///
+/// A namespace is one namespace however its letters are cased: the reserved prefix names
+/// the same aliases whether a request writes it `alias/aws/`, `alias/AWS/` or
+/// `alias/Aws/`, so every spelling of it is the one prefix
+/// [`ALIAS_PREFIX_AWS_MANAGED`] names. Only the PREFIX is compared that way — what
+/// follows it is a name, and names are distinct by their case.
+#[must_use]
+pub fn names_the_reserved_namespace(alias_name: &str) -> bool {
+    alias_name
+        .get(..ALIAS_PREFIX_AWS_MANAGED.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(ALIAS_PREFIX_AWS_MANAGED))
 }
 
 /// One alias: a friendly name for a KMS key, in one Region of one account.

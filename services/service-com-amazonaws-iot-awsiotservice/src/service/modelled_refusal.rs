@@ -101,16 +101,18 @@ where
         req: &'r WireRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, WireResponse> {
-        Box::pin(async move {
-            // The whole refusal is decided — and the borrow of the definition it is
-            // rendered through taken and dropped — BEFORE the await below:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across that
-            // await would make this future non-`Send`.
-            if let Some(refused) = stated_refusal::<Op>(svc, req, self.code) {
-                return refused;
-            }
-            self.operation.run(svc, req, ctx).await
-        })
+        // The whole refusal is decided — and the borrow of the definition it is
+        // rendered through taken and dropped — as the run is ENTERED, before any future
+        // exists: `&dyn ErasedServiceDefinition` is not `Sync`, so holding one across an
+        // await would make a future non-`Send`. Deciding it here rather than inside an
+        // async block of this layer's own is also what keeps the layer ONE compiled state
+        // machine for every operation it wraps rather than one per operation
+        // (`::service_common::served_future`), which is what a binary linking every
+        // service of this workspace is made of.
+        if let Some(refused) = stated_refusal::<Op>(svc, req, self.code) {
+            return ::service_common::served_future::answered(refused);
+        }
+        self.operation.run(svc, req, ctx)
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not

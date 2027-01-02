@@ -47,6 +47,27 @@ pub(crate) fn data_key_pair_region(key_pair_spec: &str) -> &'static str {
 /// statement of the rule rather than spelled again here.
 pub(crate) use service_com_amazonaws_kms_trentservice::state::CHINA_ONLY_DATA_KEY_PAIR_SPECS;
 
+/// The Region a KMS KEY of `key_spec` is created through: [`CHINA_REGION`] for a spec KMS
+/// offers in that partition alone ("`SM2` (China Regions only)",
+/// `smithy_query(query="doc",shape="CreateKeyRequest",member="KeySpec")`), and [`REGION`]
+/// for every other spec.
+///
+/// A case about what a key of some spec DOES — which algorithms it reports, which public
+/// half it publishes, which requests its usage admits — is about the spec rather than about
+/// the endpoint, so it runs wherever that spec is offered;
+/// `tests/all/key_spec_regional_availability.rs` is the suite about the rule itself.
+pub(crate) fn key_spec_region(key_spec: &str) -> &'static str {
+    if CHINA_ONLY_KEY_SPECS.contains(&key_spec) {
+        CHINA_REGION
+    } else {
+        REGION
+    }
+}
+
+/// The key specs offered in the China Regions alone, read from the service's own statement
+/// of the rule rather than spelled again here.
+pub(crate) use service_com_amazonaws_kms_trentservice::state::CHINA_ONLY_KEY_SPECS;
+
 /// A router with only this service mounted, over one shared engine — the same
 /// assembly `core/router` performs, minus the other services.
 pub(crate) fn router() -> MultiServiceRouter {
@@ -588,6 +609,16 @@ pub(crate) fn ml_kem_public_key_spki(
 /// Create a key and return its `KeyMetadata`.
 pub(crate) async fn create_key(router: &MultiServiceRouter, request: &Value) -> Value {
     ok(router, "CreateKey", request).await["KeyMetadata"].clone()
+}
+
+/// [`create_key`], through the endpoint of `region` — which is where a key of a spec that
+/// Region offers is created ([`key_spec_region`]).
+pub(crate) async fn create_key_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    request: &Value,
+) -> Value {
+    ok_in(router, region, "CreateKey", request).await["KeyMetadata"].clone()
 }
 
 /// The `KeyMetadata` `DescribeKey` reports for an identifier.

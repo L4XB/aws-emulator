@@ -57,8 +57,8 @@ fn alias_rows() -> Vec<(&'static str, String, Value)> {
             json!({"Description": "segments"}),
         ),
         (
-            "every permitted character class",
-            "alias/Mixed_Case-1:2".to_string(),
+            "every character class an alias name carries",
+            "alias/Mixed_Case-1_2".to_string(),
             json!({"KeySpec": "HMAC_256", "KeyUsage": "GENERATE_VERIFY_MAC"}),
         ),
         (

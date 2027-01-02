@@ -339,14 +339,17 @@ impl<O: ErasedOperation> ErasedOperation for ServedCall<O> {
         req: &'r aws_smithy_runtime_api::http::Request,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // Whatever this thread may still hold belongs to no call this run serves.
-            crate::state::forget_any_unstated_request_id();
-            super::acted_on_keys::forget_keys_of_any_other_call();
-            // Nothing is awaited AFTER the framework sequence this delegates to, which is
-            // what the shared table's hand-off of the held record rests on.
-            self.inner.run(svc, req, ctx).await
-        })
+        // Whatever this thread may still hold belongs to no call this run serves. It is
+        // discarded HERE, as the run is entered, rather than inside a future of this
+        // wrapper's own: the framework awaits the future this returns and nothing else
+        // runs between, so the two are the same instant — and a wrapper that adds no
+        // future of its own adds no state machine per operation to every binary these
+        // operations are linked into.
+        crate::state::forget_any_unstated_request_id();
+        super::acted_on_keys::forget_keys_of_any_other_call();
+        // Nothing is awaited AFTER the framework sequence this delegates to, which is
+        // what the shared table's hand-off of the held record rests on.
+        self.inner.run(svc, req, ctx)
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {

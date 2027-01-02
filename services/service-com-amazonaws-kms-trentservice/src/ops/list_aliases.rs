@@ -264,27 +264,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Set it to the value of NextMarker from the truncated response you just
         // received" — so a marker resumes after the last alias the previous page
-        // returned. Anything else "is not valid" (`InvalidMarkerException`).
+        // returned. A `Marker` inside `MarkerType`'s modelled length and pattern that
+        // names no alias of this listing resumes PAST ITS END rather than being refused:
+        // the token says where to continue from, and there is nothing after the end of
+        // the list, so the answer is the empty page that follows it (`Aliases` empty,
+        // `Truncated` false). That is what an alias listing is recorded answering for a
+        // well-formed token it did not mint, and it is why a paginating client that
+        // round-trips a legal marker is never broken mid-pagination by a refusal this
+        // listing never gives.
         let start = match input.marker.as_deref() {
             None => 0,
-            Some(marker) => {
-                let resume_after = crate::state::decode_alias_marker(marker).and_then(|arn| {
+            Some(marker) => crate::state::decode_alias_marker(marker)
+                .and_then(|arn| {
                     listed
                         .iter()
                         .position(|entry| entry.alias_arn.as_deref() == Some(arn.as_str()))
-                });
-                match resume_after {
-                    Some(position) => position + 1,
-                    None => {
-                        return Err(ListAliasesErrorModeled::InvalidMarkerException(
-                            InvalidMarkerException {
-                                message: crate::state::invalid_marker_message(),
-                            },
-                        )
-                        .into());
-                    }
-                }
-            }
+                })
+                .map_or(listed.len(), |position| position + 1),
         };
 
         // "If you do not include a value, it defaults to 50." A `Limit` that reached

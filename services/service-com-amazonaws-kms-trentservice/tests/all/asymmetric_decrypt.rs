@@ -27,8 +27,8 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    b64, contains, create_alias, create_key, describe, failure, ok, refused, text, unb64, wrap,
-    REGION,
+    b64, contains, create_alias, create_key, create_key_in, describe, failure_in, key_spec_region,
+    ok, refused, text, unb64, wrap, REGION,
 };
 
 /// One row of the key-spec catalog: an RSA `KeySpec` an asymmetric encryption KMS key can
@@ -350,8 +350,9 @@ async fn decrypt_refuses_what_an_asymmetric_key_cannot_open() {
     )
     .await;
     let signing_arn = text("a signing key", &signing, "Arn");
-    let sm2 = create_key(
+    let sm2 = create_key_in(
         &router,
+        key_spec_region("SM2"),
         &json!({"KeySpec": "SM2", "KeyUsage": "ENCRYPT_DECRYPT"}),
     )
     .await;
@@ -424,9 +425,11 @@ async fn decrypt_refuses_what_an_asymmetric_key_cannot_open() {
 
     // An SM2 key pair is a real KMS key whose SM2PKE scheme no library here performs, so
     // the call is reported as not implemented rather than answered with a plaintext
-    // nothing computed.
-    let (status, code) = failure(
+    // nothing computed. It is asked through the endpoint the key lives at, which is a
+    // Region of the partition that offers its spec (`key_spec_region`).
+    let (status, code) = failure_in(
         &router,
+        key_spec_region("SM2"),
         "Decrypt",
         &json!({"CiphertextBlob": b64(&[9u8; 97]), "KeyId": &sm2_arn,
                 "EncryptionAlgorithm": "SM2PKE"}),

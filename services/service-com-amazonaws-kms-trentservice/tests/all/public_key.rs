@@ -22,7 +22,8 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    b64, contains, create_key, describe, ok, refused, router, text, unb64, wrap, REGION,
+    b64, contains, create_key, create_key_in, describe, describe_in, key_spec_region, ok, ok_in,
+    refused, router, text, unb64, wrap, REGION,
 };
 
 /// One row of the spec table: an asymmetric `KeySpec`, the `KeyUsage` the key is
@@ -221,12 +222,14 @@ const MAX_PUBLIC_KEY_LEN: usize = 8192;
 /// The DER tag of a `SEQUENCE`, which is what a `SubjectPublicKeyInfo` is.
 const DER_SEQUENCE: u8 = 0x30;
 
-/// `GetPublicKey` for an identifier, requiring success.
+/// `GetPublicKey` for an identifier, requiring success, through the endpoint of `region`
+/// — which is a Region that offers the key's spec (`key_spec_region`).
 async fn public_key_of(
     router: &smithy_server_runtime::MultiServiceRouter,
+    region: &str,
     identifier: &str,
 ) -> Value {
-    ok(router, "GetPublicKey", &json!({"KeyId": identifier})).await
+    ok_in(router, region, "GetPublicKey", &json!({"KeyId": identifier})).await
 }
 
 /// Assert the answer's own description of the key matches `case`'s row, and that
@@ -319,22 +322,26 @@ async fn get_public_key_publishes_the_public_half_of_every_asymmetric_key_spec()
     for row in SPEC_CASES {
         let case = format!("{} {}", row.key_spec, row.key_usage);
         let case = case.as_str();
-        let metadata = create_key(
+        // Each spec is minted where it is offered (`key_spec_region`): WHICH public half a
+        // key publishes is about its spec, not about the endpoint.
+        let region = key_spec_region(row.key_spec);
+        let metadata = create_key_in(
             &router,
+            region,
             &json!({"KeySpec": row.key_spec, "KeyUsage": row.key_usage}),
         )
         .await;
         let key_id = text(case, &metadata, "KeyId");
         let key_arn = text(case, &metadata, "Arn");
 
-        let answer = public_key_of(&router, &key_id).await;
+        let answer = public_key_of(&router, region, &key_id).await;
         assert_describes_the_key(case, row, &key_arn, &answer);
         let public_key = unb64(case, &answer, "PublicKey");
         assert_is_public_key_of(case, row, &public_key);
 
         // The algorithm lists are the key's own, so the reader of the key metadata
         // reports the same ones.
-        let described = describe(&router, &key_id).await;
+        let described = describe_in(&router, region, &key_id).await;
         assert_eq!(
             described[row.algorithms_member], answer[row.algorithms_member],
             "case {case}: DescribeKey and GetPublicKey must report one list, got {described} \
@@ -344,7 +351,7 @@ async fn get_public_key_publishes_the_public_half_of_every_asymmetric_key_spec()
         // Reading the public half is a report: every identifier of the key answers the
         // same bytes, however often it is asked.
         for identifier in [key_id.as_str(), key_arn.as_str()] {
-            let again = public_key_of(&router, identifier).await;
+            let again = public_key_of(&router, region, identifier).await;
             assert_eq!(
                 unb64(case, &again, "PublicKey"),
                 public_key,
@@ -354,13 +361,18 @@ async fn get_public_key_publishes_the_public_half_of_every_asymmetric_key_spec()
 
         // The key pair belongs to the KEY: another key of the same spec has another
         // one, so nothing here is a constant published for every caller.
-        let other = create_key(
+        let other = create_key_in(
             &router,
+            region,
             &json!({"KeySpec": row.key_spec, "KeyUsage": row.key_usage}),
         )
         .await;
         let other_key_id = text(case, &other, "KeyId");
-        let other_public_key = unb64(case, &public_key_of(&router, &other_key_id).await, "PublicKey");
+        let other_public_key = unb64(
+            case,
+            &public_key_of(&router, region, &other_key_id).await,
+            "PublicKey",
+        );
         assert_ne!(
             other_public_key, public_key,
             "case {case}: two keys of one spec must not share a key pair"
@@ -461,15 +473,17 @@ fn key_pair_of(case: &str, key_spec: &str) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// Import `private_key` into the KMS key `key_id`, the documented way: wrapped under the
-/// public wrapping key the import parameters hand out.
+/// public wrapping key the import parameters hand out, through the endpoint of `region`.
 async fn import_private_key(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
+    region: &str,
     key_id: &str,
     private_key: &[u8],
 ) {
-    let parameters = ok(
+    let parameters = ok_in(
         router,
+        region,
         "GetParametersForImport",
         &json!({
             "KeyId": key_id,
@@ -481,8 +495,9 @@ async fn import_private_key(
     let wrapping_key = unb64(case, &parameters, "PublicKey");
     let import_token = text(case, &parameters, "ImportToken");
     let wrapped = wrap(case, &wrapping_key, WRAPPING_ALGORITHM, private_key);
-    ok(
+    ok_in(
         router,
+        region,
         "ImportKeyMaterial",
         &json!({
             "KeyId": key_id,
@@ -511,8 +526,12 @@ async fn an_imported_key_pair_publishes_its_own_public_half() {
     ];
     for (key_spec, key_usage) in rows {
         let case = key_spec;
-        let metadata = create_key(
+        // Each spec is minted where it is offered (`key_spec_region`), and every call about
+        // the key goes to that same endpoint.
+        let region = key_spec_region(key_spec);
+        let metadata = create_key_in(
             &router,
+            region,
             &json!({"Origin": "EXTERNAL", "KeySpec": key_spec, "KeyUsage": key_usage}),
         )
         .await;
@@ -522,7 +541,7 @@ async fn an_imported_key_pair_publishes_its_own_public_half() {
         // Before the material is imported the key has no key pair at all, so there is
         // no public half to report.
         let (status, code, _message) =
-            refused(&router, REGION, "GetPublicKey", &json!({"KeyId": key_id})).await;
+            refused(&router, region, "GetPublicKey", &json!({"KeyId": key_id})).await;
         assert_eq!(
             (status, code.as_str()),
             (400, "KMSInvalidStateException"),
@@ -531,9 +550,9 @@ async fn an_imported_key_pair_publishes_its_own_public_half() {
         );
 
         let (private_key, expected_public_key) = key_pair_of(case, key_spec);
-        import_private_key(&router, case, &key_id, &private_key).await;
+        import_private_key(&router, case, region, &key_id, &private_key).await;
 
-        let answer = public_key_of(&router, &key_arn).await;
+        let answer = public_key_of(&router, region, &key_arn).await;
         assert_eq!(
             unb64(case, &answer, "PublicKey"),
             expected_public_key,
@@ -664,7 +683,7 @@ async fn get_public_key_refuses_every_key_that_has_no_public_half() {
     )
     .await;
     let signing_key_id = text("last usage", &signing, "KeyId");
-    public_key_of(&router, &signing_key_id).await;
+    public_key_of(&router, REGION, &signing_key_id).await;
     let last_usage = ok(
         &router,
         "GetKeyLastUsage",
@@ -721,7 +740,7 @@ async fn ml_dsa_keys_publish_their_verification_key() {
         let key_id = text(case, &metadata, "KeyId");
         let key_arn = text(case, &metadata, "Arn");
 
-        let answer = public_key_of(&router, &key_id).await;
+        let answer = public_key_of(&router, REGION, &key_id).await;
         assert_eq!(
             (
                 answer["KeyId"].as_str().unwrap_or_default(),
@@ -771,7 +790,7 @@ async fn ml_dsa_keys_publish_their_verification_key() {
         // Reading it is a report: the same bytes come back however the key is named and
         // however often it is asked.
         for identifier in [key_id.as_str(), key_arn.as_str()] {
-            let again = public_key_of(&router, identifier).await;
+            let again = public_key_of(&router, REGION, identifier).await;
             assert_eq!(
                 unb64(case, &again, "PublicKey"),
                 public_key,
@@ -787,7 +806,11 @@ async fn ml_dsa_keys_publish_their_verification_key() {
         .await;
         let other_key_id = text(case, &other, "KeyId");
         let other_public_key =
-            unb64(case, &public_key_of(&router, &other_key_id).await, "PublicKey");
+            unb64(
+                case,
+                &public_key_of(&router, REGION, &other_key_id).await,
+                "PublicKey",
+            );
         assert_ne!(
             other_public_key, public_key,
             "case {case}: two keys of one spec must not share a key pair"

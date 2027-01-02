@@ -301,11 +301,13 @@ async fn an_alias_identifier_is_refused_for_its_kind_rather_than_resolved() {
     let key_id = text("setup", &metadata, "KeyId");
     let key_arn = text("setup", &metadata, "Arn");
 
-    // Aliases this endpoint really holds, spanning the characters `AliasNameType`'s
-    // `^[a-zA-Z0-9:/_-]+$` pattern allows and its 256-character maximum
+    // Aliases this endpoint really holds, spanning the characters an alias name carries —
+    // "only alphanumeric characters, forward slashes (/), underscores (_), and dashes (-)"
+    // (`smithy_query(query="doc",shape="CreateAliasRequest",member="AliasName")`) — and
+    // `AliasNameType`'s 256-character maximum
     // (`smithy_query(query="shape",shape="AliasNameType")`).
     let longest = format!("alias/{}", "a".repeat(250));
-    let held: [&str; 3] = ["alias/policy-target", "alias/Team_1-2:3/4", &longest];
+    let held: [&str; 3] = ["alias/policy-target", "alias/Team_1-2_3/4", &longest];
     for alias in held {
         create_alias(&router, "setup", alias, &key_id).await;
     }

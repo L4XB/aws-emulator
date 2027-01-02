@@ -5,15 +5,17 @@
 //!
 //! The rule under test: "the principals in the key policy must exist and be visible to KMS"
 //! (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")`, which
-//! `CreateKeyRequest` and `ReplicateKeyRequest` repeat), so a document naming an IAM
-//! identity of this account that the account does not hold is refused
-//! `MalformedPolicyDocumentException` (HTTP 400) with the criterion's own fixed sentence —
-//! the offending value is not echoed — and nothing is written: the key keeps the policy it
-//! had. A refusal rests on what IAM ANSWERED, so every other principal the policy language
-//! writes resolves to nothing to refuse: the wildcard, an account and its root, a service
-//! principal, the calling principal itself, a role under the path AWS reserves for
-//! service-linked roles, and an identity of another account, whose IAM this emulator is not
-//! the one to ask.
+//! `CreateKeyRequest` and `ReplicateKeyRequest` repeat), so a document naming an IDENTITY OF
+//! THIS ACCOUNT that the account does not hold — a user, a role, or a session of a role — is
+//! refused `MalformedPolicyDocumentException` (HTTP 400) with the criterion's own fixed
+//! sentence — the offending value is not echoed — and nothing is written: the key keeps the
+//! policy it had. A refusal rests on what the account's records ANSWERED, so every other
+//! principal the policy language writes resolves to nothing to refuse: the wildcard, an
+//! account and its root, a service principal, the calling principal itself, a role under the
+//! path AWS reserves for service-linked roles, and an identity of another account, whose IAM
+//! this emulator is not the one to ask. A value written as an ARN that names no identity at
+//! all is a different refusal, the one
+//! [`super::key_policy_statement_elements`] spans.
 //!
 //! The rows span what the rule generalises over: the KIND of principal (a role, a session of
 //! one, a user, the account root, a bare account id, a service, the wildcard, the caller
@@ -110,6 +112,8 @@ fn rows() -> Vec<(&'static str, Value, bool)> {
             true,
         ),
         (
+            // A session of a role this account holds resolves through the ROLE it is a
+            // session of, which is the record the account holds.
             "a session of a role this account holds",
             json!({"AWS": format!(
                 "arn:aws:sts::{account}:assumed-role/{HELD_ROLE}/a-session",
@@ -138,12 +142,14 @@ fn rows() -> Vec<(&'static str, Value, bool)> {
             false,
         ),
         (
-            // The shared resolution asks IAM about the two entity types a resource policy
-            // grants to BY NAME, a role and a user, so a value naming anything else is no
-            // answer IAM gave and nothing refuses it here.
-            "an IAM group, which IAM is not asked about",
-            json!({"AWS": in_account("group/admins")}),
-            true,
+            // A session of a role the account does not hold names nobody either: the
+            // session exists only as long as the role it is a session of.
+            "a session of a role this account does not hold",
+            json!({"AWS": format!(
+                "arn:aws:sts::{account}:assumed-role/{ABSENT_ROLE}/a-session",
+                account = engine::emulator_account_id()
+            )}),
+            false,
         ),
         (
             "an absent role beside one this account holds",

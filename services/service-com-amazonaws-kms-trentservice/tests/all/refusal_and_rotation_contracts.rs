@@ -15,7 +15,8 @@
 //!   no principal.
 //! * **R2** — a `Marker` the service never issued is refused `InvalidMarkerException`
 //!   (HTTP 400) carrying NO message member at all on every paginated operation but the TAG
-//!   listing, whose recorded refusal names the token it rejected.
+//!   listing, whose recorded refusal names the token it rejected, and the ALIAS listing,
+//!   which answers the empty page past the end of its list instead.
 //! * **R3** — an on-demand rotation is OBSERVABLE: `GetKeyRotationStatus` reports the
 //!   instant it was initiated while it is in progress and stops once it completes,
 //!   `ListKeyRotations` records it, and a ciphertext sealed before it still decrypts under
@@ -283,9 +284,12 @@ async fn create_grant_reads_the_same_principal_arn_grammar() {
 /// (`Invalid NextMarker: <marker>`, the tagging surface's own wording).
 ///
 /// The rows are each paginated operation (`smithy_query(query="digest")`: the operations
-/// whose input carries a `Marker` and whose errors list `InvalidMarkerException`), and the
-/// markers differ along what makes one invalid: text that is no token of this service at
-/// all, and a well-formed token of ANOTHER listing.
+/// whose input carries a `Marker` and whose errors list `InvalidMarkerException`) that
+/// REFUSES such a token — the ALIAS listing is not one of them: it is recorded answering
+/// the empty page past the end of its list for a token inside the modelled form that names
+/// no alias of the listing (`tests/all/alias_listing_marker_continuation.rs`). The markers
+/// differ along what makes one invalid: text that is no token of this service at all, and
+/// a well-formed token of ANOTHER listing.
 #[tokio::test]
 async fn an_invalid_marker_is_refused_with_no_message_at_all() {
     let router = router();
@@ -301,7 +305,6 @@ async fn an_invalid_marker_is_refused_with_no_message_at_all() {
     // (operation, the rest of the request)
     let operations: Vec<(&str, Value)> = vec![
         ("ListKeys", json!({})),
-        ("ListAliases", json!({})),
         ("ListGrants", json!({"KeyId": key_id})),
         (
             "ListRetirableGrants",

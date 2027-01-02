@@ -17,7 +17,9 @@
 
 use serde_json::{json, Value};
 
-use super::harness::{create_key, failure, ok, refused, router, text, REGION};
+use super::harness::{
+    create_key, create_key_in, failure, key_spec_region, ok, refused, router, text, REGION,
+};
 
 /// Every `KeyUsage` the model declares (`smithy_query(shape="KeyUsageType")`), which is
 /// the set a row's usage is drawn from.
@@ -72,9 +74,11 @@ async fn create_key_words_an_incompatible_key_usage_as_kms_does() {
                 continue;
             }
             let case = format!("{key_usage} with {key_spec}");
+            // Each pair is judged where its spec is offered (`key_spec_region`): the
+            // sentence is about the spec and the usage, not about the endpoint.
             let (status, code, message) = refused(
                 &router,
-                REGION,
+                key_spec_region(key_spec),
                 "CreateKey",
                 &json!({"KeySpec": key_spec, "KeyUsage": key_usage}),
             )
@@ -132,8 +136,9 @@ async fn create_key_serves_every_pair_its_key_spec_accepts() {
     for (key_spec, supported) in SUPPORTED_USAGES {
         for key_usage in *supported {
             let case = format!("{key_usage} with {key_spec}");
-            let metadata = create_key(
+            let metadata = create_key_in(
                 &router,
+                key_spec_region(key_spec),
                 &json!({"Description": &case, "KeySpec": key_spec, "KeyUsage": key_usage}),
             )
             .await;

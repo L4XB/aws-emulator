@@ -29,8 +29,8 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    alias_arn, b64, call, create_alias, create_key, describe, ok, refused, router, text, unb64,
-    REGION,
+    alias_arn, b64, call, create_alias, create_key, create_key_in, describe_in, key_spec_region,
+    ok, ok_in, refused, router, text, unb64, REGION,
 };
 
 /// One row of the key-spec table: an asymmetric `KeySpec`, the `KeyUsage` the key is
@@ -106,13 +106,16 @@ const SPEC_CASES: &[SpecCase] = &[
 /// (`smithy_query(query="shape",shape="EncapsulationAlgorithmSpec")`).
 const ML_KEM: &str = "ML_KEM";
 
-/// The public key `GetPublicKey` publishes for an identifier, requiring success.
+/// The public key `GetPublicKey` publishes for an identifier, requiring success, through
+/// the endpoint of `region` — which is a Region offering the key's spec
+/// (`key_spec_region`).
 async fn published(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
+    region: &str,
     identifier: &str,
 ) -> Value {
-    let (status, answer) = call(router, REGION, "GetPublicKey", &json!({"KeyId": identifier})).await;
+    let (status, answer) = call(router, region, "GetPublicKey", &json!({"KeyId": identifier})).await;
     assert_eq!(
         status, 200,
         "case {case:?}: expected the public half to be published, got {status} with {answer}"
@@ -125,19 +128,21 @@ async fn published(
 async fn disable(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
+    region: &str,
     identifier: &str,
 ) {
-    ok(router, "DisableKey", &json!({"KeyId": identifier})).await;
-    assert_disabled(router, case, identifier).await;
+    ok_in(router, region, "DisableKey", &json!({"KeyId": identifier})).await;
+    assert_disabled(router, case, region, identifier).await;
 }
 
 /// Assert `DescribeKey` reports the key an identifier names as disabled.
 async fn assert_disabled(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
+    region: &str,
     identifier: &str,
 ) {
-    let metadata = describe(router, identifier).await;
+    let metadata = describe_in(router, region, identifier).await;
     assert_eq!(
         (
             metadata["KeyState"].clone(),
@@ -157,15 +162,19 @@ async fn every_asymmetric_key_spec_publishes_its_public_half_while_disabled() {
 
     for row in SPEC_CASES {
         let case = format!("{} {}", row.key_spec, row.key_usage);
-        let metadata = create_key(
+        // Each spec is minted where it is offered (`key_spec_region`): WHICH public half a
+        // key publishes is about its spec, not about the endpoint.
+        let region = key_spec_region(row.key_spec);
+        let metadata = create_key_in(
             &router,
+            region,
             &json!({"KeySpec": row.key_spec, "KeyUsage": row.key_usage}),
         )
         .await;
         let key_id = text(&case, &metadata, "KeyId");
         let key_arn = text(&case, &metadata, "Arn");
 
-        let enabled = published(&router, &case, &key_id).await;
+        let enabled = published(&router, &case, region, &key_id).await;
         assert_eq!(
             enabled["KeyId"],
             json!(key_arn),
@@ -205,8 +214,8 @@ async fn every_asymmetric_key_spec_publishes_its_public_half_while_disabled() {
             "case {case:?}: expected the published public key, got {enabled}"
         );
 
-        disable(&router, &case, &key_id).await;
-        let disabled = published(&router, &case, &key_arn).await;
+        disable(&router, &case, region, &key_id).await;
+        let disabled = published(&router, &case, region, &key_arn).await;
         assert_eq!(
             disabled, enabled,
             "case {case:?}: a disabled key publishes the same public half, got {disabled}"
@@ -214,7 +223,7 @@ async fn every_asymmetric_key_spec_publishes_its_public_half_while_disabled() {
 
         // Publishing it is only a report: the key state the next caller sees is the one
         // the disable left.
-        assert_disabled(&router, &case, &key_id).await;
+        assert_disabled(&router, &case, region, &key_id).await;
     }
 }
 
@@ -236,8 +245,8 @@ async fn a_disabled_key_publishes_its_public_half_under_every_identifier_form() 
     let alias = format!("alias/published-while-disabled-{key_id}");
     create_alias(&router, case, &alias, &key_id).await;
 
-    let enabled = published(&router, case, &key_id).await;
-    disable(&router, case, &key_id).await;
+    let enabled = published(&router, case, REGION, &key_id).await;
+    disable(&router, case, REGION, &key_id).await;
 
     for (form, identifier) in [
         ("key id", &key_id),
@@ -246,7 +255,7 @@ async fn a_disabled_key_publishes_its_public_half_under_every_identifier_form() 
         ("alias ARN", &alias_arn(REGION, &alias)),
     ] {
         let form_case = format!("{case}: {form} {identifier}");
-        let answer = published(&router, &form_case, identifier).await;
+        let answer = published(&router, &form_case, REGION, identifier).await;
         assert_eq!(
             answer, enabled,
             "case {form_case:?}: every identifier form of a disabled key publishes the same \
@@ -324,7 +333,7 @@ async fn a_disabled_key_refuses_the_use_of_its_material_naming_its_arn() {
 
     let agreeing = create_key(
         &router,
-        &json!({"KeySpec": "SM2", "KeyUsage": "KEY_AGREEMENT"}),
+        &json!({"KeySpec": "ECC_NIST_P256", "KeyUsage": "KEY_AGREEMENT"}),
     )
     .await;
     let agreeing_key_id = text("agreeing", &agreeing, "KeyId");
@@ -332,12 +341,18 @@ async fn a_disabled_key_refuses_the_use_of_its_material_naming_its_arn() {
     // A peer public key on the same curve, read from a second key of the same spec.
     let peer = create_key(
         &router,
-        &json!({"KeySpec": "SM2", "KeyUsage": "KEY_AGREEMENT"}),
+        &json!({"KeySpec": "ECC_NIST_P256", "KeyUsage": "KEY_AGREEMENT"}),
     )
     .await;
     let peer_public_key = text(
         "agreeing",
-        &published(&router, "agreeing", &text("agreeing", &peer, "KeyId")).await,
+        &published(
+            &router,
+            "agreeing",
+            REGION,
+            &text("agreeing", &peer, "KeyId"),
+        )
+        .await,
         "PublicKey",
     );
 
@@ -347,7 +362,7 @@ async fn a_disabled_key_refuses_the_use_of_its_material_naming_its_arn() {
         ("encapsulating", &encapsulating_key_id),
         ("agreeing", &agreeing_key_id),
     ] {
-        disable(&router, case, key_id).await;
+        disable(&router, case, REGION, key_id).await;
     }
 
     // Rows: an operation KMS performs WITH one of these keys, the key it names, and the
@@ -421,6 +436,7 @@ async fn a_disabled_key_refuses_the_use_of_its_material_naming_its_arn() {
         let answer = published(
             &router,
             &format!("the key {operation:?} was refused on"),
+            REGION,
             key_id,
         )
         .await;
@@ -474,7 +490,7 @@ async fn a_disabled_key_goes_on_answering_the_operations_that_only_report_it() {
         enabled_answers.push(answer);
     }
 
-    disable(&router, case, &key_id).await;
+    disable(&router, case, REGION, &key_id).await;
 
     for ((operation, request), enabled) in rows.iter().zip(enabled_answers) {
         let (status, answer) = call(&router, REGION, operation, request).await;
@@ -492,6 +508,12 @@ async fn a_disabled_key_goes_on_answering_the_operations_that_only_report_it() {
                  {answer}"
             );
         }
-        assert_disabled(&router, &format!("{case}: after {operation}"), &key_id).await;
+        assert_disabled(
+            &router,
+            &format!("{case}: after {operation}"),
+            REGION,
+            &key_id,
+        )
+        .await;
     }
 }

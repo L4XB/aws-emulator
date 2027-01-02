@@ -29,8 +29,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::harness::{
-    assert_empty, call, create_key, describe, error_code, error_message, ok, replicate_into,
-    router, settle_key_state, text, REGION,
+    assert_empty, call, create_key, create_key_in, describe, describe_in, error_code,
+    error_message, key_spec_region, ok, ok_in, replicate_into, router, settle_key_state, text,
+    REGION,
 };
 
 /// Seconds in a day: the unit `RotationPeriodInDays` counts in
@@ -86,7 +87,23 @@ async fn rotation_status(
     router: &smithy_server_runtime::MultiServiceRouter,
     identifier: &str,
 ) -> Value {
-    ok(router, "GetKeyRotationStatus", &json!({"KeyId": identifier})).await
+    rotation_status_in(router, REGION, identifier).await
+}
+
+/// [`rotation_status`], through the endpoint of `region` — which is where a key of a spec
+/// that Region offers lives (`key_spec_region`).
+async fn rotation_status_in(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    region: &str,
+    identifier: &str,
+) -> Value {
+    ok_in(
+        router,
+        region,
+        "GetKeyRotationStatus",
+        &json!({"KeyId": identifier}),
+    )
+    .await
 }
 
 /// Enable automatic rotation, requiring the empty 200 AWS documents for it, and
@@ -386,18 +403,21 @@ async fn the_rotation_status_is_a_report_that_changes_nothing() {
     ];
     for (described, request) in unrotatable {
         let case = format!("the rotation status of {described}");
-        let created = create_key(&router, &request).await;
+        // Each spec is minted where it is offered (`key_spec_region`), and the status is
+        // read through the endpoint that holds the key.
+        let region = request["KeySpec"].as_str().map_or(REGION, key_spec_region);
+        let created = create_key_in(&router, region, &request).await;
         let key_id = text(&case, &created, "KeyId");
         let arn = text(&case, &created, "Arn");
-        let first = rotation_status(&router, &key_id).await;
+        let first = rotation_status_in(&router, region, &key_id).await;
         assert_unscheduled(&case, &first, &arn);
-        let second = rotation_status(&router, &key_id).await;
+        let second = rotation_status_in(&router, region, &key_id).await;
         assert_eq!(
             second, first,
             "case {case:?}: reading the status must not change what the next read sees, \
              got {second} (was {first})"
         );
-        let after = describe(&router, &key_id).await;
+        let after = describe_in(&router, region, &key_id).await;
         assert_eq!(
             after, created,
             "case {case:?}: reading the status must persist nothing, got {after}"
@@ -489,13 +509,16 @@ async fn configuring_rotation_is_refused_outside_an_enabled_symmetric_kms_key() 
         ("a key with no key material of its own", json!({"Origin": "EXTERNAL"}), Some("EXTERNAL")),
     ];
     for (described, request, origin) in kinds {
-        let created = create_key(&router, &request).await;
+        // Each spec is minted where it is offered (`key_spec_region`), and every call about
+        // the key goes to that same endpoint.
+        let region = request["KeySpec"].as_str().map_or(REGION, key_spec_region);
+        let created = create_key_in(&router, region, &request).await;
         let key_id = text(described, &created, "KeyId");
         let arn = text(described, &created, "Arn");
         for operation in ["EnableKeyRotation", "DisableKeyRotation"] {
             let case = format!("{operation} on {described}");
             let (status, payload) =
-                call(&router, REGION, operation, &json!({"KeyId": key_id})).await;
+                call(&router, region, operation, &json!({"KeyId": key_id})).await;
             let code = error_code(&payload);
             assert_eq!(
                 status, 400,
@@ -517,9 +540,13 @@ async fn configuring_rotation_is_refused_outside_an_enabled_symmetric_kms_key() 
                     );
                 }
             }
-            assert_unscheduled(&case, &rotation_status(&router, &key_id).await, &arn);
+            assert_unscheduled(
+                &case,
+                &rotation_status_in(&router, region, &key_id).await,
+                &arn,
+            );
         }
-        let after = describe(&router, &key_id).await;
+        let after = describe_in(&router, region, &key_id).await;
         assert_eq!(
             after, created,
             "case {described:?}: a refused request must persist nothing, got {after}"

@@ -28,7 +28,9 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::harness::{b64, describe, ok, refused, router, text, unb64, REGION};
+use super::harness::{
+    b64, describe_in, key_spec_region, ok_in, refused, router, text, unb64, REGION,
+};
 
 /// The operation under test.
 const OPERATION: &str = "DeriveSharedSecret";
@@ -82,19 +84,25 @@ const AGREEING_SPECS: &[(&str, usize)] = &[
 /// Create a key of `key_spec` under `key_usage` and answer its (key id, key ARN, reported
 /// `KeyUsage`) as the service reports them — the two variable halves of the refusal
 /// sentence come from here, never from this file.
+///
+/// The key is created through the endpoint of a Region that offers its spec
+/// (`key_spec_region`), which is where every call about that key below is sent: WHICH usage
+/// may derive a shared secret is about the key, not about the endpoint.
 async fn key_of(
     router: &MultiServiceRouter,
     case: &str,
     key_spec: &str,
     key_usage: &str,
 ) -> (String, String, String) {
-    let created = super::harness::create_key(
+    let region = key_spec_region(key_spec);
+    let created = super::harness::create_key_in(
         router,
+        region,
         &json!({"Description": case, "KeySpec": key_spec, "KeyUsage": key_usage}),
     )
     .await;
     let key_id = text(case, &created, "KeyId");
-    let reported = describe(router, &key_id).await;
+    let reported = describe_in(router, region, &key_id).await;
     (
         key_id,
         text(case, &reported, "Arn"),
@@ -122,7 +130,13 @@ fn request(identifier: &str, public_key: &[u8]) -> Value {
 /// is the public half the documented workflow submits.
 async fn peer_public_key(router: &MultiServiceRouter, case: &str, key_spec: &str) -> Vec<u8> {
     let (peer, _, _) = key_of(router, case, key_spec, KEY_AGREEMENT).await;
-    let published = ok(router, "GetPublicKey", &json!({"KeyId": peer})).await;
+    let published = ok_in(
+        router,
+        key_spec_region(key_spec),
+        "GetPublicKey",
+        &json!({"KeyId": peer}),
+    )
+    .await;
     unb64(case, &published, "PublicKey")
 }
 
@@ -143,8 +157,13 @@ async fn a_key_of_another_usage_is_refused_by_arn_and_usage() {
              {reported_usage}"
         );
 
-        let (status, code, message) =
-            refused(&router, REGION, OPERATION, &request(&key_id, &peer)).await;
+        let (status, code, message) = refused(
+            &router,
+            key_spec_region(key_spec),
+            OPERATION,
+            &request(&key_id, &peer),
+        )
+        .await;
         let expected = wrong_usage_message(&key_arn, &reported_usage);
         assert_eq!(
             (status, code.as_str(), message.as_str()),
@@ -166,13 +185,14 @@ async fn every_identifier_form_is_refused_by_the_resolved_key_arn() {
         key_of(&router, "identifier forms", "ECC_NIST_P256", "SIGN_VERIFY").await;
 
     let alias_name = "alias/signing-not-agreement";
-    ok(
+    ok_in(
         &router,
+        REGION,
         "CreateAlias",
         &json!({"AliasName": alias_name, "TargetKeyId": &key_id}),
     )
     .await;
-    let aliases = ok(&router, "ListAliases", &json!({})).await;
+    let aliases = ok_in(&router, REGION, "ListAliases", &json!({})).await;
     let alias_arn = aliases["Aliases"]
         .as_array()
         .cloned()
@@ -258,6 +278,7 @@ async fn the_same_request_against_a_key_agreement_key_succeeds() {
 
     for (key_spec, secret_len) in AGREEING_SPECS {
         let case = format!("{key_spec} peer");
+        let region = key_spec_region(key_spec);
         let peer = peer_public_key(&router, &case, key_spec).await;
 
         // The same curve under a usage that cannot agree: refused.
@@ -265,7 +286,7 @@ async fn the_same_request_against_a_key_agreement_key_succeeds() {
             key_of(&router, &case, key_spec, "SIGN_VERIFY").await;
         let expected = wrong_usage_message(&signing_arn, &signing_usage);
         let (status, code, message) =
-            refused(&router, REGION, OPERATION, &request(&signing, &peer)).await;
+            refused(&router, region, OPERATION, &request(&signing, &peer)).await;
         assert_eq!(
             (status, code.as_str(), message.as_str()),
             (400, INVALID_KEY_USAGE, expected.as_str()),
@@ -276,7 +297,7 @@ async fn the_same_request_against_a_key_agreement_key_succeeds() {
         // The same curve under KEY_AGREEMENT, with the identical algorithm and peer public
         // key: the agreement runs and answers the raw secret of that curve's field size.
         let (agreeing, agreeing_arn, _) = key_of(&router, &case, key_spec, KEY_AGREEMENT).await;
-        let answer = ok(&router, OPERATION, &request(&agreeing, &peer)).await;
+        let answer = ok_in(&router, region, OPERATION, &request(&agreeing, &peer)).await;
         let secret = unb64(&case, &answer, "SharedSecret");
         assert_eq!(
             secret.len(),

@@ -36,8 +36,9 @@ use service_com_amazonaws_kms_trentservice::state::{random_bytes, KeyMaterial, M
 use sm2::pkcs8::EncodePrivateKey;
 
 use super::harness::{
-    b64, call, create_alias, create_key, describe, error_code, error_message, ok, refused,
-    rotate_on_demand, router, text, unb64, wrap, REGION,
+    b64, call, create_alias, create_key, create_key_in, describe, describe_in, error_code,
+    error_message, key_spec_region, ok, ok_in, refused, rotate_on_demand, router, text, unb64,
+    wrap, REGION,
 };
 
 /// How many bytes of key material a symmetric encryption KMS key takes, which is what
@@ -84,8 +85,21 @@ async fn parameters_for(
     key_id: &str,
     wrapping_algorithm: &str,
 ) -> (Vec<u8>, String) {
-    let parameters = ok(
+    parameters_for_in(router, case, REGION, key_id, wrapping_algorithm).await
+}
+
+/// [`parameters_for`], through the endpoint of `region` — which is where a key of a spec
+/// that Region offers lives (`key_spec_region`).
+async fn parameters_for_in(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    region: &str,
+    key_id: &str,
+    wrapping_algorithm: &str,
+) -> (Vec<u8>, String) {
+    let parameters = ok_in(
         router,
+        region,
         "GetParametersForImport",
         &json!({
             "KeyId": key_id,
@@ -1196,8 +1210,13 @@ async fn an_asymmetric_key_takes_the_private_key_of_a_key_pair_of_its_spec() {
     ];
     for (key_spec, key_usage, other_spec) in rows {
         let case = key_spec;
-        let metadata = create_key(
+        // Each spec is minted where it is offered (`key_spec_region`), and every call about
+        // the key goes to that same endpoint: WHICH material a key of some spec takes is
+        // about the spec, not about the Region.
+        let region = key_spec_region(key_spec);
+        let metadata = create_key_in(
             &router,
+            region,
             &json!({"Origin": "EXTERNAL", "KeySpec": key_spec, "KeyUsage": key_usage}),
         )
         .await;
@@ -1216,11 +1235,11 @@ async fn an_asymmetric_key_takes_the_private_key_of_a_key_pair_of_its_spec() {
             ("bytes that are no private key", random_bytes(1218).expect("entropy")),
         ] {
             let (public_key, token) =
-                parameters_for(&router, case, &key_id, "RSA_AES_KEY_WRAP_SHA_256").await;
+                parameters_for_in(&router, case, region, &key_id, "RSA_AES_KEY_WRAP_SHA_256").await;
             let wrapped = wrap(case, &public_key, "RSA_AES_KEY_WRAP_SHA_256", &bytes);
             let (status, code, _message) = refused(
                 &router,
-                REGION,
+                region,
                 "ImportKeyMaterial",
                 &import_request(&key_id, &token, &wrapped, None),
             )
@@ -1232,7 +1251,7 @@ async fn an_asymmetric_key_takes_the_private_key_of_a_key_pair_of_its_spec() {
                  {status} {code:?}"
             );
             assert_eq!(
-                describe(&router, &key_id).await["KeyState"]
+                describe_in(&router, region, &key_id).await["KeyState"]
                     .as_str()
                     .unwrap_or_default(),
                 "PendingImport",
@@ -1243,10 +1262,11 @@ async fn an_asymmetric_key_takes_the_private_key_of_a_key_pair_of_its_spec() {
         // The private key of a key pair of this key's own spec IS its material.
         let private_key = private_key_of(case, key_spec);
         let (public_key, token) =
-            parameters_for(&router, case, &key_id, "RSA_AES_KEY_WRAP_SHA_256").await;
+            parameters_for_in(&router, case, region, &key_id, "RSA_AES_KEY_WRAP_SHA_256").await;
         let wrapped = wrap(case, &public_key, "RSA_AES_KEY_WRAP_SHA_256", &private_key);
-        let imported = ok(
+        let imported = ok_in(
             &router,
+            region,
             "ImportKeyMaterial",
             &import_request(&key_id, &token, &wrapped, None),
         )
@@ -1260,7 +1280,7 @@ async fn an_asymmetric_key_takes_the_private_key_of_a_key_pair_of_its_spec() {
         // Read the key back: it has material now, so it is usable, and it still reports
         // the spec and origin it was created with. `CurrentKeyMaterialId` stays absent
         // because it "is present for symmetric encryption keys".
-        let described = describe(&router, &key_id).await;
+        let described = describe_in(&router, region, &key_id).await;
         assert_eq!(
             described["KeyState"].as_str().unwrap_or_default(),
             "Enabled",

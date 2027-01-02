@@ -407,6 +407,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
+        let region = crate::state::request_region(ctx);
+        // A spec whose own documentation confines it to one partition is offered in that
+        // partition's Regions alone, and the Region a request was signed for is the one the
+        // key would live in (`crate::state::unoffered_key_spec`): a spec that Region does
+        // not offer is refused with the modelled `UnsupportedOperationException` naming the
+        // member and the value, and no key is minted. Judged as soon as the spec is read,
+        // because it is a property of the spec and the Region alone — nothing about the
+        // request's other members, and nothing in the store, can make the Region offer it.
+        if let Some(message) = crate::state::unoffered_key_spec(&region, &key_spec) {
+            return Err(unsupported(message));
+        }
+
         // "The default value is ENCRYPT_DECRYPT. This parameter is optional when you
         // are creating a symmetric encryption KMS key; otherwise, it is required.
         // ... Select only one valid value"
@@ -441,7 +453,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .origin
             .clone()
             .unwrap_or_else(|| crate::state::ORIGIN_AWS_KMS.to_string());
-        let region = crate::state::request_region(ctx);
         // "For a single-Region KMS key, omit this parameter or set it to False. The
         // default value is False."
         // (`smithy_query(query="doc",shape="CreateKeyRequest",member="MultiRegion")`)
@@ -522,11 +533,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::resolve_key_policy_principals(ctx, &region, &caller, policy)
                         .await,
                 ) {
-                    return Err(CreateKeyErrorModeled::MalformedPolicyDocumentException(
-                        MalformedPolicyDocumentException {
-                            message: refusal.message(),
-                        },
-                    )
+                    // What the document got wrong decides the error SHAPE: an ARN it names
+                    // that is no identity ARN is the modelled `InvalidArnException`, and
+                    // everything else about the policy it states is the modelled
+                    // `MalformedPolicyDocumentException`
+                    // (`crate::state::KeyPolicyRefusal::names_an_invalid_arn`).
+                    let message = refusal.message();
+                    return Err(if refusal.names_an_invalid_arn() {
+                        CreateKeyErrorModeled::InvalidArnException(InvalidArnException { message })
+                    } else {
+                        CreateKeyErrorModeled::MalformedPolicyDocumentException(
+                            MalformedPolicyDocumentException { message },
+                        )
+                    }
                     .into());
                 }
                 policy.to_string()
@@ -724,6 +743,17 @@ fn parameter_combination_refusal(
     // key material this emulator cannot hold — rather than with a sentence of its own.
     if in_a_custom_key_store && custom_key_store_id.is_none() {
         return Some(CUSTOM_KEY_STORE_ID_REQUIRED_MESSAGE.to_string());
+    }
+    // A key whose origin is EXTERNAL is created with no material and waits for an IMPORT,
+    // so the spec has to be one KMS imports key material for
+    // (`crate::state::accepts_imported_material`); pairing one it does not with that origin
+    // states a key that could never be given material. The sentence names the two values
+    // the request gave, exactly as the key-store sentence below does.
+    if origin == crate::state::ORIGIN_EXTERNAL && !crate::state::accepts_imported_material(key_spec)
+    {
+        return Some(format!(
+            "KeySpec {key_spec} is not supported for Origin {origin}"
+        ));
     }
     if !in_a_custom_key_store {
         return None;

@@ -31,8 +31,8 @@ use aws_lc_rs::signature::{ParsedPublicKey, VerificationAlgorithm};
 use serde_json::{json, Value};
 
 use super::harness::{
-    b64, call, contains, create_key, describe, error_code, ok, router, text, tracked_last_usage,
-    unb64, REGION,
+    b64, call, contains, create_key, create_key_in, describe, error_code, key_spec_region, ok,
+    router, text, tracked_last_usage, unb64, REGION,
 };
 
 /// The longest signature the model lets this operation answer:
@@ -763,8 +763,12 @@ async fn unsupported_signature_schemes_are_not_implemented() {
 
     for (key_spec, signing_algorithm) in UNSUPPORTED_CASES {
         let label = format!("{key_spec} {signing_algorithm}");
-        let metadata = create_key(
+        // Each spec is minted where it is offered (`key_spec_region`), and the request is
+        // sent to the endpoint that holds the key.
+        let region = key_spec_region(key_spec);
+        let metadata = create_key_in(
             &router,
+            region,
             &json!({
                 "Description": label,
                 "KeySpec": key_spec,
@@ -781,7 +785,7 @@ async fn unsupported_signature_schemes_are_not_implemented() {
 
         let (status, payload) = call(
             &router,
-            REGION,
+            region,
             "Sign",
             &json!({
                 "KeyId": key_id,

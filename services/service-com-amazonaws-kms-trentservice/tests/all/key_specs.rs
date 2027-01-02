@@ -16,7 +16,8 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    b64, create_key, describe, failure, is_key_id, is_lower_hex, ok, router, text, REGION,
+    b64, create_key, create_key_in, describe, describe_in, failure, failure_in, is_key_id,
+    is_lower_hex, key_spec_region, ok, router, text, REGION,
 };
 
 /// The four per-usage algorithm lists `KeyMetadata` carries
@@ -260,7 +261,11 @@ async fn create_key_mints_every_modelled_key_spec_with_the_algorithms_it_support
             request["KeyUsage"] = json!(usage);
         }
 
-        let metadata = create_key(&router, &request).await;
+        // A spec is offered in the Regions of the partition its own documentation names
+        // (`key_spec_region`), and WHICH algorithms a key of that spec reports is about the
+        // spec rather than the endpoint, so each row is minted where its spec exists.
+        let region = key_spec_region(spec_case.key_spec);
+        let metadata = create_key_in(&router, region, &request).await;
 
         // Identity: a fresh key id, an ARN naming it in the signed Region, and the
         // state a key with KMS-generated material starts in.
@@ -277,7 +282,7 @@ async fn create_key_mints_every_modelled_key_spec_with_the_algorithms_it_support
         let arn = text(&case, &metadata, "Arn");
         assert_eq!(
             arn,
-            format!("arn:aws:kms:{REGION}:{account}:key/{key_id}"),
+            format!("arn:aws:kms:{region}:{account}:key/{key_id}"),
             "case {case}: the Arn must name the minted key id in the signed Region"
         );
         assert_eq!(
@@ -372,7 +377,7 @@ async fn create_key_mints_every_modelled_key_spec_with_the_algorithms_it_support
         // The record is persisted: every identifier form reports the same metadata.
         for identifier in [key_id.as_str(), arn.as_str()] {
             assert_eq!(
-                describe(&router, identifier).await,
+                describe_in(&router, region, identifier).await,
                 metadata,
                 "case {case}: DescribeKey({identifier}) must report what CreateKey returned"
             );
@@ -460,7 +465,10 @@ async fn create_key_refuses_a_key_usage_its_key_spec_does_not_support() {
     ];
 
     for (case, request) in cases {
-        let (status, code) = failure(&router, "CreateKey", &request).await;
+        // Each row is sent where its spec is offered (`key_spec_region`): what it asserts
+        // is the usage a spec accepts, not which Region offers the spec.
+        let region = request["KeySpec"].as_str().map_or(REGION, key_spec_region);
+        let (status, code) = failure_in(&router, region, "CreateKey", &request).await;
         assert_eq!(
             status, 400,
             "case {case}: expected HTTP 400 for a refused create, got {status} ({code})"

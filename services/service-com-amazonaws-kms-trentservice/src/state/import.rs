@@ -37,6 +37,29 @@ pub fn generates_wrapping_key(wrapping_key_spec: &str) -> bool {
     wrapping_key_size(wrapping_key_spec).is_some()
 }
 
+/// Whether a KMS key of `key_spec` is one whose key material KMS IMPORTS — the question
+/// `Origin` `EXTERNAL` asks, since such a key "is created with no key material" and waits
+/// for an import.
+///
+/// "You can import key material for a symmetric encryption KMS key, HMAC KMS key,
+/// asymmetric encryption KMS key, or asymmetric signing KMS key"
+/// (`smithy_query(query="doc",shape="GetParametersForImport")`), and what travels in an
+/// import is the key's own MATERIAL, wrapped by the wrapping key pair that operation hands
+/// out ([`unwrap_key_material`]). The lattice key pairs ([`MaterialKind::MlDsaKeyPair`],
+/// [`MaterialKind::MlKemKeyPair`]) are neither: a key of one of those specs holds its
+/// scheme's own key object rather than material an import carries, which is why the spec
+/// table distinguishes them from every other key pair.
+///
+/// `false` for a value that is no key spec at all, which names no key whose material could
+/// be imported either.
+#[must_use]
+pub fn accepts_imported_material(key_spec: &str) -> bool {
+    key_spec_profile(key_spec).is_some_and(|profile| match profile.material {
+        MaterialKind::Aes256 | MaterialKind::Hmac(_) | MaterialKind::KeyPair => true,
+        MaterialKind::MlDsaKeyPair | MaterialKind::MlKemKeyPair => false,
+    })
+}
+
 /// A freshly generated wrapping key pair of the kind `wrapping_key_spec` names: the
 /// public half as X.509 `SubjectPublicKeyInfo` DER, which is what the response carries,
 /// and the private half as PKCS#8 DER, which is what this store keeps.

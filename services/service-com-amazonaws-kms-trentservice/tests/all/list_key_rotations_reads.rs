@@ -34,8 +34,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    alias_arn, b64, create_alias, create_alias_in, create_key, describe, failure, failure_in,
-    is_lower_hex, ok, ok_in, rotate_on_demand, rotate_on_demand_in, router, text, REGION,
+    alias_arn, b64, create_alias, create_alias_in, create_key, create_key_in, describe, failure,
+    failure_in, is_lower_hex, key_spec_region, ok, ok_in, rotate_on_demand, rotate_on_demand_in,
+    router, text, REGION,
 };
 
 /// How many on-demand rotations one key allows, from
@@ -92,7 +93,13 @@ fn entries(case: &str, answer: &Value) -> Vec<Value> {
 
 /// List one key's key materials, requiring success.
 async fn list(router: &MultiServiceRouter, request: &Value) -> Value {
-    ok(router, "ListKeyRotations", request).await
+    list_in(router, REGION, request).await
+}
+
+/// [`list`], through the endpoint of `region` — which is where a key of a spec that Region
+/// offers lives (`key_spec_region`).
+async fn list_in(router: &MultiServiceRouter, region: &str, request: &Value) -> Value {
+    ok_in(router, region, "ListKeyRotations", request).await
 }
 
 /// Rotate the key `identifier` names `count` times, reporting the `KeyMaterialId` each
@@ -713,15 +720,19 @@ async fn including_all_key_material_adds_the_material_the_key_was_created_with()
     ];
     for (key_spec, key_usage) in unrotatable {
         let case = format!("{key_spec} key with usage {key_usage}");
-        let metadata = create_key(
+        // Each spec is minted where it is offered (`key_spec_region`), and the listing is
+        // read through the endpoint that holds the key.
+        let region = key_spec_region(key_spec);
+        let metadata = create_key_in(
             &router,
+            region,
             &json!({"KeySpec": key_spec, "KeyUsage": key_usage}),
         )
         .await;
         let key_id = text(&case, &metadata, "KeyId");
 
         // Such a key has simply had no rotation, which is a value and not a failure.
-        let answer = list(&router, &json!({"KeyId": key_id})).await;
+        let answer = list_in(&router, region, &json!({"KeyId": key_id})).await;
         assert_eq!(
             entries(&case, &answer),
             Vec::<Value>::new(),
@@ -733,8 +744,9 @@ async fn including_all_key_material_adds_the_material_the_key_was_created_with()
             "case {case:?}: a complete listing is not truncated, got {answer}"
         );
 
-        let (status, code) = failure(
+        let (status, code) = failure_in(
             &router,
+            region,
             "ListKeyRotations",
             &json!({"KeyId": key_id, "IncludeKeyMaterial": ALL_KEY_MATERIAL}),
         )

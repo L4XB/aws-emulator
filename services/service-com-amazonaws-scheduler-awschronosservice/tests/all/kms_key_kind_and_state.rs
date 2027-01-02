@@ -128,14 +128,10 @@ const ROWS: &[Row] = &[
         expected: Expected::RefusedAsNotSymmetric,
     },
     Row {
-        case: "an SM2 encryption key pair",
-        kind: Kind {
-            key_spec: "SM2",
-            key_usage: "ENCRYPT_DECRYPT",
-        },
-        expected: Expected::RefusedAsNotSymmetric,
-    },
-    Row {
+        // The `SM2` pair is no row: KMS offers that spec "in China Regions only"
+        // (`smithy_query(query="doc",shape="CreateKeyRequest",member="KeySpec")`), so no key
+        // of it exists at the endpoint this suite signs for — the pairs above and below
+        // cover the same kinds of key.
         case: "a key-encapsulation key pair",
         kind: Kind {
             key_spec: "ML_KEM_512",

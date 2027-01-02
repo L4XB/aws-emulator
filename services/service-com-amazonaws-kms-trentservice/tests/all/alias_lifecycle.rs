@@ -98,8 +98,8 @@ fn deletion_rows() -> Vec<(&'static str, String, Value)> {
             json!({"Description": "segments"}),
         ),
         (
-            "every permitted character class, HMAC key",
-            "alias/Mixed_Case-1:2".to_string(),
+            "every character class an alias name carries, HMAC key",
+            "alias/Mixed_Case-1_2".to_string(),
             json!({"KeySpec": "HMAC_256", "KeyUsage": "GENERATE_VERIFY_MAC"}),
         ),
         (
@@ -237,7 +237,7 @@ async fn deleting_one_alias_leaves_every_other_binding_in_place() {
 
     // Rows: the names of the first key, created in this order, and the one that is
     // removed — the middle one, so the rows before and after it are both exercised.
-    let names = ["alias/first/one", "alias/first-2", "alias/first:3"];
+    let names = ["alias/first/one", "alias/first-2", "alias/first_3"];
     for alias in names {
         create_alias(&router, alias, alias, &first_id).await;
     }
@@ -837,6 +837,12 @@ async fn list_aliases_reports_every_binding_in_creation_order_and_pages() {
         code, "ValidationException",
         "case one past the published bound: expected ValidationException, got {code}"
     );
+    // A `Marker` inside `MarkerType`'s modelled length and pattern names where to resume,
+    // and one naming no alias of this listing resumes PAST ITS END: the answer is the empty
+    // page that follows the last alias, not a refusal. The rows differ in what makes the
+    // token name nothing — text that is no token of this service, a token of another
+    // listing, and a token naming an alias this endpoint does not hold — and
+    // `tests/all/alias_listing_marker_continuation.rs` spans the rule itself.
     for (case, marker) in [
         ("not a token at all", "not-a-marker".to_string()),
         ("a token for another list", hex::encode("keys/1/whatever")),
@@ -845,14 +851,16 @@ async fn list_aliases_reports_every_binding_in_creation_order_and_pages() {
             hex::encode(format!("aliases/1/{}", alias_arn(REGION, "alias/absent"))),
         ),
     ] {
-        let (status, code) = failure(&router, "ListAliases", &json!({"Marker": marker})).await;
+        let answer = ok(&router, "ListAliases", &json!({"Marker": marker})).await;
         assert_eq!(
-            status, 400,
-            "case {case}: expected HTTP 400, got {status} ({code})"
+            listed_names(case, &answer),
+            Vec::<String>::new(),
+            "case {case}: expected the empty page past the end of the list, got {answer}"
         );
         assert_eq!(
-            code, "InvalidMarkerException",
-            "case {case}: expected InvalidMarkerException, got {code}"
+            answer["Truncated"],
+            json!(false),
+            "case {case}: the page past the end of the list is complete, got {answer}"
         );
     }
 

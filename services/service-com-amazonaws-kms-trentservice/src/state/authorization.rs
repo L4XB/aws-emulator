@@ -1478,12 +1478,13 @@ fn identity_name<'a>(resource: &'a str, resource_type: &str) -> Option<&'a str> 
 /// The role name an STS assumed-role session ARN names.
 ///
 /// `sts:AssumeRole` reports the session as
-/// `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`, so the role
-/// is the first segment after `assumed-role/`.
+/// `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`, and WHICH role
+/// that is, is the tree's ONE reading of that form
+/// (`::service_common::iam_role::assumed_role_session_role_name`): a session is read the same
+/// way here, where the records of the account behind it are consulted, and wherever a call
+/// made under one is authorized.
 fn assumed_role_name(arn: &str) -> Option<&str> {
-    let resource = arn_resource(arn, "sts")?;
-    let name = resource.strip_prefix("assumed-role/")?.split('/').next()?;
-    (!name.is_empty()).then_some(name)
+    ::service_common::iam_role::assumed_role_session_role_name(arn)
 }
 
 /// The user name an IAM user ARN names: the LAST segment of `user/<path…>/<name>`, since

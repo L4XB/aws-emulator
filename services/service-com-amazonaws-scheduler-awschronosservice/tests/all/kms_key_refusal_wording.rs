@@ -115,8 +115,12 @@ const ROWS: &[Row] = &[
         refusal: Refusal::Asymmetric,
     },
     Row {
-        case: "an SM2 encryption key pair named through an alias",
-        key_spec: "SM2",
+        // An RSA pair named through an ALIAS, which is what this row varies: KMS offers the
+        // `SM2` spec "in China Regions only"
+        // (`smithy_query(query="doc",shape="CreateKeyRequest",member="KeySpec")`), so no key
+        // of it exists at the endpoint this suite signs for.
+        case: "an asymmetric encryption key pair named through an alias",
+        key_spec: "RSA_3072",
         key_usage: "ENCRYPT_DECRYPT",
         moved_by: None,
         form: Form::AliasArn,

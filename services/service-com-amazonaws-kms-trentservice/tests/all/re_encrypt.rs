@@ -22,9 +22,9 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    b64, call, contains, create_alias, create_key, describe, error_code, failure, iam_user,
-    is_lower_hex, ok, ok_as, refused_as, rotate_on_demand, router, router_with_identity_services,
-    text, unb64, REGION,
+    b64, call, contains, create_alias, create_key, create_key_in, describe, error_code, failure,
+    failure_in, iam_user, is_lower_hex, key_spec_region, ok, ok_as, ok_in, refused_as,
+    rotate_on_demand, router, router_with_identity_services, text, unb64, REGION,
 };
 
 /// The operation under test.
@@ -562,12 +562,6 @@ async fn a_request_re_encrypt_cannot_serve_is_refused_and_produces_nothing() {
     )
     .await;
     let asymmetric_id = text("setup", &asymmetric, "KeyId");
-    let sm2 = create_key(
-        &router,
-        &json!({"KeySpec": "SM2", "KeyUsage": "ENCRYPT_DECRYPT"}),
-    )
-    .await;
-    let sm2_id = text("setup", &sm2, "KeyId");
 
     let bytes = plaintext(64);
     let sealed = encrypt(&router, "setup", &source_id, &bytes, &[("k", "v")]).await;
@@ -763,17 +757,6 @@ async fn a_request_re_encrypt_cannot_serve_is_refused_and_produces_nothing() {
             400,
             "InvalidKeyUsageException",
         ),
-        (
-            // SM2PKE is the one encryption scheme no library reachable from here
-            // performs, so the request is reported as not implemented rather than
-            // answered with a ciphertext another scheme produced.
-            "an SM2 destination key, whose encryption scheme is not implemented",
-            json!({"CiphertextBlob": blob, "DestinationKeyId": sm2_id,
-                   "DestinationEncryptionAlgorithm": "SM2PKE",
-                   "SourceEncryptionContext": context(&[("k", "v")])}),
-            501,
-            "NotImplemented",
-        ),
     ];
 
     for (case, body, expected_status, expected_code) in cases {
@@ -787,6 +770,47 @@ async fn a_request_re_encrypt_cannot_serve_is_refused_and_produces_nothing() {
             "case {case:?}: expected {expected_code}, got {code}"
         );
     }
+
+    // SM2PKE is the one encryption scheme no library reachable from here performs, so the
+    // request is reported as not implemented rather than answered with a ciphertext another
+    // scheme produced. An SM2 key lives in the Regions that offer that spec
+    // (`key_spec_region`), and a re-encrypt names a destination key of the endpoint it is
+    // sent to, so both halves of this one are that Region's.
+    let sm2_region = key_spec_region("SM2");
+    let sm2_source = create_key_in(&router, sm2_region, &json!({"Description": "sm2 source"})).await;
+    let sm2_source_id = text("setup", &sm2_source, "KeyId");
+    let sm2_blob = b64(&unb64(
+        "setup",
+        &ok_in(
+            &router,
+            sm2_region,
+            "Encrypt",
+            &json!({"KeyId": &sm2_source_id, "Plaintext": b64(&bytes)}),
+        )
+        .await,
+        "CiphertextBlob",
+    ));
+    let sm2 = create_key_in(
+        &router,
+        sm2_region,
+        &json!({"KeySpec": "SM2", "KeyUsage": "ENCRYPT_DECRYPT"}),
+    )
+    .await;
+    let sm2_id = text("setup", &sm2, "KeyId");
+    let (status, code) = failure_in(
+        &router,
+        sm2_region,
+        OPERATION,
+        &json!({"CiphertextBlob": sm2_blob, "DestinationKeyId": sm2_id,
+                "DestinationEncryptionAlgorithm": "SM2PKE"}),
+    )
+    .await;
+    assert_eq!(
+        (status, code.as_str()),
+        (501, "NotImplemented"),
+        "case an SM2 destination key: expected the not-implemented signal, got {status} \
+         ({code})"
+    );
 
     // The refusal for a ciphertext pinned to the wrong KMS key is FIXED text: it names
     // neither the key the request gave nor the key that sealed the ciphertext, which a

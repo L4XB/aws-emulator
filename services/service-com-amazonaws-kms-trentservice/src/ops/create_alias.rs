@@ -225,18 +225,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let mut state = state.lock();
 
-        // The alias name's character set and its 1..256 length are modelled, so what
-        // is left to judge is the three rules the model cannot express: the required
-        // `alias/` prefix, a name after it, and the `alias/aws/` prefix reserved for
-        // AWS managed keys. KMS answers each with its own error code, because they are
-        // different kinds of refusal: a value that is not an alias name at all is a
-        // malformed request (`ValidationException`, the synthetic 400 — this operation
-        // models no client-input error), a prefix with no name after it is the
-        // modelled `InvalidAliasNameException` ("the specified alias name is not
-        // valid"), and the reserved namespace is not the caller's to take at all,
-        // which KMS reports as an authorization fault (`NotAuthorizedException`, a
-        // code this model declares nowhere). A client telling a reserved-namespace
-        // attempt from a malformed name branches on exactly that code.
+        // The alias name's 1..256 length and `AliasNameType`'s character set are
+        // modelled, so what is left to judge is the four rules the model cannot
+        // express: the required `alias/` prefix, a name after it, the narrower set of
+        // characters the member's own sentence admits (the modelled pattern also
+        // admits `:`), and the `alias/aws/` prefix reserved for AWS managed keys. KMS
+        // answers each with its own error code, because they are different kinds of
+        // refusal: a value that is not an alias name at all — one without the prefix,
+        // and one carrying a character an alias name does not carry — is a malformed
+        // request (`ValidationException`, the synthetic 400: this operation models no
+        // client-input error), a prefix with no name after it is the modelled
+        // `InvalidAliasNameException` ("the specified alias name is not valid"), and
+        // the reserved namespace is not the caller's to take at all, which KMS reports
+        // as an authorization fault (`NotAuthorizedException`, a code this model
+        // declares nowhere). A client telling a reserved-namespace attempt from a
+        // malformed name branches on exactly that code.
         //
         // The first two are judgements on the VALUE — the request is malformed whatever it
         // names — so they are made before anything is resolved, and a request whose target
@@ -248,9 +251,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let reserved_namespace = match crate::state::validate_alias_name(&input.alias_name) {
             Ok(()) => None,
             Err(refusal) => {
-                let message = refusal.message();
+                let message = refusal.message(&input.alias_name);
                 match refusal {
-                    crate::state::AliasNameRefusal::MissingPrefix => {
+                    crate::state::AliasNameRefusal::MissingPrefix
+                    | crate::state::AliasNameRefusal::UnsupportedCharacter => {
                         return Err(crate::scaffolded::Scaffolded::validation(message));
                     }
                     crate::state::AliasNameRefusal::EmptyName => {

@@ -149,12 +149,10 @@ fn key_kinds() -> Vec<KeyKind> {
             symmetric: false,
         },
         KeyKind {
-            case: "an SM2 pair for encryption",
-            key_spec: "SM2",
-            key_usage: Some("ENCRYPT_DECRYPT"),
-            symmetric: false,
-        },
-        KeyKind {
+            // The `SM2` pair is no row: KMS offers that spec "in China Regions only"
+            // (`smithy_query(query="doc",shape="CreateKeyRequest",member="KeySpec")`), so no
+            // key of it exists at the endpoint this suite signs for — the pairs above cover
+            // the same kind of key.
             case: "an HMAC key",
             key_spec: "HMAC_256",
             key_usage: Some("GENERATE_VERIFY_MAC"),

@@ -107,11 +107,11 @@ fn rows() -> Vec<Row> {
             accepted: false,
         },
         Row {
-            case: "an SM2 key pair for encryption and decryption",
-            create_key: json!({ "KeySpec": "SM2", "KeyUsage": "ENCRYPT_DECRYPT" }),
-            accepted: false,
-        },
-        Row {
+            // The `SM2` pair is no row: KMS offers that spec "in China Regions only"
+            // (`smithy_query(query="doc",shape="CreateKeyRequest",member="KeySpec")`), so no
+            // key of it exists at the endpoint this suite signs for — the key pairs above
+            // cover the same kind of key.
+            //
             // An HMAC key's material is symmetric, and it still encrypts nothing: its usage
             // is generating and verifying message authentication codes.
             case: "an HMAC key for generating and verifying MACs",

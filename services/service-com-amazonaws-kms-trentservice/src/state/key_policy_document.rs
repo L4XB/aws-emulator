@@ -106,14 +106,16 @@ pub const MAX_KEY_POLICY_CHARACTERS: usize = 32 * 1024;
 /// document every other emulated service that attaches a resource policy reads — with the
 /// ONE clause KMS's own documentation exempts left out, below.
 ///
-/// What it deliberately does NOT refuse is a statement missing `Action` or
-/// `Resource`: "if either of the required `Resource` or `Action` elements are
-/// missing from a key policy statement, the policy statement has no effect … but the
-/// `PutKeyPolicy` API request succeeds, even though the policy statement is
-/// ineffective" (same doc). The policy-lockout safety check is the OTHER half of
-/// judging a document and is [`authorization::permits_policy_management`]; both are
-/// reached through [`judge_key_policy`], which every operation that attaches a key
-/// policy calls.
+/// What it deliberately does NOT refuse is a statement missing `Action`: "if either of
+/// the required `Resource` or `Action` elements are missing from a key policy statement,
+/// the policy statement has no effect … but the `PutKeyPolicy` API request succeeds, even
+/// though the policy statement is ineffective" (same doc). A statement naming no
+/// `Resource` IS refused, but by its own reading ([`missing_required_element`]), because
+/// that refusal NAMES the element the statement left out rather than answering the opaque
+/// verdict this function's callers answer. The policy-lockout safety check is the OTHER
+/// half of judging a document and is [`authorization::permits_policy_management`]; all of
+/// them are reached through [`judge_key_policy`], which every operation that attaches a
+/// key policy calls.
 ///
 /// This answers WHICH documents are refused and nothing about why: the refusal carries
 /// no message (see [`KeyPolicyRefusal`]), so there is no sentence to word here.
@@ -295,16 +297,41 @@ pub async fn resolve_key_policy_principals(
         if answers_for_itself(caller, &principal) {
             continue;
         }
+        // An STS SESSION of a role exists only as long as the role it is a session of, so
+        // what IAM says about that ROLE is what answers for the session
+        // ([`role_of_session`]); every other value is asked about as it was written.
+        let asked = role_of_session(&principal).unwrap_or_else(|| principal.clone());
         // IAM holds an entity under a name and a path, so the right name under another path
         // names no identity this account holds either: both answers that are not `Resolved`
         // are the one refusal.
-        if ::service_common::iam_principal::resolve_identity(ctx, region, &principal).await
+        if ::service_common::iam_principal::resolve_identity(ctx, region, &asked).await
             != ::service_common::iam_principal::IdentityAnswer::Resolved
         {
             return PolicyPrincipals::OneIsAbsent;
         }
     }
     PolicyPrincipals::AllResolve
+}
+
+/// The IAM ROLE ARN an STS assumed-role session ARN of this account is a session of, or
+/// `None` for every other value.
+///
+/// `sts:AssumeRole` reports a session as
+/// `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`, and the session
+/// is the role's: IAM holds the ROLE, and nothing of the session outlives it. So a key policy
+/// naming a session is resolved through the role's own record — the same record an ARN naming
+/// that role directly is resolved through — and a session of a role the account does not hold
+/// names nobody, exactly as the role's own ARN would.
+///
+/// WHICH role a session ARN names is the tree's ONE reading of that form
+/// (`::service_common::iam_role::assumed_role_session_role_name`), so this service cannot come
+/// to read a session differently from the services that authorize a call made under one; `None`
+/// for every value that reading answers it for — a value that is no STS session ARN of this
+/// account, one carrying a Region, and one naming no role or no session.
+#[must_use]
+fn role_of_session(principal: &str) -> Option<String> {
+    let role_name = ::service_common::iam_role::assumed_role_session_role_name(principal)?;
+    Some(::engine::emulator_arn("iam", "", &format!("role/{role_name}")))
 }
 
 /// Whether `principal` is a value no ask of IAM decides: the CALLING principal, or a role
@@ -323,9 +350,12 @@ fn answers_for_itself(caller: &authorization::Caller, principal: &str) -> bool {
     )
 }
 
-/// Why KMS will not attach a key policy document a request carried. Both classes are
+/// Why KMS will not attach a key policy document a request carried. All but one class are
 /// the modelled `MalformedPolicyDocumentException` ("the specified policy is not
-/// syntactically or semantically correct") and differ only in the message they carry.
+/// syntactically or semantically correct") and differ only in the message they carry; a
+/// value written as an ARN that names no identity is the modelled `InvalidArnException`
+/// instead ([`Self::InvalidPolicyArn`]), which is why the classification is what each
+/// operation maps onto its own error channel rather than one error shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyPolicyRefusal {
     /// The document is not one KMS accepts ([`is_well_formed_key_policy`]).
@@ -342,6 +372,14 @@ pub enum KeyPolicyRefusal {
     /// The document names an identity this account does not hold
     /// ([`resolve_key_policy_principals`]): [`INVALID_PRINCIPALS_MESSAGE`].
     AbsentPrincipal,
+    /// A principal element of the document names a value written as an ARN that is no
+    /// identity ARN a policy can grant to ([`invalid_policy_arn`]):
+    /// [`INVALID_POLICY_ARN_MESSAGE`], answered as the modelled `InvalidArnException`.
+    InvalidPolicyArn,
+    /// A statement of the document declares none of the policy elements that name the
+    /// resource the statement is about ([`missing_required_element`]): the refusal names
+    /// the element that is missing.
+    MissingRequiredElement(&'static str),
 }
 
 impl KeyPolicyRefusal {
@@ -352,8 +390,89 @@ impl KeyPolicyRefusal {
             Self::Malformed => None,
             Self::Lockout => Some(POLICY_LOCKOUT_MESSAGE.to_string()),
             Self::AbsentPrincipal => Some(INVALID_PRINCIPALS_MESSAGE.to_string()),
+            Self::InvalidPolicyArn => Some(INVALID_POLICY_ARN_MESSAGE.to_string()),
+            Self::MissingRequiredElement(element) => {
+                Some(format!("{MISSING_REQUIRED_FIELD_PREFIX}{element}"))
+            }
         }
     }
+
+    /// Whether this refusal is the one KMS answers as `InvalidArnException` rather than as
+    /// `MalformedPolicyDocumentException`: what the document got wrong is an ARN it names,
+    /// not the policy it states. Every operation that attaches a key policy reads it, so
+    /// none of them can put one of the two classes on the other's error shape.
+    #[must_use]
+    pub fn names_an_invalid_arn(self) -> bool {
+        self == Self::InvalidPolicyArn
+    }
+}
+
+/// How KMS words the refusal of a key policy naming a value that is written as an ARN and
+/// is no identity ARN: entirely FIXED text, naming neither the value nor the statement that
+/// carried it — exactly as [`INVALID_PRINCIPALS_MESSAGE`] names neither.
+pub const INVALID_POLICY_ARN_MESSAGE: &str = "An ARN in the specified key policy is invalid.";
+
+/// How KMS words the refusal of a key policy statement that declares none of the elements
+/// the policy language requires of it: "Missing required field `<Element>`", the policy
+/// reader's own sentence. FIXED text plus the NAME of the element that is missing, which
+/// the reader takes from the document it read — never a value of the request.
+const MISSING_REQUIRED_FIELD_PREFIX: &str = "Missing required field ";
+
+/// The elements one statement names the resources its grant is about in: `Resource`, and
+/// its negation `NotResource` (`::service_common::iam_policy::STATEMENT_ELEMENTS`). A
+/// statement naming them in neither names no resource at all.
+const RESOURCE_ELEMENTS: [&str; 2] = ["Resource", "NotResource"];
+
+/// Which element the first statement of `policy` that leaves one out declares none of, or
+/// `None` when every statement declares each of them.
+///
+/// "`Resource` — In a key policy, the value of the `Resource` element is `*`, which means
+/// 'this KMS key'"
+/// (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")` points at the
+/// key policy reference): the element is a REQUIRED part of a statement, so a statement
+/// that declares neither it nor its negation is a document the policy reader rejects,
+/// naming the element it could not find. Read per statement, because the requirement is
+/// one each statement carries.
+///
+/// The requirement is stated here in terms of the ELEMENT rather than of any one document,
+/// so a second required element is one more row of [`RESOURCE_ELEMENTS`]'s kind rather
+/// than a second reading of a policy.
+fn missing_required_element(policy: &str) -> Option<&'static str> {
+    let document = ::serde_json::from_str::<::serde_json::Value>(policy).ok()?;
+    ::service_common::iam_policy::statements(&document)
+        .into_iter()
+        .find_map(|statement| {
+            RESOURCE_ELEMENTS
+                .iter()
+                .all(|element| statement.get(*element).is_none())
+                .then_some(RESOURCE_ELEMENTS[0])
+        })
+}
+
+/// Whether some principal element of `policy` names a value that is written as an ARN and
+/// is no identity ARN a policy can grant to.
+///
+/// "The principals in the key policy must exist and be visible to KMS"
+/// (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")`) is asked of
+/// what a statement NAMES, and an ARN is the one principal spelling that names a resource:
+/// the identity ARNs a policy grants to are an account's root, an IAM user or role and an
+/// STS session of one (`::service_common::arn::is_iam_principal_arn`, the tree's one reading
+/// of that form), so an ARN of any other kind — another resource type of IAM's, a group's,
+/// one carrying a Region or a wildcard, one whose account field is no account id — is not an
+/// ARN KMS can resolve to anybody. Every principal spelling that is NOT an ARN is left to
+/// the readings beside this one: the wildcard, an account by its id, a service principal, a
+/// canonical user and a web-identity provider name no resource.
+///
+/// The refusal's sentence echoes nothing of the document ([`INVALID_POLICY_ARN_MESSAGE`]),
+/// so only WHETHER one is there is answered here.
+#[must_use]
+fn invalid_policy_arn(policy: &str) -> bool {
+    ::service_common::iam_policy_principals::policy_principals(policy)
+        .iter()
+        .any(|principal| {
+            principal.starts_with(::service_common::iam_policy::ARN_PREFIX)
+                && !::service_common::arn::is_iam_principal_arn(principal)
+        })
 }
 
 /// Whether `policy` is a document this request may attach to the key `key_arn`, judged
@@ -393,6 +512,22 @@ pub fn judge_key_policy(
 ) -> Result<(), KeyPolicyRefusal> {
     if !is_well_formed_key_policy(policy) {
         return Err(KeyPolicyRefusal::Malformed);
+    }
+    // Which ELEMENT a statement left out, for the elements the refusal names — read
+    // before the safety check below, because naming a missing element is an account of
+    // the document's TEXT and the safety check is a verdict about the grant a document
+    // KMS has finished reading states.
+    if let Some(element) = missing_required_element(policy) {
+        return Err(KeyPolicyRefusal::MissingRequiredElement(element));
+    }
+    // WHICH ARNs each statement names, read from the document's text: an ARN that is no
+    // identity ARN names nobody, which is read BEFORE the safety check below for the same
+    // reason the missing element is — a verdict about the grant a document states is
+    // reached only on a document KMS has finished reading — and before the principal
+    // resolution below, because an ARN KMS cannot read is not an identity the account
+    // holds or fails to hold.
+    if invalid_policy_arn(policy) {
+        return Err(KeyPolicyRefusal::InvalidPolicyArn);
     }
     // The lockout check reads the document as the KEY WILL HOLD IT
     // ([`attached_key_policy`]), not as the request laid it out: the `Policy` member

@@ -446,11 +446,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.bypass_policy_lockout_safety_check,
                     principals,
                 ) {
-                    return Err(ReplicateKeyErrorModeled::MalformedPolicyDocumentException(
-                        MalformedPolicyDocumentException {
-                            message: refusal.message(),
-                        },
-                    )
+                    // What the document got wrong decides the error SHAPE, exactly as it
+                    // does wherever a key policy is attached: an ARN it names that is no
+                    // identity ARN is the modelled `InvalidArnException`, and everything
+                    // else about the policy it states is the modelled
+                    // `MalformedPolicyDocumentException`
+                    // (`crate::state::KeyPolicyRefusal::names_an_invalid_arn`).
+                    let message = refusal.message();
+                    return Err(if refusal.names_an_invalid_arn() {
+                        ReplicateKeyErrorModeled::InvalidArnException(InvalidArnException {
+                            message,
+                        })
+                    } else {
+                        ReplicateKeyErrorModeled::MalformedPolicyDocumentException(
+                            MalformedPolicyDocumentException { message },
+                        )
+                    }
                     .into());
                 }
                 policy.to_string()

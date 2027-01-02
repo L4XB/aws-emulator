@@ -252,12 +252,14 @@ async fn listed_part_numbers(
 /// The specs and usages are `smithy_query(query="shape",shape="KeySpec")` and
 /// `smithy_query(query="shape",shape="KeyUsageType")` values, each paired with a usage that
 /// spec supports (the key spec reference the `KeySpec` doc links): every family of key KMS
-/// mints that is not a symmetric encryption key — RSA and SM2 key pairs for encryption, an
+/// mints that is not a symmetric encryption key — an RSA key pair for encryption, an
 /// elliptic curve pair for signing, one for key agreement, an HMAC key, and an ML-KEM pair
-/// for key encapsulation.
-const WRONG_KIND_ROWS: [(&str, &str, &str); 6] = [
+/// for key encapsulation. The `SM2` pair is no row: KMS offers that spec "in China Regions
+/// only" (`smithy_query(query="doc",shape="CreateKeyRequest",member="KeySpec")`), so no key
+/// of it exists at the endpoint this suite signs for — the RSA pair covers the same kind of
+/// key.
+const WRONG_KIND_ROWS: [(&str, &str, &str); 5] = [
     ("an RSA key pair for encryption", "RSA_2048", "ENCRYPT_DECRYPT"),
-    ("an SM2 key pair for encryption", "SM2", "ENCRYPT_DECRYPT"),
     (
         "an elliptic curve key pair for signing",
         "ECC_NIST_P384",

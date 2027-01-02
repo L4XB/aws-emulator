@@ -21,8 +21,8 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    b64, call, create_key, describe, error_code, is_lower_hex, ok, rotate_on_demand, router, text,
-    unb64,
+    b64, call, create_key, create_key_in, describe, describe_in, error_code, is_lower_hex,
+    key_spec_region, ok, rotate_on_demand, router, text, unb64,
 };
 
 /// The members of `KeyMetadata` that a key-material rotation must leave exactly as
@@ -275,15 +275,19 @@ async fn rotation_is_refused_outside_an_enabled_symmetric_encryption_key() {
     ];
     for (key_spec, key_usage) in other_kinds {
         let case = format!("{key_spec} key with usage {key_usage}");
-        let created = create_key(
+        // Each spec is minted where it is offered (`key_spec_region`), and the refusal is
+        // asked through the endpoint that holds the key.
+        let region = key_spec_region(key_spec);
+        let created = create_key_in(
             &router,
+            region,
             &json!({"KeySpec": key_spec, "KeyUsage": key_usage}),
         )
         .await;
         let key_id = text(&case, &created, "KeyId");
         let (status, payload) = call(
             &router,
-            super::harness::REGION,
+            region,
             "RotateKeyOnDemand",
             &json!({"KeyId": key_id}),
         )
@@ -297,7 +301,7 @@ async fn rotation_is_refused_outside_an_enabled_symmetric_encryption_key() {
             code, "UnsupportedOperationException",
             "case {case:?}: expected UnsupportedOperationException, got {code:?} in {payload}"
         );
-        let after = describe(&router, &key_id).await;
+        let after = describe_in(&router, region, &key_id).await;
         assert_eq!(
             after, created,
             "case {case:?}: a refused rotation must persist nothing, got {after}"

@@ -33,8 +33,8 @@ use aws_lc_rs::digest;
 use serde_json::{json, Value};
 
 use super::harness::{
-    alias_arn, b64, call, create_alias, create_key, describe, error_code, ok, refused, router,
-    text, tracked_last_usage, unb64, REGION,
+    alias_arn, b64, call, create_alias, create_key, create_key_in, describe, error_code,
+    key_spec_region, ok, refused, router, text, tracked_last_usage, unb64, REGION,
 };
 use super::signatures::{hash_of, message_of, DIGEST, PRE_HASH, RAW};
 
@@ -993,8 +993,12 @@ async fn unverifiable_schemes_are_not_implemented() {
 
     for (key_spec, signing_algorithm) in UNVERIFIABLE_CASES {
         let label = format!("{key_spec} {signing_algorithm}");
-        let metadata = create_key(
+        // Each spec is minted where it is offered (`key_spec_region`), and the request is
+        // sent to the endpoint that holds the key.
+        let region = key_spec_region(key_spec);
+        let metadata = create_key_in(
             &router,
+            region,
             &json!({
                 "Description": label,
                 "KeySpec": key_spec,
@@ -1012,7 +1016,7 @@ async fn unverifiable_schemes_are_not_implemented() {
 
         let (status, payload) = call(
             &router,
-            REGION,
+            region,
             "Verify",
             &json!({
                 "KeyId": key_id,

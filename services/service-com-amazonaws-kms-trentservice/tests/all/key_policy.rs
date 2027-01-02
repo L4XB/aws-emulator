@@ -12,12 +12,14 @@
 //!   reports a key policy in (the exact text of that layout is pinned, document by
 //!   document, in [`super::read_projection_fidelity`]); a key's policy is its own.
 //! * **R2** — a key policy document is accepted exactly when it is an IAM JSON policy
-//!   document whose every statement has an `Effect` of `Allow` or `Deny` and names one
-//!   or more principals; anything else is a `MalformedPolicyDocumentException` and
-//!   persists nothing. A statement missing `Action` or `Resource` is ACCEPTED, because
-//!   "the `PutKeyPolicy` API request succeeds, even though the policy statement is
-//!   ineffective"
-//!   (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")`).
+//!   document whose every statement has an `Effect` of `Allow` or `Deny`, names one or more
+//!   principals and declares the `Resource` its grant is about; anything else is a
+//!   `MalformedPolicyDocumentException` and persists nothing. A statement missing `Action`
+//!   alone is ACCEPTED, because "the `PutKeyPolicy` API request succeeds, even though the
+//!   policy statement is ineffective"
+//!   (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")`); a statement
+//!   declaring no resource at all is refused naming the element it left out, which
+//!   [`super::key_policy_statement_elements`] spans.
 //! * **R3** — `default` is the only key policy name KMS serves a policy under, so a
 //!   request naming any other is refused as malformed (`ValidationException`) on both the
 //!   read and the write.
@@ -266,9 +268,10 @@ async fn put_key_policy_replaces_the_document_get_key_policy_serves() {
             None,
         ),
         (
-            "a statement with no Action and no Resource, which AWS accepts as ineffective",
+            "a statement with no Action, which AWS accepts as ineffective",
             json!({"Version": "2012-10-17",
-                   "Statement": [{"Effect": "Allow", "Principal": {"AWS": root}}]})
+                   "Statement": [{"Effect": "Allow", "Principal": {"AWS": root},
+                                  "Resource": "*"}]})
             .to_string(),
             None,
         ),

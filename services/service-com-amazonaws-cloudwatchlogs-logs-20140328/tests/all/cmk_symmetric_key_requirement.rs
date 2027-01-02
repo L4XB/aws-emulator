@@ -25,6 +25,11 @@
 //! than encryption. Each row is driven through all three places a `kmsKeyId` binds log data to
 //! a key: `CreateLogGroup`, `AssociateKmsKey` for a log group, and `AssociateKmsKey` for the
 //! account's query results.
+//!
+//! The `SM2` key pair is no row: KMS offers that spec "in China Regions only"
+//! (`smithy_query(query="doc",shape="CreateKeyRequest",member="KeySpec")`), so no key of it
+//! exists at the endpoint this suite signs for and a client of this Region can name none — the
+//! key pairs above cover the same kind of key.
 
 use serde_json::{json, Value};
 
@@ -62,7 +67,7 @@ struct Row {
 /// `services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json`
 /// — so a row names a kind of key KMS really mints rather than a string this suite invented.
 /// `RSA_2048` stands for the RSA family (`RSA_3072` and `RSA_4096` are the same kind of key: a
-/// key pair), and the elliptic-curve, HMAC and SM2 rows are kinds no RSA row covers.
+/// key pair), and the elliptic-curve and HMAC rows are kinds no RSA row covers.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -93,12 +98,6 @@ fn rows() -> Vec<Row> {
             case: "an elliptic curve key pair for deriving shared secrets",
             key_spec: "ECC_NIST_P384",
             key_usage: "KEY_AGREEMENT",
-            usable: false,
-        },
-        Row {
-            case: "an SM2 key pair for encryption and decryption",
-            key_spec: "SM2",
-            key_usage: "ENCRYPT_DECRYPT",
             usable: false,
         },
         Row {

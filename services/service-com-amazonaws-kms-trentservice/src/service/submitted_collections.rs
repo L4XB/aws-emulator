@@ -212,14 +212,16 @@ where
         req: &'r RtRequest,
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
-        Box::pin(async move {
-            // The whole refusal is decided — and every borrow of the service it is decided
-            // through taken and dropped — BEFORE the await below.
-            if let Some(refused) = quoting_refusal::<Op>(svc, req) {
-                return refused;
-            }
-            self.operation.run(svc, req, ctx).await
-        })
+        // The whole refusal is decided — and every borrow of the service it is decided
+        // through taken and dropped — as the run is ENTERED, before any future exists: the
+        // deciding awaits nothing, and a request this layer does not refuse is handed the
+        // wrapped operation's own future untouched. A wrapper that adds no future of its
+        // own adds no state machine per operation to every binary these operations are
+        // linked into.
+        if let Some(refused) = quoting_refusal::<Op>(svc, req) {
+            return ::service_common::served_future::answered(refused);
+        }
+        self.operation.run(svc, req, ctx)
     }
 
     /// The wrapped operation's modelled auth schemes: wrapping an operation must not change

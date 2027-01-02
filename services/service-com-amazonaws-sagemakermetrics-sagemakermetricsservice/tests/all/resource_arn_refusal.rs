@@ -413,13 +413,13 @@ async fn other_constraint_violations_are_not_this_refusal() {
     // refusal's sentence.
     let cases: Vec<(&str, &str, &str, Value, u16)> = vec![
         (
-            // MetricQueryList is modelled @length 1..100; a get stating a batch below that
-            // minimum is the boundary's own constraint refusal.
+            // The queries a get answers read their EMPTY form as stating no query to answer,
+            // so a get stating an empty batch earns the envelope's nothing-to-answer refusal.
             "empty-metric-queries",
             "POST",
             "/BatchGetMetrics",
             json!({ "MetricQueries": [] }),
-            400,
+            500,
         ),
         (
             // MetricStatistic enumerates no `Median`: the query names no statistic this

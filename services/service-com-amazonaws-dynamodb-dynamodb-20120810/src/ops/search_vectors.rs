@@ -670,9 +670,11 @@ fn check_partition_condition(
         };
         return Err(crate::state::RequestError::Validation(message.to_string()));
     }
-    // WHERE and HOW the element is named is asked first: a condition that names it twice
-    // under an `OR` has misplaced it as well, and the placement is the defect that explains
-    // the other.
+    // WHERE and HOW the element is named decides nothing about the SENTENCE: a reference under an
+    // `OR` or a `NOT`, one read with a comparator that admits a range or a set, and one read
+    // through a function are each a comparator this member does not accept, and all of them are
+    // refused in the one sentence AWS states for that class
+    // ([`INVALID_PARTITION_COMPARATOR_MESSAGE`]).
     if naming.iter().any(|reference| {
         !reference.conjunctive || reference.read != crate::state::AttributeRead::Equality
     }) {

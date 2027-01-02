@@ -3,12 +3,11 @@
 //! The element a SAML provider's KEY HASHES travel under, end to end over the awsQuery wire.
 //!
 //! RULE: the key hashes a read of a SAML provider reports are carried under the element IAM
-//! names them by — `SAMLKeyHashes` inside `GetSAMLProviderResult`, one `<member>` per identity
+//! names them by — `SAMLKeyHash` inside `GetSAMLProviderResult`, one `<member>` per identity
 //! provider issuer, each pairing that issuer's `IssuerURL` with a `KeyHashes` list of one
-//! digest per signing key — and never under the legacy `SAMLKeyHash` spelling, which no client
-//! reads. On the awsQuery wire the element name IS the member a client addresses, so
-//! a relying party that pins the IdP's signing material, or verifies a rotation by the hash
-//! changing, finds the hashes only when the element is the one IAM serves. The pairing
+//! digest per signing key. On the awsQuery wire the element name IS the member a client
+//! addresses, so a relying party that pins the IdP's signing material, or verifies a rotation by
+//! the hash changing, finds the hashes only when the element is the one IAM serves. The pairing
 //! itself is derived from the STORED metadata document, so it follows the document a create
 //! or an update left behind.
 //!
@@ -31,15 +30,17 @@ use crate::saml_provider_listing::split_element;
 use crate::saml_provider_metadata::{DocumentForm, PublishedKey, metadata_document, signing_key};
 use crate::user_lifecycle::{call, element, elements, router};
 
-/// The element IAM carries a SAML provider's key hashes under: the member the model declares
-/// for them, which carries no `@xmlName` (`smithy_query(query="shape",
-/// shape="GetSAMLProviderResponse")`), so the element is the member's own name — and the
-/// element the recorded response carries them under.
-const KEY_HASH_ELEMENT: &str = "SAMLKeyHashes";
+/// The element IAM carries a SAML provider's key hashes under: the element the recorded response
+/// names them by, which is one character short of the member the model declares for them
+/// (`smithy_query(query="shape", shape="GetSAMLProviderResponse")` reports `SAMLKeyHashes` with
+/// no `@xmlName`, so the wire name is stated by the service rather than by the model — see
+/// `crate::ops::types::saml_key_hash_wire`).
+const KEY_HASH_ELEMENT: &str = "SAMLKeyHash";
 
-/// The element the hashes must NOT travel under: the legacy spelling, one character short of
-/// the member the model declares, which carries the hashes where no client looks for them.
-const LEGACY_ELEMENT: &str = "<SAMLKeyHash>";
+/// The element the hashes must NOT travel under: the member name the model spells, which is not
+/// the element IAM's own wire carries them under, so a client reading the recorded element would
+/// find nothing there.
+const LEGACY_ELEMENT: &str = "<SAMLKeyHashes>";
 
 /// One provider this suite stands up: the document it holds, and what the read must report
 /// for it.

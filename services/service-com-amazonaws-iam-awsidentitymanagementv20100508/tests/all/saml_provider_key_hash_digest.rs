@@ -183,11 +183,10 @@ async fn read_provider(router: &MultiServiceRouter, case: &str, arn: &str) -> St
 }
 
 /// The key hashes the key-hash member of a response reports, read under the element IAM
-/// names it by (`SAMLKeyHashes`, the member the model declares, see
-/// `src/ops/types/saml_key_hash_wire.rs`).
+/// names it by (`SAMLKeyHash`, see `src/ops/types/saml_key_hash_wire.rs`).
 fn reported_key_hashes(case: &str, body: &str) -> Vec<String> {
-    let Some((entries, _)) = split_element(body, "SAMLKeyHashes") else {
-        panic!("case {case:?}: the response must carry a SAMLKeyHashes element, got {body}");
+    let Some((entries, _)) = split_element(body, "SAMLKeyHash") else {
+        panic!("case {case:?}: the response must carry a SAMLKeyHash element, got {body}");
     };
     list_members(entries, "KeyHashes")
 }

@@ -132,12 +132,9 @@ const UNHANDLED: Answer = Answer {
     detail: Some(("message", "Unhandled internal failure")),
 };
 
-/// The refusal a `BatchGetMetrics` stating a batch below `MetricQueryList`'s modelled
-/// `@length` minimum earns: the boundary's constraint sentence at HTTP 400.
-const NO_QUERIES_IN_THE_BATCH: Answer = Answer {
-    status: 400,
-    detail: Some(("message", "MetricQueries must contain at least 1 item.")),
-};
+/// The refusal a `BatchGetMetrics` stating a batch holding no query earns: the empty list states
+/// no query to answer, so it earns what a get naming no queries earns ([`NO_QUERIES`]).
+const NO_QUERIES_IN_THE_BATCH: Answer = NO_QUERIES;
 
 /// A call this service serves: HTTP 200 and no sentence at all.
 const SERVED: Answer = Answer {

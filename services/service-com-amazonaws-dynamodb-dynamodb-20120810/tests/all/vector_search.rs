@@ -536,9 +536,9 @@ async fn a_search_condition_filters_by_the_index_search_schema() {
     // The other half of the rule: a condition that reads the schema the wrong way is
     // refused rather than filtered. Rows differ along HOW it is wrong — a `HASH` element
     // the condition does not name (no condition at all, and a condition that only filters),
-    // a `HASH` element named by a comparison, a range, a function or a negation rather than
-    // by one top-level equality, an `INLINE_FILTER` element ORDERED although the table does
-    // not declare it a number, and an attribute the schema does not name at all.
+    // a `HASH` element read with a comparator the member does not accept for it (an ordering, a
+    // range, a function, a negated difference), an `INLINE_FILTER` element ORDERED although the
+    // table does not declare it a number, and an attribute the schema does not name at all.
     let refusals: [(Value, Value, &str); 8] = [
         (
             Value::Null,

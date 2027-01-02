@@ -222,8 +222,8 @@ async fn a_batch_stated_below_its_modelled_minimum_refuses_the_whole_call() {
             "POST",
             "/BatchGetMetrics",
             json!({"MetricQueries": []}),
-            400,
-            Some("MetricQueries must contain at least 1 item."),
+            500,
+            None,
         ),
         (
             "get: a batch carrying one query",

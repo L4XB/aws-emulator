@@ -173,13 +173,11 @@ async fn a_call_that_carries_no_value_for_a_member_is_refused_at_the_envelope() 
         status: 500,
         detail: Some(("message", "Unhandled internal failure")),
     };
-    // `MetricQueryList` is `@length 1..100` and `RawMetricDataList` `@length 1..10`
-    // (smithy_query query="shape" shape="BatchGetMetricsRequest,BatchPutMetricsRequest"), so
-    // a stated batch of neither operation may carry nothing.
-    let no_queries_in_the_batch = Refusal {
-        status: 400,
-        detail: Some(("message", "MetricQueries must contain at least 1 item.")),
-    };
+    // `RawMetricDataList` is `@length 1..10` (smithy_query query="shape"
+    // shape="BatchPutMetricsRequest"), so a stated batch of points may not carry nothing — while
+    // the QUERIES a get answers read their EMPTY form as stating no query to answer at all, which
+    // is the refusal a get naming no queries earns.
+    let no_queries_in_the_batch = no_queries;
     let no_points_in_the_batch = Refusal {
         status: 400,
         detail: Some(("message", "MetricData must contain at least 1 item.")),

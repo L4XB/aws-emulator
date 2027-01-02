@@ -419,27 +419,40 @@ pub enum AttributeRefusal {
 ///   there is no value of that attribute left to judge — and the one change no queue admits (the
 ///   queue-type designator on a queue that carries it) last, wherever in the map either stood;
 /// * a WRITE judges the entries it is about to STORE in the order the REQUEST wrote them, so a map
-///   carrying two faults of the same step is refused for the one written first; the entries of an
-///   attribute that applies only to the FIFO kind of queue it judges after the rest, then a value
+///   carrying two faults of the same step is refused for the one written first; a value it read no
+///   FLAG in — neither of the two words such an attribute takes — it judges ahead of that walk, and
+///   the entries of an attribute that applies only to the FIFO kind of queue after it, then a value
 ///   it read and found below the attribute's smallest, and then the dead-letter policy, whose
 ///   document names the queue a link would be made to;
 /// * a CREATE judges the attribute set the queue is to be BUILT from in a fixed order and never in
-///   the request's: a value it read and found above the attribute's largest first, then text that
-///   is no number of the attribute's form, then a name it does not have for the queue, then the
-///   forms it reads no value in at all (a flag that is neither of its two words, a document that is
-///   no document), and last a value below the attribute's smallest — and inside one of those steps
-///   the attribute whose NAME comes first, as the request spelled it.
+///   the request's: a number it read and found above the attribute's largest beside a name it does
+///   not have for the queue — one step, that — then text that is no number of the attribute's form,
+///   then the forms it reads no value in at all (a flag that is neither of its two words, a document
+///   that is no document), and last a value below the attribute's smallest — and inside one of those
+///   steps the attribute whose NAME comes first, as the request spelled it;
+/// * inside one step of either walk, an attribute whose admissible values depend on ANOTHER
+///   attribute's value is judged after that attribute ([`dependency_rank`]).
 ///
 /// RECORDED: a write pairing an unreadable queue policy with an above-maximum number is answered
 /// for whichever of the two the request wrote FIRST, and the same map in the other key order for
 /// the other attribute; a write pairing a value outside a published value set with an unreadable
 /// queue policy is answered for that value, and one pairing the queue-type designator with an
 /// above-maximum number for the number; a write pairing an unreadable flag with a number below its
-/// attribute's smallest is answered for the FLAG, and one pairing the two redrive documents,
-/// neither of which reads, for the PERMISSION document; and a create pairing two above-maximum
-/// numbers is answered for the delay ahead of the visibility timeout IN EITHER KEY ORDER, where a
-/// create pairing an above-maximum number with an unreadable flag answers the NUMBER and one
-/// pairing an unrecognised name with an unreadable document answers the NAME.
+/// attribute's smallest is answered for the FLAG, one pairing an unreadable flag every queue
+/// carries with an above-maximum number for the FLAG wherever the request wrote it, and one
+/// pairing the two redrive documents, neither of which reads, for the PERMISSION document; a write
+/// giving both halves of the high-throughput pair a value outside the set each publishes is
+/// answered for the DEDUPLICATION SCOPE, the half the other depends on; and a create pairing two
+/// above-maximum numbers is answered for the delay ahead of the visibility timeout IN EITHER KEY
+/// ORDER, where a create pairing an above-maximum number with an unreadable flag answers the
+/// NUMBER, one pairing an unrecognised name with an unreadable document answers the NAME, one
+/// pairing an unrecognised name whose spelling comes FIRST with an above-maximum number answers the
+/// NAME and one whose spelling comes LAST answers the NUMBER.
+///
+/// The recordings also hold a create pairing two above-maximum numbers whose answer is neither the
+/// name that comes first nor the entry written first (the visibility timeout ahead of the receive
+/// wait), so one such map is still answered for the other of the two. It is left as it is rather
+/// than fitted to one recording.
 ///
 /// The recordings also hold maps this walk does not reproduce: two writes whose entries fall in
 /// the same steps are answered for different attributes, and a create naming an above-maximum
@@ -466,16 +479,28 @@ pub fn validate_attributes(
     on_create: bool,
     fifo: bool,
 ) -> Result<(), AttributeRefusal> {
-    let mut choice: Option<((usize, &str, usize), AttributeRefusal)> = None;
+    let mut choice: Option<(AttributePlace<'_>, AttributeRefusal)> = None;
     for (place, (name, value)) in supplied.iter().enumerate() {
         let Some((fault, refusal)) = attribute_refusal(name, value, on_create, fifo) else {
             continue;
         };
-        // Inside one step of the walk, a CREATE answers the attribute whose name comes first and
-        // a WRITE the entry the request wrote first ([`fault_stage`] is the steps).
+        // Inside one step of the walk, a CREATE answers the attribute whose NAME comes first, as
+        // the request spelled it, and a WRITE the entry the request wrote first ([`fault_stage`]
+        // is the steps) — after the one thing neither call decides by either, an attribute whose
+        // admissible values depend on another attribute's ([`dependency_rank`]).
         let rank = match on_create {
-            true => (fault_stage(fault, name, on_create), name.as_str(), 0),
-            false => (fault_stage(fault, name, on_create), "", place),
+            true => (
+                fault_stage(fault, name, on_create),
+                dependency_rank(name),
+                name.as_str(),
+                0,
+            ),
+            false => (
+                fault_stage(fault, name, on_create),
+                dependency_rank(name),
+                "",
+                place,
+            ),
         };
         if choice.as_ref().is_none_or(|(held, _)| rank < *held) {
             choice = Some((rank, refusal));
@@ -484,6 +509,33 @@ pub fn validate_attributes(
     match choice {
         Some((_, refusal)) => Err(refusal),
         None => Ok(()),
+    }
+}
+
+/// Where one faulty entry stands in the walk its call makes over the attribute map: the STEP the
+/// fault falls in ([`fault_stage`]), then what a step decides by — an attribute whose admissible
+/// values depend on another's ([`dependency_rank`]), the NAME as the request spelled it (the
+/// create's order inside a step) and the PLACE the request wrote the entry at (the write's).
+///
+/// The whole of the walk is this ordering: the map is refused for the entry whose place is
+/// smallest ([`validate_attributes`]).
+type AttributePlace<'a> = (usize, usize, &'a str, usize);
+
+/// Where in ONE step of the walk an attribute stands because of what ANOTHER attribute holds: an
+/// attribute whose admissible values are admissible only for certain values of another is read
+/// AFTER that other one, whichever order the request wrote the pair in, because its own value
+/// cannot be judged until the value it depends on has been.
+///
+/// One such pair: "The perMessageGroupId value is allowed only when the value for
+/// DeduplicationScope is messageGroup" ([`FIFO_THROUGHPUT_LIMIT`]'s own documentation,
+/// [`fifo_throughput_pair_reason`]), so the throughput limit is the dependent half and the
+/// deduplication scope is read first. RECORDED: a write giving BOTH halves a value outside the
+/// set each publishes — faults of the same step of the walk — is answered for the SCOPE, where
+/// the request wrote the limit first.
+fn dependency_rank(name: &str) -> usize {
+    match name == FIFO_THROUGHPUT_LIMIT {
+        true => 1,
+        false => 0,
     }
 }
 
@@ -498,36 +550,40 @@ pub fn validate_attributes(
 /// written.
 ///
 /// A WRITE walks the entries it is about to STORE, in the order the request wrote them: every name
-/// it does not have and every value it cannot store is judged as it reaches it. Three steps stand
-/// apart from that walk — the entries of an attribute that applies only to the FIFO kind of queue,
-/// then a value it read and found below the attribute's smallest, and then the dead-letter policy,
-/// which it judges where it judges the dead-letter LINK, after every entry judged on its own text.
+/// it does not have and every value it cannot store is judged as it reaches it. Four steps stand
+/// apart from that walk — a value it read no FLAG in, which it judges ahead of the walk; then the
+/// entries of an attribute that applies only to the FIFO kind of queue, then a value it read and
+/// found below the attribute's smallest, and then the dead-letter policy, which it judges where it
+/// judges the dead-letter LINK, after every entry judged on its own text.
 ///
-/// A CREATE walks the attribute set the queue is to be BUILT from, in a fixed order: the numbers it
-/// read and found above an attribute's largest, then text no number of the attribute's form could
-/// be read in, then the names it does not have for the queue, then the forms it read no value in at
-/// all, and last a number below an attribute's smallest.
+/// A CREATE walks the attribute set the queue is to be BUILT from, in a fixed order: a number it
+/// read and found above an attribute's largest beside a name it does not have for the queue —
+/// those two stand in ONE step, answered for the attribute whose name comes first — then text no
+/// number of the attribute's form could be read in, then the forms it read no value in at all, and
+/// last a number below an attribute's smallest.
 fn fault_stage(fault: AttributeFault, name: &str, on_create: bool) -> usize {
     let fifo_only = settable_attribute(name).is_some_and(|spec| spec.fifo_only);
     match on_create {
         true => match fault {
             AttributeFault::UnsupportedValue => 0,
-            AttributeFault::AboveMaximumValue => 1,
+            AttributeFault::AboveMaximumValue | AttributeFault::Name => 1,
             AttributeFault::UnreadableNumber => 2,
-            AttributeFault::Name => 3,
             AttributeFault::MalformedValue
             | AttributeFault::MalformedDocument
-            | AttributeFault::DeadLetterDocument => 4,
-            AttributeFault::BelowMinimumValue => 5,
-            AttributeFault::UnchangeableValue => 6,
+            | AttributeFault::DeadLetterDocument => 3,
+            AttributeFault::BelowMinimumValue => 4,
+            AttributeFault::UnchangeableValue => 5,
         },
         false => match fault {
             AttributeFault::UnsupportedValue => 0,
-            AttributeFault::BelowMinimumValue => 3,
-            AttributeFault::DeadLetterDocument => 4,
-            AttributeFault::UnchangeableValue => 5,
-            _ if fifo_only => 2,
-            _ => 1,
+            AttributeFault::BelowMinimumValue => 4,
+            AttributeFault::DeadLetterDocument => 5,
+            AttributeFault::UnchangeableValue => 6,
+            _ if fifo_only => 3,
+            // A value the service read no FLAG in — neither of the two words the attribute takes
+            // — is judged ahead of the numbers and the documents.
+            AttributeFault::MalformedValue => 1,
+            _ => 2,
         },
     }
 }

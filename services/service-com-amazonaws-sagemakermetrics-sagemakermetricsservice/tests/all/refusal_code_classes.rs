@@ -347,17 +347,17 @@ fn rows() -> Vec<Row> {
                 "MetricData must contain at least 1 item.".to_string(),
             )),
         },
+        // ... and the QUERIES a get answers are the one batch whose EMPTY form states no value
+        // of its own: a list holding no query states no query to answer, so it earns the
+        // nothing-to-answer class rather than the constraint one.
         Row {
             case: "get: a batch carrying no query",
             method: "POST",
             path: "/BatchGetMetrics",
             body: sent(json!({"MetricQueries": []})),
-            class: Class::Constraint,
-            status: 400,
-            detail: Some((
-                "message",
-                "MetricQueries must contain at least 1 item.".to_string(),
-            )),
+            class: Class::NothingToAnswer,
+            status: 500,
+            detail: None,
         },
     ]
 }

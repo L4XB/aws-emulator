@@ -406,14 +406,14 @@ pub(crate) const fn below_item_minimum(sentence: &'static str) -> Served {
     }
 }
 
-/// The two batch members of this service's inputs, each refused for stating a collection
-/// below the minimum its own list shape models (`RawMetricDataList` 1..10,
-/// `MetricQueryList` 1..100).
+/// The batch member of this service's inputs refused for stating a collection below the minimum
+/// its own list shape models (`RawMetricDataList` 1..10).
 pub(crate) const NO_POINTS_IN_THE_BATCH: Served =
     below_item_minimum("MetricData must contain at least 1 item.");
-/// See [`NO_POINTS_IN_THE_BATCH`].
-pub(crate) const NO_QUERIES_IN_THE_BATCH: Served =
-    below_item_minimum("MetricQueries must contain at least 1 item.");
+/// The other batch member — the QUERIES a get answers — reads its EMPTY form as stating no value
+/// at all: a list holding no query states no query to answer, so it earns exactly what a get
+/// naming no queries earns ([`NO_DETAIL`]).
+pub(crate) const NO_QUERIES_IN_THE_BATCH: Served = NO_DETAIL;
 /// A value whose JSON type its member's shape cannot be read from: HTTP 400 with `sentence`
 /// in the body member spelled `Message`.
 const fn unreadable(sentence: &'static str) -> Served {

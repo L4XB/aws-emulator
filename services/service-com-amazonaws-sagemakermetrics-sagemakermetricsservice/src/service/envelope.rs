@@ -49,7 +49,14 @@
 //! empty one breaks the smallest number of items its member models, while a member the
 //! request states nothing for at all ([`carries_no_value`] — absent, `null` or blank text)
 //! broke no bound, because no value of it was ever stated. So an empty batch is the
-//! boundary's constraint refusal and a `null` batch is the refusal its member earns above.
+//! boundary's constraint refusal and a `null` batch is the refusal its member earns above —
+//! for every member but the QUERIES a get answers, which is read the other way round:
+//! an empty list of them states no query to answer at all
+//! ([`empty_collection_states_no_value`]), so it earns that member's own no-value refusal and
+//! not the constraint one. Which way a member's empty collection is read is keyed to the
+//! MEMBER, like every other rule of this module, and taken from this service's recorded wire:
+//! a get stating an empty batch of queries is answered the 500 with no detail, where a put
+//! stating an empty batch of points is answered the 400 constraint sentence.
 //!
 //! Each is recorded behaviour: neither operation models any error, so the status, the
 //! member a sentence travels in and the sentence itself come from this service's recorded
@@ -185,6 +192,20 @@ fn modelled_item_minimum(member_name: &str) -> Option<usize> {
         "MetricQueries" | "MetricData" => Some(1),
         _ => None,
     }
+}
+
+/// Whether a collection the request states for `member_name` carrying NO ITEM states no value
+/// for that member rather than a collection below the smallest its member models.
+///
+/// Keyed by the MEMBER, like [`modelled_item_minimum`] and [`unset_member_refusal_for`] beside
+/// it, and taken from this service's recorded wire rather than from the model: the QUERIES a get
+/// answers are what the call is FOR, so a list holding none of them states no query to answer and
+/// the call is answered exactly as one naming no queries at all is ([`unset_member_refusal_for`]
+/// — HTTP 500 with no detail member). Every other batch member states a collection by stating
+/// one, and an empty collection of it is judged against that member's modelled minimum
+/// ([`below_item_minimum`]).
+fn empty_collection_states_no_value(member_name: &str) -> bool {
+    matches!(member_name, "MetricQueries")
 }
 
 /// The sentence refusing a collection the request states with fewer items than its member's
@@ -803,7 +824,7 @@ fn member_refusal(input: &Schema, members: &Document) -> Option<Refusal> {
             return Some(below);
         }
         let refusal = unset_member_refusal_for(name)?;
-        carries_no_value(held).then_some(refusal)
+        (carries_no_value(held) || states_no_item(name, held)).then_some(refusal)
     })
 }
 
@@ -818,8 +839,22 @@ fn member_refusal(input: &Schema, members: &Document) -> Option<Refusal> {
 fn below_item_minimum(member_name: &str, held: Option<&Document>) -> Option<Refusal> {
     let minimum = modelled_item_minimum(member_name)?;
     let items = held?.entries()?;
+    // A member whose empty collection states no value states no collection to be too small:
+    // it earns the refusal its own absence earns ([`empty_collection_states_no_value`]).
+    if states_no_item(member_name, held) {
+        return None;
+    }
     (items.len() < minimum)
         .then(|| Refusal::BelowItemMinimum(below_item_minimum_message(member_name, minimum)))
+}
+
+/// Whether the request states a collection holding NO ITEM for a member that reads such a
+/// collection as stating no value ([`empty_collection_states_no_value`]).
+fn states_no_item(member_name: &str, held: Option<&Document>) -> bool {
+    empty_collection_states_no_value(member_name)
+        && held
+            .and_then(Document::entries)
+            .is_some_and(|items| items.is_empty())
 }
 
 /// Whether the request states NO value for a member: the body declares no key carrying one
@@ -833,8 +868,9 @@ fn below_item_minimum(member_name: &str, held: Option<&Document>) -> Option<Refu
 /// A value of any other class IS a value, an empty collection included: a request that
 /// states an empty batch stated a batch, and how many items a batch member holds is what its
 /// modelled minimum is about ([`below_item_minimum`]) rather than whether it was stated at
-/// all. (One the member may not be readable from is a value too, which [`unreadable_value`]
-/// answers first.)
+/// all — except for the member whose empty collection states no value of its own
+/// ([`states_no_item`], which the one pass over the members asks beside this). (One the member
+/// may not be readable from is a value too, which [`unreadable_value`] answers first.)
 fn carries_no_value(held: Option<&Document>) -> bool {
     match held {
         None | Some(Document::Null) => true,
@@ -1109,8 +1145,9 @@ mod tests {
 
     /// RULE: a collection the request STATES carrying fewer items than its member's modelled
     /// minimum is refused for breaking that minimum, with the sentence naming the member and
-    /// the minimum, while a member the request states no value for at all earns the refusal
-    /// that member's own absence earns.
+    /// the minimum, while a member the request states no value for at all — and the member whose
+    /// EMPTY collection states no value of its own ([`empty_collection_states_no_value`]) — earns
+    /// the refusal that member's own absence earns.
     ///
     /// The rows span what the rule generalises over: which member carries the collection
     /// (each operation's batch, so the rule is keyed to the member and not to one operation),
@@ -1123,8 +1160,6 @@ mod tests {
         let put = crate::ops::types::BATCH_PUT_METRICS_INPUT_SCHEMA;
         let point = r#"{"MetricName": "loss", "Timestamp": 1700000000, "Value": 1.0}"#;
         let too_few_points = Refusal::BelowItemMinimum(below_item_minimum_message("MetricData", 1));
-        let too_few_queries =
-            Refusal::BelowItemMinimum(below_item_minimum_message("MetricQueries", 1));
         // (case, the addressed input, the body as its text, the refusal it earns)
         let rows: Vec<(&str, &Schema, String, Option<Refusal>)> = vec![
             (
@@ -1164,7 +1199,7 @@ mod tests {
                 "a get stating an empty batch of queries",
                 get,
                 r#"{"MetricQueries": []}"#.to_string(),
-                Some(too_few_queries),
+                Some(Refusal::NoDetail),
             ),
             (
                 "a get stating one query",
@@ -1208,6 +1243,88 @@ mod tests {
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: an empty collection stated for the QUERIES a get answers states no query to answer,
+    /// so it earns that member's own no-value refusal (HTTP 500 [`INTERNAL_FAILURE`] with no
+    /// detail member) rather than the constraint refusal \u2014 while an empty collection stated for
+    /// any other batch member is judged against that member's modelled minimum.
+    ///
+    /// The rows span what the rule generalises over: which member carries the empty collection,
+    /// every spelling of carrying no queries beside the empty list (absent, `null`), a collection
+    /// that DOES carry an item, and the status and code each answer is rendered at \u2014 so a layer
+    /// that answered either member the other way round fails at least one row.
+    #[test]
+    fn an_empty_batch_of_queries_states_no_query_to_answer() {
+        let get = crate::ops::types::BATCH_GET_METRICS_INPUT_SCHEMA;
+        let put = crate::ops::types::BATCH_PUT_METRICS_INPUT_SCHEMA;
+        // (case, the addressed input, the body, the refusal, its status, its code)
+        let rows: [(&str, &Schema, &str, Option<Refusal>); 6] = [
+            (
+                "a get stating an empty batch of queries",
+                get,
+                r#"{"MetricQueries": []}"#,
+                Some(Refusal::NoDetail),
+            ),
+            (
+                "a get whose batch of queries is null",
+                get,
+                r#"{"MetricQueries": null}"#,
+                Some(Refusal::NoDetail),
+            ),
+            (
+                "a get with no batch member at all",
+                get,
+                r#"{}"#,
+                Some(Refusal::NoDetail),
+            ),
+            (
+                "a get carrying one query",
+                get,
+                r#"{"MetricQueries": [{"MetricName": "loss"}]}"#,
+                None,
+            ),
+            (
+                "a put stating an empty batch of points",
+                put,
+                r#"{"TrialComponentName": "tc-1", "MetricData": []}"#,
+                Some(Refusal::BelowItemMinimum(below_item_minimum_message(
+                    "MetricData",
+                    1,
+                ))),
+            ),
+            (
+                "a put carrying one point",
+                put,
+                r#"{"TrialComponentName": "tc-1", "MetricData": [{"MetricName": "loss", "Value": 1.0}]}"#,
+                None,
+            ),
+        ];
+        for (case, input, body, expected) in &rows {
+            let actual = member_refusal(input, &as_body(body));
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            // Each refusal is answered at its own status and code, which is what tells the two
+            // classes apart on the wire.
+            let (status, code) = match &actual {
+                Some(refusal) => (Some(refusal.status()), Some(refusal.code())),
+                None => (None, None),
+            };
+            let expected_pair = match expected {
+                Some(Refusal::NoDetail) => (Some(500), Some(INTERNAL_FAILURE)),
+                Some(Refusal::BelowItemMinimum(_)) => (Some(400), Some(VALIDATION_EXCEPTION)),
+                Some(_) => (status, code),
+                None => (None, None),
+            };
+            assert_eq!(
+                (status, code),
+                expected_pair,
+                "case {case:?}: expected {expected_pair:?}, got {:?}",
+                (status, code)
             );
         }
     }

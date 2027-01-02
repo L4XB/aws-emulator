@@ -17,32 +17,11 @@ pub struct GetSAMLProviderInput {
     pub saml_provider_arn: String,
 }
 
-// `SAMLKeyHashes` is rendered from the model like every other member: the model declares it
-// on this shape (`smithy_query(query="shape", shape="GetSAMLProviderResponse")`,
-// `SAMLKeyHashes` targeting `SAMLKeyHashListType`) and carries no `@xmlName`, so the element
-// IAM serves the list under is the member's own name.
-#[smithy_macros::smithy(shape = "com.amazonaws.iam#GetSAMLProviderResponse")]
-#[derive(Debug, Clone, Default)]
-pub struct GetSAMLProviderOutput {
-    pub saml_provider_uuid: Option<String>,
-    pub saml_metadata_document: Option<String>,
-    pub context_provider: Option<ContextProvider>,
-    /// "The key hashes associated with the SAML provider, grouped by identity provider
-    /// issuer" (`GetSAMLProviderResponse$SAMLKeyHashes`): one entry per issuer the stored
-    /// metadata document names, empty for a document that publishes no key to identify.
-    /// Reported either way, because the member is the report of what the document publishes.
-    pub saml_key_hashes: Option<Vec<SAMLKeyHashEntry>>,
-    pub create_date: Option<::aws_smithy_types::DateTime>,
-    pub valid_until: Option<::aws_smithy_types::DateTime>,
-    pub tags: Option<Vec<Tag>>,
-    pub assertion_encryption_mode: Option<String>,
-    pub private_key_list: Option<Vec<SAMLPrivateKey>>,
-    pub identity_center_instance_arn: Option<String>,
-    pub identity_store_arn: Option<String>,
-}
-
-// `SAMLKeyHashEntry`, the entry that member's list holds, is declared beside the statement of
-// the element it travels under (`super::saml_key_hash_wire`).
+// `GetSAMLProviderResponse` is NOT derived here: IAM serves its key hashes under an element the
+// model gives the member no `@xmlName` for, so the response's schema, its member schemas and its
+// serializer are written out beside the statement of that element
+// (`super::saml_key_hash_wire`), which is also where `SAMLKeyHashEntry`, the entry that member's
+// list holds, is declared.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#SAMLPrivateKey")]
 #[derive(Debug, Clone, Default)]

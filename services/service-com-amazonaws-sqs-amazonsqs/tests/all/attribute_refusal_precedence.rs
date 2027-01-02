@@ -17,16 +17,17 @@
 //!    follows the WALK the call makes over the map**: a value outside a published value set is
 //!    answered ahead of every other entry and the one change no queue admits after all of them,
 //!    and between those ends a CREATE walks the attributes in a FIXED order — a number above the
-//!    largest its attribute takes, then text no number of that attribute's form could be read in,
-//!    then a name the call does not have, then the forms it read no value in at all, then a number
-//!    below the smallest — so a create answers the same attribute whichever ORDER its keys were
-//!    written in, with the attribute whose name comes first inside one step of the walk.
+//!    largest its attribute takes beside a name the call does not have (one step, that), then text
+//!    no number of that attribute's form could be read in, then the forms it read no value in at
+//!    all, then a number below the smallest — so a create answers the same attribute whichever
+//!    ORDER its keys were written in, with the attribute whose name comes first inside one step of
+//!    the walk.
 //! 3. **A WRITE to a queue that already exists walks the entries in the order the REQUEST wrote
 //!    them**, so the same pair written the other way round is answered for the other attribute;
-//!    only the steps that stand apart from that walk — an attribute of the FIFO kind of queue, a
-//!    number below the smallest its attribute takes, the dead-letter policy document, and the
-//!    queue-type designator — are answered by the walk rather than by the sequence. A refused
-//!    write leaves the queue exactly as it was.
+//!    only the steps that stand apart from that walk — a value it read no FLAG in, an attribute of
+//!    the FIFO kind of queue, a number below the smallest its attribute takes, the dead-letter
+//!    policy document, and the queue-type designator — are answered by the walk rather than by the
+//!    sequence. A refused write leaves the queue exactly as it was.
 //!
 //! The tables span what each rule generalises over rather than one example: every attribute
 //! that publishes a value set and several values outside each, every value-fault class beside
@@ -514,18 +515,18 @@ async fn a_write_answers_an_unsupported_value_first_and_the_queue_type_last() {
 }
 
 /// Rule 2's rows for the CREATE: pairs of faults spanning the steps of the create's own walk, with
-/// the attribute THAT call is refused for in EITHER key order — a value read and found above the
-/// largest its attribute takes, then text no number of the attribute's form could be read in, then
-/// a name the call does not have, then the forms it read no value in at all, then a value below the
-/// smallest, with the attribute whose name comes first inside one step.
+/// the attribute THAT call is refused for in EITHER key order — a number above the largest its
+/// attribute takes beside a name the call does not have (one step, that), then text no number of
+/// the attribute's form could be read in, then the forms it read no value in at all, then a value
+/// below the smallest, with the attribute whose name comes first inside one step.
 const CREATED_PAIRS: &[(Entry, Entry, &str)] = &[
-    // A number above the largest its attribute takes is judged ahead of every other step ...
-    (UNKNOWN_BOGUS, OUT_OF_RANGE_WAIT, OUT_OF_RANGE_WAIT.name),
+    // A number above the largest its attribute takes and a name the call does not have stand in
+    // ONE step, answered for the attribute whose NAME comes first — either way round ...
+    (UNKNOWN_BOGUS, OUT_OF_RANGE_WAIT, UNKNOWN_BOGUS.name),
     (UNREADABLE_DOCUMENT, OUT_OF_RANGE_DELAY, OUT_OF_RANGE_DELAY.name),
+    // ... and both stand ahead of text no number of that attribute's form could be read in ...
     (UNREADABLE_NUMBER, OUT_OF_RANGE_DELAY, OUT_OF_RANGE_DELAY.name),
-    // ... then text no number of that attribute's form could be read in, ahead of a name the call
-    // does not have ...
-    (UNKNOWN_BOGUS, UNREADABLE_NUMBER, UNREADABLE_NUMBER.name),
+    (UNKNOWN_BOGUS, UNREADABLE_NUMBER, UNKNOWN_BOGUS.name),
     // ... which is itself ahead of the forms the create read no value in at all ...
     (UNKNOWN_BOGUS, UNREADABLE_DOCUMENT, UNKNOWN_BOGUS.name),
     (UNKNOWN_BOGUS, UNREADABLE_FLAG, UNKNOWN_BOGUS.name),
@@ -597,9 +598,12 @@ const FIFO_DESIGNATOR: Entry = Entry {
 async fn three_faults_answer_the_same_attribute_in_every_create_key_order() {
     // (the three entries, the attribute the create answers)
     let rows: &[([&Entry; 3], &str)] = &[
+        // A name the call does not have stands in the same step as a number above the largest its
+        // attribute takes, so the spelling decides between the two and both stand ahead of the
+        // form the create read no value in at all.
         (
             [&UNKNOWN_BOGUS, &UNREADABLE_FLAG, &OUT_OF_RANGE_DELAY],
-            OUT_OF_RANGE_DELAY.name,
+            UNKNOWN_BOGUS.name,
         ),
         (
             [
@@ -611,7 +615,7 @@ async fn three_faults_answer_the_same_attribute_in_every_create_key_order() {
         ),
         (
             [&UNREADABLE_NUMBER, &OUT_OF_RANGE_WAIT, &UNKNOWN_BOGUS],
-            OUT_OF_RANGE_WAIT.name,
+            UNKNOWN_BOGUS.name,
         ),
     ];
 

@@ -10,14 +10,18 @@
 //! queue admits after all of them. Between those ends:
 //!
 //! * a WRITE walks the entries in the order the REQUEST wrote them, so two faults of one step are
-//!   answered for the one written first; the entries of an attribute that applies only to the FIFO
-//!   kind of queue, then a value below the smallest its attribute takes, then the dead-letter
-//!   policy's document stand in later steps and are answered however early they were written;
+//!   answered for the one written first; a value it read no FLAG in, then the entries of an
+//!   attribute that applies only to the FIFO kind of queue, then a value below the smallest its
+//!   attribute takes, then the dead-letter policy's document stand in steps of their own and are
+//!   answered however late or early they were written;
 //! * a CREATE walks the attribute set in a FIXED order — a value above the largest its attribute
-//!   takes, then text no number of the attribute's form could be read in, then a name the call does
-//!   not have, then the forms it read no value in at all, then a value below the smallest — and
-//!   inside one step the attribute whose NAME comes first, so the same map in any key order draws
-//!   the same answer.
+//!   takes beside a name the call does not have (one step, that), then text no number of the
+//!   attribute's form could be read in, then the forms it read no value in at all, then a value
+//!   below the smallest — and inside one step the attribute whose NAME comes first, so the same map
+//!   in any key order draws the same answer;
+//! * inside one step of either walk, an attribute whose admissible values depend on another
+//!   attribute's value (the high-throughput limit, admissible only for one value of the
+//!   deduplication scope) is answered after that attribute.
 //!
 //! These rows drive the whole of that walk with EXACT answers, and each row is paired with a
 //! sibling carrying the same steps on other attributes with other values, so the rows span the
@@ -230,6 +234,106 @@ const ROWS: &[Row] = &[
         entries: &[("Omega", "x"), ("Beta", "x")],
         code: "InvalidAttributeName",
         message: "Unknown Attribute Beta.",
+    },
+    // A name the create does not have stands in the SAME step as the values it read and could not
+    // take, so the two are answered by the NAME that comes first — either way round.
+    Row {
+        case: "create: an unrecognised key sorting before an above-maximum number's attribute",
+        on_create: true,
+        entries: &[("Alpha", "x"), ("VisibilityTimeout", "43201")],
+        code: "InvalidAttributeName",
+        message: "Unknown Attribute Alpha.",
+    },
+    Row {
+        case: "create: the same pair with the keys the other way round",
+        on_create: true,
+        entries: &[("VisibilityTimeout", "43201"), ("Alpha", "x")],
+        code: "InvalidAttributeName",
+        message: "Unknown Attribute Alpha.",
+    },
+    Row {
+        case: "create: an unrecognised key sorting after an above-maximum number's attribute",
+        on_create: true,
+        entries: &[("Zeta", "x"), ("VisibilityTimeout", "43201")],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter VisibilityTimeout.",
+    },
+    Row {
+        case: "create: an unrecognised key beside unreadable number text",
+        on_create: true,
+        entries: &[("Zulu", "x"), ("DelaySeconds", "not-a-number")],
+        code: "InvalidAttributeName",
+        message: "Unknown Attribute Zulu.",
+    },
+    // A number above the largest its attribute takes is answered ahead of text no number of
+    // another attribute's form could be read in, whichever key order the request wrote the two in.
+    Row {
+        case: "create: an above-maximum number before unreadable number text",
+        on_create: true,
+        entries: &[
+            ("VisibilityTimeout", "43201"),
+            ("ReceiveMessageWaitTimeSeconds", "not-a-number"),
+        ],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter VisibilityTimeout.",
+    },
+    Row {
+        case: "create: the same pair with the keys the other way round",
+        on_create: true,
+        entries: &[
+            ("ReceiveMessageWaitTimeSeconds", "not-a-number"),
+            ("VisibilityTimeout", "43201"),
+        ],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter VisibilityTimeout.",
+    },
+    // A write judges a value it read no FLAG in ahead of the numbers and the documents, however
+    // late the request wrote it.
+    Row {
+        case: "write: an unreadable flag every queue carries written after an above-maximum number",
+        on_create: false,
+        entries: &[("DelaySeconds", "901"), ("SqsManagedSseEnabled", "maybe")],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter SqsManagedSseEnabled.",
+    },
+    Row {
+        case: "write: the same pair with the keys the other way round",
+        on_create: false,
+        entries: &[("SqsManagedSseEnabled", "maybe"), ("DelaySeconds", "901")],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter SqsManagedSseEnabled.",
+    },
+    Row {
+        case: "write: an unreadable flag written after an unreadable document",
+        on_create: false,
+        entries: &[("Policy", "not-json"), ("SqsManagedSseEnabled", "1")],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter SqsManagedSseEnabled.",
+    },
+    // Both halves of the high-throughput pair outside the set each publishes: the throughput limit
+    // is admissible only for one value of the deduplication scope, so the SCOPE is answered —
+    // whichever order the request wrote the two in.
+    Row {
+        case: "write: the throughput limit written before the scope it depends on",
+        on_create: false,
+        entries: &[
+            ("FifoThroughputLimit", "nowhere"),
+            ("DeduplicationScope", "nowhere"),
+        ],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter DeduplicationScope. Reason: not a supported \
+                  value.",
+    },
+    Row {
+        case: "write: the same pair with the keys the other way round",
+        on_create: false,
+        entries: &[
+            ("DeduplicationScope", "queue-wide"),
+            ("FifoThroughputLimit", "perMessage"),
+        ],
+        code: "InvalidAttributeValue",
+        message: "Invalid value for the parameter DeduplicationScope. Reason: not a supported \
+                  value.",
     },
 ];
 

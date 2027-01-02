@@ -15,7 +15,9 @@
 //!   so a value the listing never issued identifies no page of it and is REFUSED
 //!   ([`invalid_marker`]) rather than answered with a page taken from somewhere else — an empty
 //!   page is how a listing says it has ENDED, which is not what a stale, truncated or fabricated
-//!   cursor means.
+//!   cursor means. A listing holding NO record at all is the one case that judges no marker:
+//!   there are no records for a cursor to be judged against, so the request is served the empty
+//!   final page it would be served without one ([`marked_page`]).
 //!
 //! That is the same rule the listings paged by an opaque `NextToken` follow — a cursor the
 //! service never issued names no page and is refused ([`invalid_pagination_token`]) — and only
@@ -103,6 +105,13 @@ impl<T> MarkedPage<T> {
 /// record past the page, which is what tells a truncated page from the final one. Because the
 /// order ascends, the record a marker names is met before any record past it, so the walk knows
 /// the marker is not one of this listing's own as soon as it passes where it would sort.
+///
+/// A listing holding NO record at all is judged against nothing: there is no order for a cursor
+/// to name a record of, so any marker resumes past the end of it and the empty final page is
+/// served. RECORDED: a read of an account's health checks carrying a marker at the member's own
+/// length maximum, over an account holding no health check, is answered 200 with that marker
+/// echoed and no health check, where the same marker sent to a listing that DOES hold records is
+/// refused.
 pub fn marked_page<T>(
     records: impl IntoIterator<Item = (String, T)>,
     marker: &str,
@@ -114,7 +123,12 @@ pub fn marked_page<T>(
     let mut items = Vec::new();
     let mut last_served = None;
     let mut more_follow = false;
+    // Whether the listing holds any record at all, which is what tells a marker no record of a
+    // POPULATED listing sorts at from a cursor sent to a listing that has no records to judge it
+    // against.
+    let mut any_record = false;
     for (id, record) in records {
+        any_record = true;
         if !resumed {
             match id.as_str().cmp(marker) {
                 // Still before the marker's own place in the order.
@@ -137,8 +151,16 @@ pub fn marked_page<T>(
         items.push(record);
     }
     if !resumed {
-        // The whole listing sorts below the marker, this one included when it is empty: again a
-        // marker naming no record of it.
+        if !any_record {
+            // A listing with no record at all has none for the marker to name, so the cursor
+            // resumes past its end: the empty final page, exactly as a request carrying no
+            // cursor is served.
+            return Ok(MarkedPage {
+                items,
+                next_marker: None,
+            });
+        }
+        // The whole listing sorts below the marker: a marker naming no record of it.
         return Err(invalid_marker());
     }
     Ok(MarkedPage {
@@ -243,7 +265,7 @@ mod tests {
             ("a marker no id resembles", "not-a-marker"),
             ("a marker of blanks", " "),
         ];
-        for records in 0..4usize {
+        for records in 1..4usize {
             let served = listing(records);
             for (case, marker) in unissued {
                 match marked_page(served.clone(), marker, 3) {
@@ -267,6 +289,41 @@ mod tests {
                     page.items,
                     (index + 1..served.len()).collect::<Vec<usize>>(),
                     "case {id:?}: the listing must resume after the marker"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_listing_that_holds_no_record_serves_the_empty_page_for_any_marker() {
+        // A listing with nothing in it has no record for a marker to name, so there is no order
+        // to judge the cursor against: every marker resumes past its end and is served the empty
+        // final page, exactly as a request carrying no cursor is. The rows are the same spread of
+        // cursors the populated listing refuses, plus the absent one, and every page size.
+        // `PageMarker` is `@length 0..64` (`smithy_query(query="shape",shape="PageMarker")`), so
+        // the widest marker a listing ever judges is 64 characters.
+        let markers: [(&str, String); 5] = [
+            ("no marker at all", String::new()),
+            ("a marker below every id", "A".to_string()),
+            ("a marker past every id", "z".to_string()),
+            ("a marker no id resembles", "not-a-marker".to_string()),
+            (
+                "a marker at the member's own length maximum",
+                "m".repeat(64),
+            ),
+        ];
+        for (case, marker) in &markers {
+            for page_size in 1..4usize {
+                let page = marked_page(listing(0), marker, page_size).unwrap_or_else(|refusal| {
+                    panic!(
+                        "case {case:?} at {page_size} per page: expected the empty page, got \
+                         {refusal:?}"
+                    )
+                });
+                assert!(
+                    page.items.is_empty() && page.next_marker.is_none() && !page.is_truncated(),
+                    "case {case:?} at {page_size} per page: expected an empty final page, got \
+                     {page:?}"
                 );
             }
         }

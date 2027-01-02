@@ -46,6 +46,27 @@ serializer. The same mechanism is used by
   the member unset, which is what keeps that response to the members the model
   declares.
 
+## `FileInformation.s3Etag`
+
+- **What AWS does**: a read of a REFERENCE's files reports, beside each file's size and
+  part layout, the entity tag of the S3 object that file is stored as —
+  `GetReferenceMetadata` reports `files.source` and `files.index` through
+  `FileInformation`, and the recorded response carries `s3Etag` on both. A client keys an
+  object's cache validity or change detection off it: it compares the tag with the one S3
+  reports for the object, or with the tag a previous metadata read returned.
+- **What the snapshot declares**: `FileInformation` with `totalParts`, `partSize`,
+  `contentLength` and `s3Access`, and no member for the stored object's entity tag.
+- **Where it is declared**: `src/ops/types/read_set_file_information.rs`, beside `md5`
+  and for the same reason, generated from `local-additions.json` (a string).
+- **What the member carries**: the entity tag of the object the file is stored as,
+  computed from the bytes this emulator holds for it
+  (`crate::state::s3_entity_tag`) — every reference file is held whole, and an object
+  stored in one part carries the digest of its content as its tag.
+- **Where it is NOT reported**: a read of a READ SET's files, whose block reports its
+  digest under `md5` and whose record reports the read set's own entity tags under the
+  modelled `etag` member; the recorded read-set block carries no `s3Etag`, which
+  `tests/all/read_set_imports.rs` pins by listing the members it does carry.
+
 ## What else is in the overlay
 
 Only the shapes that member list targets, and only as much of each as codegen

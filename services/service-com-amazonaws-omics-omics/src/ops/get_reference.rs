@@ -186,23 +186,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut registry = state.lock();
         registry.settle(now_ms);
 
-        // A reference is held BY a reference store, so there is no reference collection to
-        // reach when the store the path names is not one this emulator holds.
-        if registry.reference_store(&input.reference_store_id).is_none() {
-            crate::state::audit(
-                Self::NAME,
-                ctx,
-                crate::state::AuditOutcome::NotFound,
-                Some(&input.reference_store_id),
-            );
-            return Err(GetReferenceErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::REFERENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
-                },
-            )
-            .into());
-        }
-
+        // A reference is addressed INSIDE the store that holds it, so the pair the path
+        // names is resolved as one: an id this store holds no reference under — including a
+        // store this emulator holds nothing for at all — names no reference to serve, and
+        // the refusal is about the REFERENCE, which is the resource the request addressed.
         let Some(reference) = registry.reference(&input.reference_store_id, &input.id) else {
             crate::state::audit(
                 Self::NAME,

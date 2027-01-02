@@ -249,7 +249,8 @@ async fn a_run_carries_one_parameter_source_and_reads_it_back() {
         );
         if *expected == 400 {
             // The rule the `parametersUri` member states: "Specify either parameters or
-            // parametersUri, not both."
+            // parametersUri, not both.", with the sentence that names which member a
+            // caller whose parameters exceed the inline limit is to keep.
             assert_eq!(
                 error_code(&response),
                 "ValidationException",
@@ -257,8 +258,11 @@ async fn a_run_carries_one_parameter_source_and_reads_it_back() {
             );
             assert_eq!(
                 member(&response, "message"),
-                Some("Specify either parameters or parametersUri, not both."),
-                "case {case:?}: expected the rule's own sentence, got {response:?}"
+                Some(
+                    "Specify either parameters or parametersUri, not both. Use parametersUri \
+                     to supply run parameters that exceed the inline size limit."
+                ),
+                "case {case:?}: expected the rule's own sentences, got {response:?}"
             );
             continue;
         }

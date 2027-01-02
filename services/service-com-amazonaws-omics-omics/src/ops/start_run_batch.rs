@@ -365,40 +365,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .clone()
                 .unwrap_or_else(|| crate::state::DEFAULT_RUN_WORKFLOW_TYPE.to_string());
 
-            // Every member below REFERENCES a resource whose own create operation is still a
-            // 501 in this crate, so no value can name one that exists — the same rule, and
-            // the same answer, `StartRun` gives for them.
-            for (member, resource, value) in [
-                (
-                    "configurationName",
-                    "run configuration",
-                    default.configuration_name.as_deref(),
-                ),
-                (
-                    "workflowVersionName",
-                    "workflow version",
-                    default.workflow_version_name.as_deref(),
-                ),
-            ] {
-                if let Some(value) = value {
-                    crate::state::audit(
-                        Self::NAME,
-                        ctx,
-                        crate::state::AuditOutcome::NotFound,
-                        Some(value),
-                    );
-                    return Err(StartRunBatchErrorModeled::ResourceNotFoundException(
-                        ResourceNotFoundException {
-                            message: format!(
-                                "{member} names {resource} {value}, which does not exist in \
-                                 this region; {resource}s are not emulated yet"
-                            ),
-                        },
-                    )
-                    .into());
-                }
-            }
-
             // `workflowOwnerId` asks for a workflow shared from another account; this
             // emulator holds only its own account's workflows, so the workflow the request
             // names is one it cannot resolve — the same condition, and the same sentence, as
@@ -458,6 +424,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let parameter_template = workflow.parameter_template.clone();
             let workflow_storage_capacity = workflow.storage_capacity;
             let workflow_storage_type = workflow.storage_type.clone();
+
+            // Every member below REFERENCES a resource whose own create operation is still a
+            // 501 in this crate, so no value can name one that exists — the same rule, and
+            // the same answer, `StartRun` gives for them, resolved after the workflow for
+            // the reason `StartRun` resolves it first.
+            for (member, resource, value) in [
+                (
+                    "configurationName",
+                    "run configuration",
+                    default.configuration_name.as_deref(),
+                ),
+                (
+                    "workflowVersionName",
+                    "workflow version",
+                    default.workflow_version_name.as_deref(),
+                ),
+            ] {
+                if let Some(value) = value {
+                    crate::state::audit(
+                        Self::NAME,
+                        ctx,
+                        crate::state::AuditOutcome::NotFound,
+                        Some(value),
+                    );
+                    return Err(StartRunBatchErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: format!(
+                                "{member} names {resource} {value}, which does not exist in \
+                                 this region; {resource}s are not emulated yet"
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            }
 
             // `cacheId` and `runGroupId` name resources this emulator DOES hold, so each is
             // RESOLVED against its store: an id no record carries is "not found", and one

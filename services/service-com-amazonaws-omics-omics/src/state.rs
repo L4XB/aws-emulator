@@ -785,11 +785,25 @@ pub const RUN_MODE_BATCH: &str = "BATCH";
 /// Why `StartRun` refuses a request that carries both an inline parameters document and
 /// a parameters file URI.
 ///
-/// Fixed text: the `parametersUri` member's own documentation states the rule —
-/// "Specify either `parameters` or `parametersUri`, not both." — and the refusal names
+/// Fixed text in two sentences, both from the `parametersUri` member's own documentation:
+/// the rule — "Specify either `parameters` or `parametersUri`, not both." — and which
+/// member a caller whose parameters are too large to send inline is to keep ("Use this
+/// field instead of `parameters` when your parameters are too large for the request"), so
+/// a caller refused here is told how to send the parameters it has. The refusal names
 /// neither value, because the rule is about which members the request set.
 pub const RUN_PARAMETERS_AND_URI_MESSAGE: &str =
-    "Specify either parameters or parametersUri, not both.";
+    "Specify either parameters or parametersUri, not both. Use parametersUri to supply \
+     run parameters that exceed the inline size limit.";
+
+/// Why `StartRun` refuses a request that names neither the workflow to run nor the run to
+/// duplicate.
+///
+/// Fixed text: the operation's own documentation names the two ways a request says what a
+/// run runs — "The run's workflow ID (workflowId, not the uuid or runId)" for a new run,
+/// "The ID of the run to duplicate (runId)" for a duplicate — and a request carrying
+/// neither names nothing to run. The sentence names the two members and nothing of the
+/// request, and carries no closing period.
+pub const RUN_TARGET_REQUIRED_MESSAGE: &str = "Either a workflow id or a run id is required";
 
 /// `ShareStatus` a share carries from the moment `CreateShare` answers.
 ///
@@ -1629,6 +1643,12 @@ impl ReadSetSource {
 /// set's file although this service's on-disk `FileInformation` does not declare it (see
 /// `types::read_set_file_information`). Either is omitted for a record that carries
 /// none, which is what a read set whose files are gone (a deleted one) holds.
+///
+/// `s3Etag` is not among them: a read set's file block reports its digest under `md5` and
+/// the read set's own entity tags under the modelled `etag` member of the record, so the
+/// block carries no second tag (`tests/all/read_set_imports.rs` pins the members it does
+/// carry). A REFERENCE's file block is the one that carries it
+/// ([`reference_file_information`]).
 fn file_information(file: &ReadSetSource) -> FileInformation {
     FileInformation {
         total_parts: Some(file.total_parts()),
@@ -1638,6 +1658,7 @@ fn file_information(file: &ReadSetSource) -> FileInformation {
             s3_uri: Some(file.s3_uri.clone()),
         }),
         md5: (!file.md5.is_empty()).then(|| file.md5.clone()),
+        s3_etag: None,
     }
 }
 

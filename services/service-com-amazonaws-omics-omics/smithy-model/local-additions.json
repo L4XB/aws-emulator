@@ -23,7 +23,8 @@
           }
         },
         "s3Access": { "target": "com.amazonaws.omics#ReadSetS3Access" },
-        "md5": { "target": "com.amazonaws.omics#Md5" }
+        "md5": { "target": "com.amazonaws.omics#Md5" },
+        "s3Etag": { "target": "smithy.api#String" }
       }
     },
     "com.amazonaws.omics#ReadSetS3Access": {

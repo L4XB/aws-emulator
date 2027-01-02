@@ -66,6 +66,11 @@
 //! the README address a workflow read reports for a README export, which this emulator serves
 //! itself because a URL it announces has to be one a caller can reach
 //! ([`workflow_readmes`]).
+//!
+//! And it carries one STAGE ahead of the served operation: the service role a request hands
+//! this API is authorized before the application reads the call, so a role the authorization
+//! layer cannot resolve is refused by that layer instead of by the modelled constraint on the
+//! member ([`passed_role`]).
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -86,6 +91,9 @@ mod planes;
 
 /// The media type a read answering with a stored file's bytes labels that body with.
 mod payload_media_type;
+
+/// The service role a request hands this API, authorized ahead of the request's members.
+mod passed_role;
 
 /// How a request the framework refused before any handler ran is worded.
 mod validation;
@@ -176,10 +184,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         let definition = self.definition();
         let key = definition.wire_protocol(req).protocol().routing_key(req).ok()?;
-        definition
-            .routing_table()
-            .get(key)
-            .map(|_| &data_plane::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
+        definition.routing_table().get(key)?;
+        // Ahead of the served operation stands the stage that decides the SERVICE ROLE the
+        // request hands this API ([`passed_role`]): the layer in front of the application
+        // authorizes that role before anything behind it reads the call, so a role it
+        // cannot resolve is refused here rather than by the modelled constraint on the
+        // member, which the walk behind this seam would reach first.
+        if passed_role::names_a_role_that_authorizes_nobody(req) {
+            return Some(&passed_role::UNAUTHORIZED_ROLE as &dyn ErasedOperation);
+        }
+        Some(&data_plane::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

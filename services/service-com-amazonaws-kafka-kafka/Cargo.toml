@@ -143,6 +143,12 @@ rskafka = { version = "0.6", default-features = false }
 # instant over the whole span of seconds and sub-second remainders a record can hold rather
 # than over one hand-written row per case.
 proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
+# Amazon EC2, mounted beside this service in
+# `tests/all/replicator_lifecycle_settles_over_ec2_and_iam.rs`: the subnets a cluster and a
+# replicator are placed in are EC2's own resources, so a lifecycle that resolves them can
+# only be driven end to end with that service on the same engine. The role MSK assumes is
+# IAM's, whose crate is already a dependency above.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 
 [lints]
 workspace = true

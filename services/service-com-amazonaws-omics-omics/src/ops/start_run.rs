@@ -421,9 +421,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     None,
                 );
                 StartRunErrorModeled::ValidationException(ValidationException {
-                    message: "StartRun needs a workflowId, or a runId naming the run to \
-                              duplicate"
-                        .to_string(),
+                    message: crate::state::RUN_TARGET_REQUIRED_MESSAGE.to_string(),
                 })
             })?;
         // `workflowType`'s own documentation: "If you are running a PRIVATE workflow
@@ -434,13 +432,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .or_else(|| source.map(|run| run.workflow_type.clone()))
             .unwrap_or_else(|| crate::state::DEFAULT_RUN_WORKFLOW_TYPE.to_string());
 
-        // Every member below REFERENCES a resource whose own create operation is still a
-        // 501 in this crate, so no value can name one that exists: run configurations
-        // (`CreateConfiguration`) and workflow versions (`CreateWorkflowVersion` stores a
-        // version inside its workflow, which this operation does not resolve yet). The
-        // real service answers "not found" for an id none of its stores holds, and so
-        // does this one — accepting the reference and storing it would report a run bound
-        // to a configuration or version nothing ever resolved.
+        // The WORKFLOW is resolved before any other resource this request references: a
+        // run is an invocation OF a workflow, so the workflow is the target of the call
+        // and every other member (the run group it joins, the cache it reuses, the
+        // configuration or version it names) qualifies that invocation. A request naming
+        // several unresolvable resources is therefore refused for its workflow, so the
+        // resource the refusal names is the one a caller has to fix first.
+        //
+        // `workflowOwnerId` asks for a workflow shared from another account; this
+        // emulator holds only its own account's workflows (see `is_emulator_account`), so
+        // the workflow the request names is one it cannot resolve — the same condition,
+        // and the same sentence, as any other unresolved workflow.
+        if input
+            .workflow_owner_id
+            .as_deref()
+            .is_some_and(|owner| !crate::state::is_emulator_account(owner))
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&workflow_id),
+            );
+            return Err(StartRunErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::workflow_not_found_message(&workflow_id),
+                },
+            )
+            .into());
+        }
+
+        // The run is bound to the stored workflow, so an id no workflow of that type
+        // carries is "not found" rather than a run that references nothing. Only the
+        // workflow's EXISTENCE is required here: HealthOmics documents no status the
+        // workflow must be in for StartRun, so this emulator asserts none. The refusal
+        // carries the service's own wording for a workflow it cannot resolve, the same
+        // sentence every other operation that resolves a `workflowId` answers with.
+        let workflow = store
+            .workflow(&workflow_id)
+            .filter(|workflow| workflow.r#type == workflow_type)
+            .ok_or_else(|| {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::NotFound,
+                    Some(&workflow_id),
+                );
+                StartRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::workflow_not_found_message(&workflow_id),
+                })
+            })?;
+        let workflow_uuid = Some(workflow.uuid.clone());
+        let workflow_name = workflow.name.clone();
+        // The run records the workflow's CANONICAL id, not the text the request spelled
+        // it with. `WorkflowId` is `^[0-9]+$`, so `01000000` and `1000000` name the same
+        // workflow; storing the resolved record's own id is what keeps `GetRun`'s
+        // `workflowId` and `DeleteWorkflow`'s blocking-run check in agreement with every
+        // other lookup.
+        let workflow_id = workflow.id.clone();
+        let definition = workflow.definition.clone();
+        let digest = workflow.digest.clone();
+        // What the run is CARRIED OUT from: the engine the workflow declared, the document
+        // its archive is entered at, and the content of that archive.
+        let engine = workflow.engine.clone();
+        let main = workflow.main.clone();
+        let definition_content = workflow.definition_content.clone();
+        let accelerators = workflow.accelerators.clone();
+
+        // With the workflow resolved, the members that QUALIFY the invocation are
+        // resolved, in the order the request's own references are reported.
+        //
+        // Every member in this first group REFERENCES a resource whose own create
+        // operation is still a 501 in this crate, so no value can name one that exists:
+        // run configurations (`CreateConfiguration`) and workflow versions
+        // (`CreateWorkflowVersion` stores a version inside its workflow, which this
+        // operation does not resolve yet). The real service answers "not found" for an id
+        // none of its stores holds, and so does this one — accepting the reference and
+        // storing it would report a run bound to a configuration or version nothing ever
+        // resolved.
         for (member, resource, value) in [
             (
                 "configurationName",
@@ -521,67 +590,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             None => source.and_then(|run| run.run_group_id.clone()),
         };
-
-
-        // `workflowOwnerId` asks for a workflow shared from another account; this
-        // emulator holds only its own account's workflows (see `is_emulator_account`), so
-        // the workflow the request names is one it cannot resolve — the same condition,
-        // and the same sentence, as any other unresolved workflow.
-        if input
-            .workflow_owner_id
-            .as_deref()
-            .is_some_and(|owner| !crate::state::is_emulator_account(owner))
-        {
-            crate::state::audit(
-                Self::NAME,
-                ctx,
-                crate::state::AuditOutcome::NotFound,
-                Some(&workflow_id),
-            );
-            return Err(StartRunErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::workflow_not_found_message(&workflow_id),
-                },
-            )
-            .into());
-        }
-
-        // The run is bound to the stored workflow, so an id no workflow of that type
-        // carries is "not found" rather than a run that references nothing. Only the
-        // workflow's EXISTENCE is required here: HealthOmics documents no status the
-        // workflow must be in for StartRun, so this emulator asserts none. The refusal
-        // carries the service's own wording for a workflow it cannot resolve, the same
-        // sentence every other operation that resolves a `workflowId` answers with.
-        let workflow = store
-            .workflow(&workflow_id)
-            .filter(|workflow| workflow.r#type == workflow_type)
-            .ok_or_else(|| {
-                crate::state::audit(
-                    Self::NAME,
-                    ctx,
-                    crate::state::AuditOutcome::NotFound,
-                    Some(&workflow_id),
-                );
-                StartRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::workflow_not_found_message(&workflow_id),
-                })
-            })?;
-        let workflow_uuid = Some(workflow.uuid.clone());
-        let workflow_name = workflow.name.clone();
-        // The run records the workflow's CANONICAL id, not the text the request spelled
-        // it with. `WorkflowId` is `^[0-9]+$`, so `01000000` and `1000000` name the same
-        // workflow; storing the resolved record's own id is what keeps `GetRun`'s
-        // `workflowId` and `DeleteWorkflow`'s blocking-run check in agreement with every
-        // other lookup.
-        let workflow_id = workflow.id.clone();
-        let definition = workflow.definition.clone();
-        let digest = workflow.digest.clone();
-        // What the run is CARRIED OUT from: the engine the workflow declared, the document
-        // its archive is entered at, and the content of that archive.
-        let engine = workflow.engine.clone();
-        let main = workflow.main.clone();
-        let definition_content = workflow.definition_content.clone();
-        let accelerators = workflow.accelerators.clone();
         // "The run cannot include any parameters that are not defined in the parameter
         // template": the template is the workflow's declared input surface, so a run
         // naming anything outside it is refused rather than stored. A workflow that

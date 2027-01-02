@@ -722,7 +722,10 @@ async fn a_data_read_resolves_the_reference_and_store_the_request_names() {
             "a reference store this emulator does not hold",
             UNHELD_ID,
             references[0].as_str(),
-            REFERENCE_STORE_NOT_FOUND_MESSAGE,
+            // A read is addressed to the REFERENCE inside its store, so an unresolved pair
+            // is reported as the missing reference it is, the absent store included: the
+            // store's own wording belongs to the operations that address the store.
+            REFERENCE_NOT_FOUND_MESSAGE,
         ),
     ] {
         let (status, payload, body) =
@@ -764,8 +767,182 @@ async fn a_data_read_resolves_the_reference_and_store_the_request_names() {
     );
 }
 
+#[tokio::test]
+async fn a_reference_read_reports_the_reference_as_missing_however_the_pair_fails_to_resolve() {
+    let emulator = emulator_with_bucket().await;
+    let store = create_store(&emulator, "the store a read resolves in").await;
+    let elsewhere = create_store(&emulator, "another store of the same registry").await;
+    let rows = rows();
+    let references = imported_references(&emulator, &store, &rows[..1]).await;
+    let held = references[0].clone();
+
+    // Every way the (store, reference) pair a read addresses can fail to resolve: the
+    // reference, the store, or both. A read is addressed to the REFERENCE, so each is
+    // reported as the missing reference it is.
+    let pairs: Vec<(&str, String, String)> = vec![
+        (
+            "a reference id the live store holds nothing under",
+            store.clone(),
+            UNHELD_ID.to_string(),
+        ),
+        (
+            "a reference held in another store of this registry",
+            elsewhere.clone(),
+            held.clone(),
+        ),
+        (
+            "a store this emulator holds nothing for, with a real reference id",
+            UNHELD_ID.to_string(),
+            held.clone(),
+        ),
+        (
+            "neither the store nor the reference resolves",
+            UNHELD_ID.to_string(),
+            "1234567890".to_string(),
+        ),
+        (
+            "a store id of the widest modelled form",
+            "9".repeat(36),
+            held.clone(),
+        ),
+    ];
+    for (case, reference_store_id, reference_id) in &pairs {
+        // The data read and the metadata read are two operations with their own lookups,
+        // so both are driven.
+        let (status, _, body) =
+            get_reference(&emulator, reference_store_id, reference_id, None, 1, None).await;
+        let (metadata_status, metadata) =
+            reference_metadata(&emulator, reference_store_id, reference_id).await;
+        for (operation, status, body) in [
+            ("GetReference", status, &body),
+            ("GetReferenceMetadata", metadata_status, &metadata),
+        ] {
+            assert_eq!(
+                status, 404,
+                "case {case:?}: expected 404 from {operation}, got {status} {body:?}"
+            );
+            assert_eq!(
+                error_code(body),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException from {operation}, got \
+                 {body:?}"
+            );
+            assert_eq!(
+                body.get("message").and_then(Value::as_str),
+                Some(REFERENCE_NOT_FOUND_MESSAGE),
+                "case {case:?}: expected the reference's own wording from {operation}, got \
+                 {body:?}"
+            );
+        }
+    }
+
+    // The contrast: an operation addressed to the STORE still reports the store, so the two
+    // wordings stay the two conditions they name.
+    let (status, body) = emulator
+        .call(
+            "POST",
+            &format!("/referencestore/{UNHELD_ID}/references"),
+            Some(&json!({})),
+        )
+        .await;
+    assert_eq!(
+        status, 404,
+        "a listing of a store this emulator does not hold is the store's own 404, got \
+         {status} {body:?}"
+    );
+    assert_eq!(
+        body.get("message").and_then(Value::as_str),
+        Some(REFERENCE_STORE_NOT_FOUND_MESSAGE),
+        "a listing addresses the store, so it reports the store, got {body:?}"
+    );
+
+    // And the reference that IS held still reads back, so no refusal above reached state.
+    let (status, metadata) = reference_metadata(&emulator, &store, &held).await;
+    assert_eq!(
+        status, 200,
+        "the held reference must still read back, got {status} {metadata:?}"
+    );
+}
+
 /// The hex MD5 of `bytes`: the digest the metadata reports a file under.
 fn md5_hex(bytes: &[u8]) -> String {
     use md5::Digest as _;
     hex::encode(md5::Md5::digest(bytes))
+}
+
+#[tokio::test]
+async fn every_file_of_a_reference_reports_the_entity_tag_of_the_object_it_is_stored_as() {
+    let emulator = emulator_with_bucket().await;
+    let store = create_store(&emulator, "the genomes to tag").await;
+    let rows = rows();
+    let references = imported_references(&emulator, &store, &rows).await;
+
+    // Every (the bytes a file holds, the tag reported for it) pair the table produced, so
+    // the invariant is checked across files of one reference and across references: a tag
+    // is a function of the stored content and of nothing else, so two files carrying the
+    // same bytes carry the same tag and two carrying different bytes do not.
+    let mut tagged: Vec<(&str, Vec<u8>, String)> = Vec::new();
+    for (row, id) in rows.iter().zip(&references) {
+        let case = row.case;
+        let (status, metadata) = reference_metadata(&emulator, &store, id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from GetReferenceMetadata, got {metadata:?}"
+        );
+        let files: &[(&str, Option<&[u8]>)] = &[
+            (REFERENCE_FILE_SOURCE, Some(row.fasta.as_bytes())),
+            (
+                REFERENCE_FILE_INDEX,
+                row.index.map(|index| index.as_bytes()),
+            ),
+        ];
+        for (file, content) in files {
+            let Some(content) = content else {
+                // A file the reference holds no bytes of is reported at all, so there is no
+                // block to carry a tag.
+                continue;
+            };
+            let reported = reported_file(&metadata, file).unwrap_or_else(|| {
+                panic!("case {case:?}: expected the reference to report its {file} file, got {metadata:?}")
+            });
+            let tag = reported
+                .get("s3Etag")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: {file} reported no s3Etag, got {reported:?}")
+                })
+                .to_string();
+            // The tag of an object stored in one part is the digest of its content, which
+            // is what a client compares against the one the object store reports.
+            assert_eq!(
+                tag,
+                md5_hex(content),
+                "case {case:?}: {file} must report the entity tag of the bytes it holds, \
+                 got {reported:?}"
+            );
+            tagged.push((case, content.to_vec(), tag));
+        }
+
+        // A read changes nothing: the second read reports the same tags.
+        let (_, again) = reference_metadata(&emulator, &store, id).await;
+        assert_eq!(
+            again.get("files"),
+            metadata.get("files"),
+            "case {case:?}: a second read must report the same file blocks, got {again:?}"
+        );
+    }
+    assert!(
+        tagged.len() > 1,
+        "expected the table to report tags for several files, got {tagged:?}"
+    );
+    for (case, content, tag) in &tagged {
+        for (other_case, other_content, other_tag) in &tagged {
+            assert_eq!(
+                tag == other_tag,
+                content == other_content,
+                "case {case:?} against {other_case:?}: two files carry one tag exactly when \
+                 they carry one content, got {tag:?} and {other_tag:?}"
+            );
+        }
+    }
 }

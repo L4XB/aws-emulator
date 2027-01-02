@@ -147,6 +147,13 @@ pub const IMPORT_SOURCE_COMPLETED_MESSAGE: &str = "The source job has completed 
 /// What every operation that resolves a modelled `ReferenceId` answers when the store it
 /// was asked in holds no reference under it.
 ///
+/// A READ of a reference (`GetReference`, `GetReferenceMetadata`) answers it for every
+/// unresolved pair the path names, the store this emulator holds nothing for included:
+/// those operations address the REFERENCE, so the resource the refusal names is the
+/// reference and never the store around it. The operations that address the STORE itself —
+/// a listing of its references, a start into it, a read of the store — answer
+/// [`REFERENCE_STORE_NOT_FOUND_MESSAGE`] for a store that does not resolve.
+///
 /// The same wording class as [`REFERENCE_STORE_NOT_FOUND_MESSAGE`] and
 /// [`READ_SET_NOT_FOUND_MESSAGE`]: fixed text naming the kind of resource that was
 /// requested and nothing of the request.
@@ -261,11 +268,16 @@ impl ReferenceFile {
 /// `CreateReferenceStore`'s response nor `GetReferenceStore`'s models one — so there is no
 /// location to name rather than one standing for an address nothing serves.
 ///
-/// So is the per-file digest: a read of a reference's files carries no digest inside the
-/// block — the digest of what the reference holds is its own `md5`, the member
+/// So is the per-file digest under `md5`: a read of a reference's files carries no digest
+/// under that member — the digest of what the reference holds is its own `md5`, the member
 /// `GetReferenceMetadata` models as required and reports from the source file it was
-/// imported from — so the block is reported with the members the model declares and
-/// nothing beside them.
+/// imported from.
+///
+/// `s3Etag` IS reported, for both files: every file a reference holds is stored as one
+/// object, and what a read reports for it is that object's entity tag
+/// ([`s3_entity_tag`]) — the value a client compares against the one the object store
+/// itself reports, so a client that re-reads a reference's metadata can tell an unchanged
+/// file from a replaced one.
 pub fn reference_file_information(file: &ReferenceFile) -> FileInformation {
     FileInformation {
         total_parts: Some(file.total_parts()),
@@ -273,7 +285,19 @@ pub fn reference_file_information(file: &ReferenceFile) -> FileInformation {
         content_length: Some(file.content_length()),
         s3_access: None,
         md5: None,
+        s3_etag: Some(s3_entity_tag(file)),
     }
+}
+
+/// The entity tag of the object one file of a reference is stored as, computed from the
+/// bytes this emulator holds for it.
+///
+/// An object stored in ONE part carries the digest of its content as its entity tag, which
+/// is what every file here is stored as — the import reads the whole object and holds it
+/// whole ([`ReferenceFile::new`]) — so the tag is that file's own digest, rendered the way
+/// an entity tag travels: lowercase hexadecimal, no surrounding quotes.
+pub fn s3_entity_tag(file: &ReferenceFile) -> String {
+    file.md5.clone()
 }
 
 /// One stored genome reference: every member `GetReferenceMetadata` reports, plus the

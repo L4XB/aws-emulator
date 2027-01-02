@@ -192,15 +192,19 @@ fn md5_hex(bytes: &[u8]) -> String {
     hex::encode(md5::Md5::digest(bytes))
 }
 
-/// The `FileInformation` the service must report for a file of `content`: its length and
-/// the parts it is served in — the members the model declares for the shape, and no digest
-/// of the file, which `FileInformation` models no member for. `totalParts` is one for
-/// every file here — each is far below one part of [`REFERENCE_FILE_PART_SIZE`].
+/// The `FileInformation` the service must report for a file of `content`: its length, the
+/// parts it is served in, and the entity tag of the object it is stored as — the members
+/// the model declares for the shape plus the tag AWS carries, and no `md5`, which a
+/// reference's file block reports none of (the digest of a reference's content is its own
+/// `md5` member). `totalParts` is one for every file here — each is far below one part of
+/// [`REFERENCE_FILE_PART_SIZE`].
 fn expected_file(content: &[u8]) -> Value {
     json!({
         "totalParts": 1,
         "partSize": REFERENCE_FILE_PART_SIZE,
         "contentLength": content.len(),
+        // An object stored in one part carries the digest of its content as its tag.
+        "s3Etag": md5_hex(content),
     })
 }
 

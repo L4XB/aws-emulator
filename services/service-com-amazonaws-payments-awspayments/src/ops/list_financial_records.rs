@@ -343,6 +343,11 @@ impl Filter {
     /// the record was issued whether or not the request names the field. Records
     /// issued at the same instant are ordered by their ID, so one page boundary
     /// cannot fall differently between two calls of the same query.
+    ///
+    /// The requested order reverses the WHOLE comparison, tie-break included:
+    /// `DESCENDING` "returns the newest records first" and `ASCENDING` "the oldest
+    /// records first", so one listing is the other read backwards — which it is not
+    /// if a tie keeps its relative order under both.
     fn matching<'a>(
         &self,
         records: &'a [FinancialRecordRecord],
@@ -352,12 +357,14 @@ impl Filter {
             .filter(|record| self.selects(record))
             .collect();
         matched.sort_by(|left, right| {
-            let by_issue = left.issued_key().cmp(&right.issued_key());
-            let by_issue = match self.sort_order {
-                SortOrder::Ascending => by_issue,
-                SortOrder::Descending => by_issue.reverse(),
-            };
-            by_issue.then_with(|| left.id.cmp(&right.id))
+            let oldest_first = left
+                .issued_key()
+                .cmp(&right.issued_key())
+                .then_with(|| left.id.cmp(&right.id));
+            match self.sort_order {
+                SortOrder::Ascending => oldest_first,
+                SortOrder::Descending => oldest_first.reverse(),
+            }
         });
         matched
     }

@@ -15,9 +15,11 @@
 //! `arnNamespace` (`smithy_query(query="service_info")`), and the resource is the
 //! application the request addresses — its `ApplicationId`, which the model documents as
 //! "The Amazon Resource Name (ARN) of the application". An operation that addresses no
-//! single application (`CreateApplication`, `ListApplications`) is decided about
-//! [`ANY_RESOURCE`], the resource an action AWS defines over no resource type is written
-//! against.
+//! single application (`CreateApplication`, `ListApplications`) is decided about the
+//! applications COLLECTION of the request's region ([`applications_collection`]): the same
+//! application ARN this service mints, with the IAM wildcard in place of one application's
+//! name, which is the resource such a call evaluates and hence the resource its refusal
+//! names.
 //!
 //! The three pieces, each held in exactly one place:
 //!
@@ -102,11 +104,21 @@ use ::service_common::iam_authorization::{self as iam, Decision};
 /// mints (`crate::state::application_arn`).
 pub const ACTION_PREFIX: &str = "serverlessrepo";
 
-/// The resource of a request that addresses no single application, spelled with IAM's own
-/// wildcard: `CreateApplication` and `ListApplications` are actions AWS defines over no
-/// resource type, so a statement scoped to one application's ARN cannot allow them while one
-/// written against every resource can.
-pub const ANY_RESOURCE: &str = "*";
+/// The resource a request that addresses no single application is decided about: the
+/// applications collection of `region`, which is this service's application ARN
+/// (`crate::state::application_arn`) carrying IAM's own wildcard where one application's name
+/// would sit — `arn:aws:serverlessrepo:<region>:<account>:applications/*`.
+///
+/// `CreateApplication` and `ListApplications` name no application, so the resource they are
+/// evaluated against is the collection itself: a statement scoped to ONE application's ARN
+/// cannot allow them, while one written over the collection or over every resource can.
+pub fn applications_collection(region: &str) -> String {
+    crate::state::application_arn(region, COLLECTION_WILDCARD)
+}
+
+/// IAM's own "any" wildcard, which stands where one application's name would sit in the
+/// collection resource [`applications_collection`] builds.
+const COLLECTION_WILDCARD: &str = "*";
 
 /// The IAM action `operation` is performed under: `serverlessrepo:<OperationName>`.
 pub fn action_for(operation: &str) -> String {
@@ -171,8 +183,9 @@ fn not_authorized(principal: &str, action: &str, resource: &str, reason: &str) -
 /// `Some(message)` when IAM does not allow `serverlessrepo:<operation>` on `resource` for
 /// the calling principal — the message the refusal carries — and `None` when it does.
 ///
-/// `resource` is the application ARN the request addresses, or [`ANY_RESOURCE`] for a call
-/// that addresses no single application. It is computed before anything is looked up, so the
+/// `resource` is the application ARN the request addresses, or the applications collection
+/// ARN ([`applications_collection`]) for a call that addresses no single application. It is
+/// computed before anything is looked up, so the
 /// decision does not depend on whether that application exists: a caller holding no grant
 /// must not learn from the refusal what the catalogue holds.
 ///
@@ -402,9 +415,9 @@ mod tests {
                 false,
             ),
             (
-                "a granted action with no single application named",
+                "a granted action over the applications collection",
                 "GetApplication",
-                ANY_RESOURCE.to_string(),
+                applications_collection("us-west-2"),
                 false,
             ),
         ];
@@ -473,6 +486,91 @@ mod tests {
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// The resource a call that names no single application is decided about is the
+    /// applications COLLECTION of the region the request is signed for: this service's own
+    /// application ARN with IAM's wildcard where one application's name would sit, never the
+    /// bare wildcard.
+    ///
+    /// The rows differ in the region the request is signed for — the default one and two
+    /// others, one of them in a partition-sized spelling — so the collection tracks the
+    /// request rather than being fixed.
+    #[test]
+    fn a_collection_call_is_decided_about_the_applications_collection_arn() {
+        for region in ["us-west-2", "eu-central-1", "ap-southeast-4"] {
+            let collection = applications_collection(region);
+            let expected = format!(
+                "arn:aws:{ACTION_PREFIX}:{region}:{}:applications/*",
+                ::engine::emulator_account_id()
+            );
+            assert_eq!(
+                collection, expected,
+                "case {region:?}: expected {expected:?}, got {collection:?}"
+            );
+            assert_ne!(
+                collection, "*",
+                "case {region:?}: the collection resource is an ARN, not the bare wildcard"
+            );
+            // It is the same builder one application's id comes from, with the wildcard in
+            // the name position.
+            assert_eq!(
+                collection,
+                super::super::application_arn(region, "*"),
+                "case {region:?}: the collection is the application ARN of the wildcard name"
+            );
+        }
+    }
+
+    /// What a document has to say to cover a collection call: a statement over every resource
+    /// or over the collection itself allows it, while one scoped to a single application —
+    /// the resource a call that NAMES an application is decided about — does not.
+    #[test]
+    fn a_collection_resource_is_covered_by_the_statements_that_span_it() {
+        let collection = applications_collection("us-west-2");
+        let action = action_for("ListApplications");
+        // (case, the statement's Resource, whether it covers the collection call)
+        let rows: &[(&str, String, bool)] = &[
+            ("every resource", "*".to_string(), true),
+            ("the collection itself", collection.clone(), true),
+            (
+                "every application of the region",
+                super::super::application_arn("us-west-2", "*"),
+                true,
+            ),
+            (
+                "every application of every region",
+                "arn:aws:serverlessrepo:*:*:applications/*".to_string(),
+                true,
+            ),
+            (
+                "one application of the region",
+                application("sar-allowed"),
+                false,
+            ),
+            (
+                "the collection of another region",
+                applications_collection("eu-central-1"),
+                false,
+            ),
+            (
+                "another service entirely",
+                "arn:aws:s3:::a-bucket/*".to_string(),
+                false,
+            ),
+        ];
+        for (case, resource, expected) in rows {
+            let document = format!(
+                r#"{{"Version":"2012-10-17","Statement":[{{"Effect":"Allow",
+                "Action":"{action}","Resource":"{resource}"}}]}}"#
+            );
+            let said = decision(&document, &action, &collection);
+            let actual = iam::is_allowed(said, Decision::NotStated);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected allowed == {expected}, got {actual} ({said:?})"
             );
         }
     }

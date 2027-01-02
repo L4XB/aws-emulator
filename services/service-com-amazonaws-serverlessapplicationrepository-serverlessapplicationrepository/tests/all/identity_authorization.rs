@@ -6,9 +6,11 @@
 //! `@optionalAuth` operation in the model), and such a call is served only to a caller whose
 //! identity-based IAM policies allow THAT operation's own action
 //! (`serverlessrepo:<OperationName>`) on the resource the request addresses — the
-//! `ApplicationId` ARN for a call that names an application, and `*` for one that addresses
-//! no single application (`CreateApplication`, `ListApplications`, whose actions AWS defines
-//! over no resource type). Every other caller is refused HTTP 403 `AccessDeniedException`
+//! `ApplicationId` ARN for a call that names an application, and the applications COLLECTION
+//! ARN of the region the request is signed for
+//! (`arn:aws:serverlessrepo:<region>:<account>:applications/*`) for one that addresses no
+//! single application (`CreateApplication`, `ListApplications`). Every other caller is
+//! refused HTTP 403 `AccessDeniedException`
 //! BEFORE the operation reads or writes anything, so a refused caller learns nothing about
 //! what the catalogue holds, a refused mutation changes nothing here, and a refused deploy
 //! cuts no change set and no stack in CloudFormation.
@@ -108,10 +110,24 @@ impl Emulator {
         Self { router }
     }
 
-    /// One restJson1 call to this service, with `access_key_id` in the SigV4 credential scope.
+    /// One restJson1 call to this service, with `access_key_id` in the SigV4 credential scope,
+    /// signed for the region every other call of this suite is signed for.
     async fn repo(
         &self,
         access_key_id: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Reply {
+        self.repo_in(access_key_id, REGION, method, path, body).await
+    }
+
+    /// The same call, signed for `region`: the region of the SigV4 credential scope is where
+    /// this service reads the region of the resource a request addresses from.
+    async fn repo_in(
+        &self,
+        access_key_id: &str,
+        region: &str,
         method: &str,
         path: &str,
         body: Option<Value>,
@@ -126,7 +142,7 @@ impl Emulator {
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20240101/{REGION}/\
+                    "AWS4-HMAC-SHA256 Credential={access_key_id}/20240101/{region}/\
                      serverlessrepo/aws4_request, SignedHeaders=host, Signature=deadbeef"
                 ),
             )
@@ -412,6 +428,16 @@ fn not_authorized(principal: &str, operation: &str, resource: &str) -> String {
     )
 }
 
+/// The applications collection of `region`: the resource a call naming no single application
+/// is decided about, which is this service's application ARN with IAM's wildcard where one
+/// application's name would sit.
+fn applications_collection(region: &str) -> String {
+    format!(
+        "arn:aws:serverlessrepo:{region}:{}:applications/*",
+        ::engine::emulator_account_id()
+    )
+}
+
 /// An identity-based policy allowing `actions` on `resource` and nothing else.
 fn policy_allowing(actions: &[&str], resource: &str) -> String {
     let actions: Vec<String> = actions
@@ -462,10 +488,11 @@ impl Op {
     }
 
     /// The resource the decision is made about: the application ARN the request addresses, or
-    /// `*` for a call that addresses no single application.
+    /// the applications collection ARN of the request's region for a call that addresses no
+    /// single application.
     fn resource(self, application_id: &str) -> String {
         match self {
-            Self::CreateApplication | Self::ListApplications => "*".to_string(),
+            Self::CreateApplication | Self::ListApplications => applications_collection(REGION),
             _ => application_id.to_string(),
         }
     }
@@ -553,6 +580,160 @@ async fn call(
     emulator
         .repo(&principal.access_key_id, method, &path, body)
         .await
+}
+
+/// RULE, part 0: the resource a refusal names is the resource the decision was made about —
+/// the `ApplicationId` ARN for a call that names an application, and the applications
+/// COLLECTION ARN of the region the request is signed for for one that names none, never the
+/// bare wildcard.
+///
+/// The rows differ along what the rule generalises over: the OPERATION asked for (the two
+/// that name no application, against one that does), the REGION the call is signed for (so
+/// the collection ARN tracks the request rather than being fixed), and the kind of principal
+/// refused (an assumed-role session and an IAM user).
+#[tokio::test]
+async fn a_refusal_names_the_resource_the_decision_was_made_about() {
+    let emulator = Emulator::new();
+    let application_id = emulator.published("authz-resource-app").await;
+
+    let principals = vec![
+        (
+            "an assumed-role session with no policy",
+            emulator.assumed_role("authz-resource-role", None).await,
+        ),
+        (
+            "an IAM user with no policy",
+            emulator.user("authz-resource-user", None).await,
+        ),
+    ];
+
+    // (case, operation, the region the call is signed for, the resource the refusal names)
+    let rows: Vec<(&str, Op, &str, String)> = vec![
+        (
+            "the listing, in the suite's own region",
+            Op::ListApplications,
+            REGION,
+            applications_collection(REGION),
+        ),
+        (
+            "the listing, signed for another region",
+            Op::ListApplications,
+            "eu-central-1",
+            applications_collection("eu-central-1"),
+        ),
+        (
+            "the create, in the suite's own region",
+            Op::CreateApplication,
+            REGION,
+            applications_collection(REGION),
+        ),
+        (
+            "the create, signed for another region",
+            Op::CreateApplication,
+            "ap-southeast-4",
+            applications_collection("ap-southeast-4"),
+        ),
+        (
+            "a read that names one application",
+            Op::GetApplication,
+            REGION,
+            application_id.clone(),
+        ),
+    ];
+
+    for (who, principal) in &principals {
+        for (row, op, region, resource) in &rows {
+            let case = format!("{who}: {row}");
+            let (method, path, body) = op.request(&application_id, "unused-template");
+            let answer = emulator
+                .repo_in(&principal.access_key_id, region, method, &path, body)
+                .await;
+            assert_eq!(
+                answer.status, 403,
+                "case {case:?}: expected 403, got {} with {}",
+                answer.status, answer.body
+            );
+            let expected = not_authorized(&principal.arn, op.name(), resource);
+            assert_eq!(
+                answer.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                answer.message
+            );
+        }
+    }
+}
+
+/// The same rule from the DECISION's side: the collection ARN is what the grant is matched
+/// against, so a statement written over the applications collection serves a call that names
+/// no application, while one scoped to a single application does not.
+///
+/// The rows differ in what the statement's `Resource` spans — the collection of the region
+/// the call is signed for, every application of every region, the collection of another
+/// region, and one application — against the same action.
+#[tokio::test]
+async fn a_grant_over_the_applications_collection_serves_a_call_that_names_none() {
+    let emulator = Emulator::new();
+    let application_id = emulator.published("authz-collection-app").await;
+
+    // (case, the statement's Resource, whether the listing is served)
+    let rows: Vec<(&str, String, bool)> = vec![
+        (
+            "the collection of the region the call is signed for",
+            applications_collection(REGION),
+            true,
+        ),
+        (
+            "every application of every region",
+            "arn:aws:serverlessrepo:*:*:applications/*".to_string(),
+            true,
+        ),
+        (
+            "the collection of another region",
+            applications_collection("eu-central-1"),
+            false,
+        ),
+        ("one application's own ARN", application_id.clone(), false),
+    ];
+
+    for (index, (case, resource, served)) in rows.iter().enumerate() {
+        let principal = emulator
+            .assumed_role(
+                &format!("authz-collection-role-{index}"),
+                Some(&policy_allowing(&["ListApplications"], resource)),
+            )
+            .await;
+        let answer = call(
+            &emulator,
+            &principal,
+            Op::ListApplications,
+            &application_id,
+            "unused-template",
+        )
+        .await;
+        if *served {
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: expected the listing to be served, got {} with {}",
+                answer.status, answer.body
+            );
+        } else {
+            assert_eq!(
+                answer.status, 403,
+                "case {case:?}: expected 403, got {} with {}",
+                answer.status, answer.body
+            );
+            let expected = not_authorized(
+                &principal.arn,
+                "ListApplications",
+                &applications_collection(REGION),
+            );
+            assert_eq!(
+                answer.message, expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                answer.message
+            );
+        }
+    }
 }
 
 /// RULE, part 1: a caller holding NO identity-based grant is refused every operation of this

@@ -140,11 +140,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for IdentityGate<Eng> {
 
 /// The resource ARN the request `parts` addresses, by the route it named.
 ///
-/// The same ARN the operation behind the gate is judged against: the workspace the path
-/// names, the workspaces collection for a request that addresses no single workspace, and —
-/// on the tag plane, whose `resourceArn` is the resource itself — the ARN the request
+/// The same ARN the operation behind the gate is judged against: the resource the request
+/// names, and otherwise the COLLECTION ITS OWN ROUTE addresses — the workspaces collection
+/// for a route beneath `/workspaces`, the version catalogue for the one that publishes it —
+/// and, on the tag plane, whose `resourceArn` is the resource itself, the ARN the request
 /// carried. A path this service serves no operation for never reaches the gate, so the
-/// collection stands for it.
+/// workspaces collection stands for it.
 fn addressed_resource(parts: &::http::request::Parts, region: &str) -> String {
     let path = parts.uri.path().trim_matches('/');
     let mut segments = path.split('/');
@@ -154,10 +155,11 @@ fn addressed_resource(parts: &::http::request::Parts, region: &str) -> String {
         // `/tags/{resourceArn}`: the member IS the resource, and it travels percent-encoded
         // in one path segment.
         crate::state::TAG_PLANE_SEGMENT => decoded_segment(named),
-        // `/versions`, which names a workspace in a query parameter when it is scoped to one.
+        // `/versions`, which names a workspace in a query parameter when it is scoped to one
+        // and otherwise addresses the version catalogue itself.
         crate::state::VERSIONS_PLANE_SEGMENT => match query_value(parts, WORKSPACE_ID_QUERY) {
             Some(id) => crate::state::workspace_arn(region, &id),
-            None => crate::state::workspaces_arn(region),
+            None => crate::state::versions_arn(region),
         },
         // `/workspaces` and everything beneath it, which is every other route of this
         // service: the first segment after the collection is the workspace.
@@ -232,8 +234,8 @@ mod tests {
     }
 
     /// RULE: the gate is judged against the ARN the REQUEST addresses — the workspace its
-    /// path names, the workspaces collection for a request that addresses no single
-    /// workspace, and the `resourceArn` itself on the tag plane.
+    /// path names, the collection its own route addresses for a request that names no single
+    /// resource, and the `resourceArn` itself on the tag plane.
     ///
     /// The rows span every route shape this service serves: the collection, one workspace,
     /// a sub-resource beneath one, the version catalogue in both its scopes, and the tag
@@ -244,6 +246,7 @@ mod tests {
         let account = ::engine::emulator_account_id();
         let collection = format!("arn:aws:grafana:{region}:{account}:/workspaces");
         let workspace = format!("{collection}/g-0123456789");
+        let catalogue = format!("arn:aws:grafana:{region}:{account}:/versions");
         // (case, the request URI, the ARN it addresses)
         let rows: Vec<(&str, String, String)> = vec![
             ("the workspaces collection", "/workspaces".to_string(), collection.clone()),
@@ -265,7 +268,12 @@ mod tests {
             (
                 "the version catalogue, which names no workspace",
                 "/versions".to_string(),
-                collection.clone(),
+                catalogue.clone(),
+            ),
+            (
+                "the version catalogue beside another parameter, still naming no workspace",
+                "/versions?maxResults=1".to_string(),
+                catalogue.clone(),
             ),
             (
                 "the version catalogue scoped to one workspace",

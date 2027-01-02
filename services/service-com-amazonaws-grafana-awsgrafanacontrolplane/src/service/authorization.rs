@@ -39,9 +39,10 @@
 //! Amazon Managed Grafana publishes no resource-based policy of its own — the model
 //! declares no policy operation and no policy member — so the decision here is the
 //! identity-based one alone. The resource an operation is judged against is the ARN of the
-//! workspace the request NAMES ([`crate::state::workspace_arn`]), or of the workspaces
-//! collection ([`crate::state::workspaces_arn`]) for one that addresses no single
-//! workspace.
+//! workspace the request NAMES ([`crate::state::workspace_arn`]), or — for one that names no
+//! single resource — of the COLLECTION the operation's own route addresses: the workspaces
+//! collection ([`crate::state::workspaces_arn`]) for the operations bound beneath it, and the
+//! version catalogue ([`crate::state::versions_arn`]) for the one that publishes it.
 //!
 //! ## The condition context
 //!
@@ -584,6 +585,11 @@ mod tests {
                 "an action about one workspace",
                 "DescribeWorkspace",
                 crate::state::workspace_arn(region, "g-0123456789"),
+            ),
+            (
+                "an action about the version catalogue",
+                "ListVersions",
+                crate::state::versions_arn(region),
             ),
         ];
         for (case, operation, resource) in rows {

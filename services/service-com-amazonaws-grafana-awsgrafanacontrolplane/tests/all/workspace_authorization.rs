@@ -12,8 +12,8 @@
 //! explicit `Deny` covers, is answered HTTP 403 `AccessDeniedException` and changes
 //! nothing, while a request a matching `Allow` covers reaches the operation's own answer.
 //! The refusal names the principal, the action and the resource the request addressed: the
-//! ARN of the workspace it named, or of the account's workspaces collection for an
-//! operation that addresses no single workspace.
+//! ARN of the workspace it named, or of the collection its own route addresses for an
+//! operation that names no single resource.
 //!
 //! The role, the user, their policies and the session live in the IAM and STS stores of
 //! the SAME shared engine — the stores those services' own handlers write — so the
@@ -57,6 +57,13 @@ mod request_tag_condition;
 /// A child module of this suite for the same reason.
 #[path = "workspace_authorization/workspace_scoped_reads.rs"]
 mod workspace_scoped_reads;
+
+/// WHICH RESOURCE a refusal names: the one the request's own route addresses, whichever of
+/// IAM's rules refused it.
+///
+/// A child module of this suite for the same reason.
+#[path = "workspace_authorization/action_resource_arn.rs"]
+mod action_resource_arn;
 
 /// The Region every call below is signed for, and so the Region of every ARN a refusal
 /// names.

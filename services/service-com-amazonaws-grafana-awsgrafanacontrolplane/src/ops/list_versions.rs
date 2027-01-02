@@ -166,11 +166,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reading anything, so a caller whose identity-based policies do not allow this
         // action is refused without being told anything about the catalogue or the
         // workspace. The resource is the workspace the request NAMES, when it names one,
-        // and otherwise the workspaces collection of the account.
+        // and otherwise the version catalogue this route publishes — the collection this
+        // action is about, not the workspaces collection.
         let region = crate::state::request_region(ctx.parts());
         let resource = match input.workspace_id.as_deref() {
             Some(id) => crate::state::workspace_arn(&region, id),
-            None => crate::state::workspaces_arn(&region),
+            None => crate::state::versions_arn(&region),
         };
         crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME, &resource)
             .map_err(ListVersionsErrorModeled::AccessDeniedException)?;

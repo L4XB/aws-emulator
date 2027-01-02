@@ -1772,17 +1772,33 @@ pub fn service_account_quota_exceeded(
 /// The ARN of this account's WORKSPACES COLLECTION in `region`:
 /// `arn:aws:grafana:<region>:<account>:/workspaces`.
 ///
+/// The collection is the resource an action that addresses no single workspace is
+/// about — a create, which is what mints one, and a listing of them.
+pub fn workspaces_arn(region: &str) -> String {
+    collection_arn(region, WORKSPACE_ARN_RESOURCE_TYPE)
+}
+
+/// The ARN of this account's VERSION CATALOGUE in `region`:
+/// `arn:aws:grafana:<region>:<account>:/versions`.
+///
+/// The catalogue is a collection of this service in its own right — it is the
+/// resource the route that publishes it addresses
+/// ([`VERSIONS_PLANE_SEGMENT`], `smithy_query(query="digest")`) — so an action
+/// about it is about `/versions` and not about the workspaces collection.
+pub fn versions_arn(region: &str) -> String {
+    collection_arn(region, VERSIONS_PLANE_SEGMENT)
+}
+
+/// The ARN of one COLLECTION of this service in `region`, named by the path segment
+/// its route addresses: `arn:aws:grafana:<region>:<account>:/<collection>`.
+///
 /// The resource section of an Amazon Managed Grafana ARN carries a LEADING `/`
 /// (the form this service's own `resourceArn` members take, see
-/// [`not_a_workspace_arn`]), and the collection is the resource an action that
-/// addresses no single workspace is about — a create, which is what mints one,
-/// and a listing.
-pub fn workspaces_arn(region: &str) -> String {
-    ::engine::emulator_arn(
-        GRAFANA_ARN_NAMESPACE,
-        region,
-        &format!("/{WORKSPACE_ARN_RESOURCE_TYPE}"),
-    )
+/// [`not_a_workspace_arn`]), and a request that addresses no single resource is
+/// about the collection its OWN route names — so the one spelling lives here and
+/// every collection ARN is built from it.
+fn collection_arn(region: &str, collection: &str) -> String {
+    ::engine::emulator_arn(GRAFANA_ARN_NAMESPACE, region, &format!("/{collection}"))
 }
 
 /// The ARN of ONE workspace in `region`:

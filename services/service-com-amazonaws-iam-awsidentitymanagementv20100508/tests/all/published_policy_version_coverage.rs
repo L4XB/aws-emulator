@@ -66,6 +66,13 @@ struct Published {
     description: Option<&'static str>,
 }
 
+/// The description AWS publishes for the grant the AWS X-Ray daemon relays trace segments
+/// under — a sentence carrying an apostrophe, a parenthetical and an abbreviation, so the row
+/// spans punctuation a reader has to reproduce as AWS writes it.
+const XRAY_DAEMON_DESCRIPTION: &str = "Allow the AWS X-Ray Daemon to relay raw trace segments \
+                                       data to the service's API and retrieve sampling data \
+                                       (rules, targets, etc.) to be used by the X-Ray SDK.";
+
 /// The rows.
 ///
 /// SOURCE: the AWS Managed Policy Reference (the per-policy pages of the IAM User Guide) and
@@ -110,6 +117,17 @@ const PUBLISHED: &[Published] = &[
         created: "2019-05-01T22:36:14Z",
         updated: "2023-12-18T16:42:05Z",
         description: Some("Deny all access."),
+    },
+    // Revised once, years after it was published, so its two instants are years apart while its
+    // default is still a single-digit version.
+    Published {
+        path: "/",
+        policy_name: "AWSXRayDaemonWriteAccess",
+        policy_id: Some("ANPAIOE47HSUE5AVBNEDM"),
+        default_version_id: "v2",
+        created: "2018-08-28T23:00:33Z",
+        updated: "2024-02-13T21:58:30Z",
+        description: Some(XRAY_DAEMON_DESCRIPTION),
     },
     Published {
         path: "/",

@@ -57,6 +57,10 @@ const PUBLISHED_DESCRIPTIONS: &[(&str, &str)] = &[
         "AWSLambdaVPCAccessExecutionRole",
         "Provides minimum permissions for a Lambda function to execute while accessing a resource within a VPC - create, describe, delete network interfaces and write permissions to CloudWatch Logs.",
     ),
+    (
+        "AWSXRayDaemonWriteAccess",
+        "Allow the AWS X-Ray Daemon to relay raw trace segments data to the service's API and retrieve sampling data (rules, targets, etc.) to be used by the X-Ray SDK.",
+    ),
     ("AWSXrayFullAccess", "AWS X-Ray full access managed policy"),
     (
         "AWSXrayReadOnlyAccess",

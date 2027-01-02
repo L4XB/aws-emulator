@@ -330,6 +330,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // It binds no `sourceArn`, so the merged record's source is the one the
         // create resolved against Amazon EC2 and this call names no subnet to
         // resolve: the source rule is refused on nothing here.
+        //
+        // A port this REQUEST assigns is judged against the protocol the probe
+        // then has ([`crate::state::check_requested_port`]); a port the record
+        // already held is not a member this request named, so an update that
+        // names neither keeps it.
+        crate::state::check_requested_port(input.destination_port, &merged.protocol)
+            .map_err(validation)?;
         let address_family = crate::state::validate_probe_spec(
             &merged,
             "",

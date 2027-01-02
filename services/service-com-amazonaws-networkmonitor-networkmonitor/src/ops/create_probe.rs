@@ -13,6 +13,15 @@
 //! ([`crate::state::validate_probe_spec`]), so a malformed probe is refused by
 //! the clause naming the member it got wrong.
 //!
+//! WHAT THE REQUEST SAYS IS JUDGED BEFORE WHAT IT NAMES. The probe rules that
+//! need nothing but the request ([`crate::state::validate_probe_body`]: the
+//! `destination` format, the `destinationPort` / `protocol` pairing) are applied
+//! first, then the MONITOR the probe would be attached to is resolved (the
+//! modelled 404 `ResourceNotFoundException` for a name this service holds none
+//! for), and only then the probe's SOURCE. So a caller that got its own body
+//! wrong is told which member to fix rather than that some resource was not
+//! found.
+//!
 //! The probe's source is a VPC subnet, which is Amazon EC2's resource, so
 //! `probe.sourceArn` is resolved against EC2
 //! ([`crate::state::resolve_source_subnet`]): an ARN naming a subnet EC2 holds
@@ -22,7 +31,10 @@
 //! The tags the request assigns the probe (`tags` and `probe.tags`) are a
 //! caller's own, so a key in the namespace AWS reserves for its tags
 //! ([`crate::state::RESERVED_TAG_KEY_PREFIX`]) is refused with the modelled 400
-//! `ValidationException` and mints nothing. Those two maps are UNIONED into the
+//! `ValidationException` and mints nothing; a key outside the bounds the
+//! modelled `TagKey` declares is refused at the service's front door
+//! ([`tag_key_bounds`]), since a map's KEY is the one constrained leaf the
+//! framework's own walk does not report. Those two maps are UNIONED into the
 //! probe's one tag map, so the per-resource tag maximum
 //! ([`crate::state::MAX_TAGS_PER_RESOURCE`]) is judged on that union rather than
 //! on either half — each is inside the modelled `TagMap` maximum on its own, so
@@ -180,6 +192,16 @@ fn output_for(probe: &crate::state::Probe) -> CreateProbeOutput {
     crate::state::probe_report!(CreateProbeOutput, probe)
 }
 
+/// How this operation's request body breaks the bounds the modelled `TagKey`
+/// declares, if it does: over the request's own `tags` and then the probe's,
+/// the two maps whose union the probe carries. Read by the service's front door
+/// ([`crate::service`]) before this handler runs, since a map's KEY is the one
+/// constrained leaf the framework's own walk does not report.
+pub fn tag_key_bounds(input: &CreateProbeInput) -> Option<String> {
+    crate::state::tag_key_bounds_refusal(input.tags.as_ref())
+        .or_else(|| crate::state::tag_key_bounds_refusal(input.probe.tags.as_ref()))
+}
+
 /// The `CreateProbe` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -293,11 +315,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             packet_size: input.probe.packet_size,
             tags,
         };
+        // What the probe SAYS is judged on the request alone, before any
+        // resource the request names is resolved — neither the monitor the
+        // probe would be attached to nor the subnet its `sourceArn` names — so
+        // a request that got its own body wrong is told which member it has to
+        // fix rather than which resource the service went looking for.
+        // `crate::state::build_probe` below applies the same rules when it
+        // writes the record.
+        crate::state::check_requested_port(spec.destination_port, &spec.protocol)
+            .map_err(validation)?;
+        crate::state::validate_probe_body(&spec, &crate::state::member_path("probe"))
+            .map_err(validation)?;
         // `probe.sourceArn` is "The ARN of the subnet": the source is a VPC
         // subnet, which is EC2's resource, so which subnet it names is resolved
         // against EC2 rather than taken on trust from the ARN's shape. Asked
         // BEFORE this service's store is locked, because it is an in-process
-        // call into another service.
+        // call into another service, and only once the body has been accepted,
+        // so a request refused on its body asks EC2 nothing.
         let source = crate::state::resolve_source_subnet(ctx, &region, &spec.source_arn).await;
 
         let mut store = state.lock();
@@ -326,13 +360,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The probe has to satisfy the probe rules on its own before the request
-        // is judged on how many probes its monitor or its subnet already holds,
-        // so a malformed probe is refused for what it says.
-        // `crate::state::build_probe` below applies the same rules when it
-        // writes the record.
-        crate::state::validate_probe_spec(&spec, &crate::state::member_path("probe"), &source)
-            .map_err(validation)?;
+        // The probe's source, now that the body stands and the monitor it would
+        // be attached to exists: a `sourceArn` naming a subnet EC2 holds none
+        // for is refused here, after the resource the request addressed was
+        // found. `crate::state::build_probe` below applies the same rules when
+        // it writes the record.
+        crate::state::validate_probe_source(&spec, &source).map_err(validation)?;
         // Only once the probe stands on its own is the request judged on the
         // COUNT ceilings: a probe occupies a slot in its monitor and a slot in
         // the subnet its `sourceArn` names, and a monitor holds only so many of

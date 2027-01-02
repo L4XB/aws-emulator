@@ -156,7 +156,7 @@ async fn a_probe_write_moves_the_containing_monitors_modified_at() {
         ("UpdateProbe: no member at all", Call::Update(r#"{}"#), false),
         (
             "UpdateProbe: several members at once, all new",
-            Call::Update(r#"{"protocol":"ICMP","destination":"203.0.113.9","packetSize":8500}"#),
+            Call::Update(r#"{"destinationPort":9090,"destination":"203.0.113.9","packetSize":8500}"#),
             true,
         ),
         ("CreateProbe: a second probe", Call::Create, true),

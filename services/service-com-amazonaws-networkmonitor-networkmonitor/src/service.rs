@@ -73,6 +73,13 @@
 //! violation from a URI one. [`FrontDoor`] is where that distinction lives:
 //! each modelled operation is served wrapped in it, and the wrapper reads the
 //! HTTP BINDING of the violated member off that operation's own input schema.
+//!
+//! WHICH bounds that front door applies are the ones the SERVICE enforces: a
+//! probe's numeric members are declared from this crate's overlay model (see
+//! `smithy-model/LOCAL-ADDITIONS.md`), so a `destinationPort` past the port
+//! space's own ceiling ([`crate::state::MAX_DESTINATION_PORT`]) is refused
+//! here, while a `packetSize` the published snapshot's range excludes is not —
+//! such a request is answered on the resources it names.
 
 pub mod authorization;
 
@@ -123,12 +130,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
 /// key `ServerProtocol::routing_key` resolves and the generated table is keyed
 /// by.
 macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident => $tag_keys:expr),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
                 ::std::boxed::Box::new(FrontDoor::new(
                     crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                    $tag_keys,
                 )) as ::std::boxed::Box<dyn ErasedOperation>,
             );
         )+
@@ -148,18 +156,18 @@ impl EmulatedService<::engine::InMemoryEngine> {
         wrap_operations!(
             front_door,
             engine,
-            create_monitor::CreateMonitor,
-            create_probe::CreateProbe,
-            delete_monitor::DeleteMonitor,
-            delete_probe::DeleteProbe,
-            get_monitor::GetMonitor,
-            get_probe::GetProbe,
-            list_monitors::ListMonitors,
-            list_tags_for_resource::ListTagsForResource,
-            tag_resource::TagResource,
-            untag_resource::UntagResource,
-            update_monitor::UpdateMonitor,
-            update_probe::UpdateProbe,
+            create_monitor::CreateMonitor => crate::ops::create_monitor::tag_key_bounds,
+            create_probe::CreateProbe => crate::ops::create_probe::tag_key_bounds,
+            delete_monitor::DeleteMonitor => no_tag_map,
+            delete_probe::DeleteProbe => no_tag_map,
+            get_monitor::GetMonitor => no_tag_map,
+            get_probe::GetProbe => no_tag_map,
+            list_monitors::ListMonitors => no_tag_map,
+            list_tags_for_resource::ListTagsForResource => no_tag_map,
+            tag_resource::TagResource => crate::ops::tag_resource::tag_key_bounds,
+            untag_resource::UntagResource => no_tag_map,
+            update_monitor::UpdateMonitor => no_tag_map,
+            update_probe::UpdateProbe => no_tag_map,
         );
         Self {
             entry: crate::ServiceDefinition::new(engine),
@@ -189,15 +197,32 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// The violations come from the framework's own machinery (the protocol's
 /// deserializer and `constraints::validate` over the built input), so this
 /// cannot find a different set from the walk that follows it.
-struct FrontDoor<O> {
+struct FrontDoor<O: Operation> {
     operation: O,
+    /// How this operation's body breaks the bounds the modelled `TagKey`
+    /// declares, if it does ([`crate::state::tag_key_bounds_refusal`]): a map's
+    /// KEY is the one constrained leaf the framework's walk does not report, so
+    /// the front door judges it here — one function per operation, because only
+    /// the operation knows where in its input a tag map sits. An operation that
+    /// takes none answers [`no_tag_map`].
+    tag_keys: fn(&O::Input) -> Option<String>,
 }
 
-impl<O> FrontDoor<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+impl<O: Operation> FrontDoor<O> {
+    /// Wrap one operation, already constructed from the shared engine, with the
+    /// tag-key rule its own input carries.
+    fn new(operation: O, tag_keys: fn(&O::Input) -> Option<String>) -> Self {
+        Self {
+            operation,
+            tag_keys,
+        }
     }
+}
+
+/// The answer for an operation whose body carries no tag map: there is no key
+/// for the front door to judge.
+fn no_tag_map<I>(_input: &I) -> Option<String> {
+    None
 }
 
 impl<O> ErasedOperation for FrontDoor<O>
@@ -214,9 +239,9 @@ where
             // The protocol is read, used and dropped inside this one statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across
             // the await below would make this future non-`Send`.
-            let refused = body_violations::<O>(svc.definition().protocol(), req);
-            if !refused.is_empty() {
-                return front_door_rejection(svc, req, refused);
+            let refused = body_refusal::<O>(svc.definition().protocol(), req, self.tag_keys);
+            if let Some((violations, message)) = refused {
+                return front_door_rejection(svc, req, violations, message);
             }
             self.operation.run(svc, req, ctx).await
         })
@@ -229,28 +254,40 @@ where
     }
 }
 
-/// Every modelled constraint `req`'s BODY breaks, for the operation `O`.
+/// What `req`'s BODY breaks, for the operation `O`, and the sentence this
+/// service's front door states for it — `None` for a body it does not refuse.
 ///
-/// Empty when the body satisfies the model, when the operation binds nothing to
+/// `None` when the body satisfies the model, when the operation binds nothing to
 /// the body, and when the request cannot be read into `O`'s input shape at all —
 /// a codec failure is not a constraint violation, so it is left to the
 /// framework's own walk, which refuses it in this service's modelled
 /// `ValidationException`.
-fn body_violations<O: Operation>(
+///
+/// Two classes, in order: a value outside a modelled constraint, which is the
+/// class the front door reports rather than the member
+/// ([`INVALID_REQUEST_BODY`]), and a tag KEY outside the bounds its shape
+/// declares, which the framework's walk never reports and whose refusal states
+/// the requirements that key has to satisfy (`tag_keys`).
+fn body_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
-) -> Vec<Violation> {
+    tag_keys: fn(&O::Input) -> Option<String>,
+) -> Option<(Vec<Violation>, String)> {
     let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
-        return Vec::new();
+        return None;
     };
     let Ok(input) = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer) else {
-        return Vec::new();
+        return None;
     };
     drop(deserializer);
-    constraints::validate(&input, O::INPUT_SCHEMA)
+    let violations: Vec<Violation> = constraints::validate(&input, O::INPUT_SCHEMA)
         .into_iter()
         .filter(|violation| binds_to_body(O::INPUT_SCHEMA, &violation.path))
-        .collect()
+        .collect();
+    if !violations.is_empty() {
+        return Some((violations, INVALID_REQUEST_BODY.to_string()));
+    }
+    tag_keys(&input).map(|message| (Vec::new(), message))
 }
 
 /// Whether `violation_path` names a member `input_schema` carries in the request
@@ -284,12 +321,17 @@ fn binds_to_body(input_schema: &Schema, violation_path: &str) -> bool {
 /// The envelope and the status stay with the framework's refusal channel
 /// (`refusal_response`, which the generated entry renders from the service's
 /// model-derived protocol); only the code and the message are this service's.
-fn front_door_rejection(svc: &dyn Service, req: &RtRequest, refused: Vec<Violation>) -> RtResponse {
+fn front_door_rejection(
+    svc: &dyn Service,
+    req: &RtRequest,
+    refused: Vec<Violation>,
+    message: String,
+) -> RtResponse {
     svc.definition().refusal_response(
         ProtocolError::Invalid(refused),
         Some(Refused {
             code: BAD_REQUEST_EXCEPTION.to_string(),
-            message: INVALID_REQUEST_BODY.to_string(),
+            message,
         }),
         req,
     )

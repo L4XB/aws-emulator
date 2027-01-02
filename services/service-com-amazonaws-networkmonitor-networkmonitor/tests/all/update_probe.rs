@@ -121,9 +121,9 @@ async fn probe_fixture(
 /// stored record alone; what it answers is what every later read reports.
 ///
 /// The table spans the class the rule covers: which members the request names
-/// (one, several, all of them, none at all), their values at the published
-/// bounds of `packetSize` (`@range(56..8500)`) and `destinationPort`
-/// (documented floor `1`, modelled ceiling `65536`), both address families, both
+/// (one, several, all of them, none at all), their values at the bounds the
+/// service enforces for `packetSize` (`1`..`8500`) and `destinationPort` (the
+/// port space, `0`..`65535`), both address families, both
 /// protocols in each direction, and a stored probe that starts out with a port
 /// and one that does not. The recorded case (an update naming only `packetSize`)
 /// is one row.
@@ -188,10 +188,10 @@ async fn an_update_replaces_only_the_members_it_names() {
                    "packetSize": 56, "addressFamily": "IPV4", "state": "ACTIVE"}),
         ),
         (
-            "destinationPort at the modelled range ceiling",
+            "destinationPort at the last port of the port space",
             r#"{"sourceArn":"SOURCE","destination":"10.0.0.8","protocol":"TCP","destinationPort":443,"packetSize":56}"#,
-            r#"{"destinationPort":65536}"#,
-            json!({"destination": "10.0.0.8", "destinationPort": 65536, "protocol": "TCP",
+            r#"{"destinationPort":65535}"#,
+            json!({"destination": "10.0.0.8", "destinationPort": 65535, "protocol": "TCP",
                    "packetSize": 56, "addressFamily": "IPV4", "state": "ACTIVE"}),
         ),
         (
@@ -622,12 +622,12 @@ async fn a_probe_can_be_deactivated_and_reactivated() {
 /// update leaves the stored probe exactly as it was.
 ///
 /// The table also pins WHICH refusal each row gets: a body value outside the
-/// member's own modelled constraint is refused by the service's front door with
-/// `BadRequestException`, while a value inside every modelled constraint that
-/// breaks a rule the model states in prose reaches the handler and is refused
-/// with the modelled `ValidationException`. It carries each published bound of
-/// `packetSize` (`@range(56..8500)`) and `destinationPort`
-/// (`@range(0..65536)`, documented floor `1`) and one past it.
+/// bound the SERVICE holds that member to is refused by the service's front door
+/// with `BadRequestException`, while a value inside every such bound that breaks
+/// a rule the model states in prose reaches the handler and is refused with the
+/// modelled `ValidationException`. It carries each enforced bound of
+/// `packetSize` (`1`..`8500`) and `destinationPort` (the port space,
+/// `0`..`65535`) and one past it.
 #[tokio::test]
 async fn an_update_is_refused_when_the_merged_record_breaks_a_rule() {
     // (case, created probe, PATCH body, expected status, expected error code)
@@ -661,14 +661,21 @@ async fn an_update_is_refused_when_the_merged_record_breaks_a_rule() {
             "ValidationException",
         ),
         (
-            "destinationPort 0: inside the modelled range, below the documented floor",
-            r#"{"sourceArn":"SOURCE","destination":"10.0.3.5","protocol":"TCP","destinationPort":443,"packetSize":56}"#,
-            r#"{"destinationPort":0}"#,
+            "a destinationPort on a probe whose protocol has none",
+            r#"{"sourceArn":"SOURCE","destination":"10.0.3.5","protocol":"ICMP","packetSize":56}"#,
+            r#"{"destinationPort":443}"#,
             400,
             "ValidationException",
         ),
         (
-            "destinationPort one past the modelled range ceiling",
+            "destinationPort one past the port space",
+            r#"{"sourceArn":"SOURCE","destination":"10.0.3.12","protocol":"TCP","destinationPort":443,"packetSize":56}"#,
+            r#"{"destinationPort":65536}"#,
+            400,
+            "BadRequestException",
+        ),
+        (
+            "destinationPort further past the port space",
             r#"{"sourceArn":"SOURCE","destination":"10.0.3.6","protocol":"TCP","destinationPort":443,"packetSize":56}"#,
             r#"{"destinationPort":65537}"#,
             400,
@@ -682,14 +689,14 @@ async fn an_update_is_refused_when_the_merged_record_breaks_a_rule() {
             "BadRequestException",
         ),
         (
-            "packetSize one below the modelled range floor",
+            "packetSize 0: below the floor the service enforces",
             r#"{"sourceArn":"SOURCE","destination":"10.0.3.8","protocol":"ICMP","packetSize":56}"#,
-            r#"{"packetSize":55}"#,
+            r#"{"packetSize":0}"#,
             400,
             "BadRequestException",
         ),
         (
-            "packetSize one past the modelled range ceiling",
+            "packetSize one past the enforced ceiling",
             r#"{"sourceArn":"SOURCE","destination":"10.0.3.9","protocol":"ICMP","packetSize":56}"#,
             r#"{"packetSize":8501}"#,
             400,

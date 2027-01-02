@@ -1,0 +1,240 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.networkmonitor#Port": {
+      "type": "integer",
+      "traits": {
+        "smithy.api#range": { "min": 0, "max": 65535 }
+      }
+    },
+    "com.amazonaws.networkmonitor#PacketSize": {
+      "type": "integer",
+      "traits": {
+        "smithy.api#range": { "min": 1, "max": 8500 }
+      }
+    },
+    "com.amazonaws.networkmonitor#CreateMonitor": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.networkmonitor#CreateMonitorInput" },
+      "traits": {
+        "smithy.api#http": { "method": "POST", "uri": "/monitors" }
+      }
+    },
+    "com.amazonaws.networkmonitor#CreateProbe": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.networkmonitor#CreateProbeInput" },
+      "traits": {
+        "smithy.api#http": { "method": "POST", "uri": "/monitors/{monitorName}/probes" }
+      }
+    },
+    "com.amazonaws.networkmonitor#UpdateProbe": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.networkmonitor#UpdateProbeInput" },
+      "traits": {
+        "smithy.api#http": {
+          "method": "PATCH",
+          "uri": "/monitors/{monitorName}/probes/{probeId}"
+        }
+      }
+    },
+    "com.amazonaws.networkmonitor#CreateMonitorInput": {
+      "type": "structure",
+      "members": {
+        "monitorName": {
+          "target": "com.amazonaws.networkmonitor#ResourceName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "probes": { "target": "com.amazonaws.networkmonitor#CreateMonitorProbeInputList" },
+        "aggregationPeriod": { "target": "com.amazonaws.networkmonitor#AggregationPeriod" },
+        "clientToken": {
+          "target": "smithy.api#String",
+          "traits": { "smithy.api#idempotencyToken": {} }
+        },
+        "tags": { "target": "com.amazonaws.networkmonitor#TagMap" }
+      }
+    },
+    "com.amazonaws.networkmonitor#CreateProbeInput": {
+      "type": "structure",
+      "members": {
+        "monitorName": {
+          "target": "com.amazonaws.networkmonitor#ResourceName",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#httpLabel": {}
+          }
+        },
+        "probe": {
+          "target": "com.amazonaws.networkmonitor#ProbeInput",
+          "traits": { "smithy.api#required": {} }
+        },
+        "clientToken": {
+          "target": "smithy.api#String",
+          "traits": { "smithy.api#idempotencyToken": {} }
+        },
+        "tags": { "target": "com.amazonaws.networkmonitor#TagMap" }
+      }
+    },
+    "com.amazonaws.networkmonitor#UpdateProbeInput": {
+      "type": "structure",
+      "members": {
+        "monitorName": {
+          "target": "com.amazonaws.networkmonitor#ResourceName",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#httpLabel": {}
+          }
+        },
+        "probeId": {
+          "target": "com.amazonaws.networkmonitor#ProbeId",
+          "traits": {
+            "smithy.api#required": {},
+            "smithy.api#httpLabel": {}
+          }
+        },
+        "state": { "target": "com.amazonaws.networkmonitor#ProbeState" },
+        "destination": { "target": "com.amazonaws.networkmonitor#Destination" },
+        "destinationPort": { "target": "com.amazonaws.networkmonitor#Port" },
+        "protocol": { "target": "com.amazonaws.networkmonitor#Protocol" },
+        "packetSize": { "target": "com.amazonaws.networkmonitor#PacketSize" }
+      }
+    },
+    "com.amazonaws.networkmonitor#ProbeInput": {
+      "type": "structure",
+      "members": {
+        "sourceArn": {
+          "target": "com.amazonaws.networkmonitor#Arn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "destination": {
+          "target": "com.amazonaws.networkmonitor#Destination",
+          "traits": { "smithy.api#required": {} }
+        },
+        "destinationPort": { "target": "com.amazonaws.networkmonitor#Port" },
+        "protocol": {
+          "target": "com.amazonaws.networkmonitor#Protocol",
+          "traits": { "smithy.api#required": {} }
+        },
+        "packetSize": { "target": "com.amazonaws.networkmonitor#PacketSize" },
+        "tags": { "target": "com.amazonaws.networkmonitor#TagMap" }
+      }
+    },
+    "com.amazonaws.networkmonitor#CreateMonitorProbeInputList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.networkmonitor#CreateMonitorProbeInput" }
+    },
+    "com.amazonaws.networkmonitor#CreateMonitorProbeInput": {
+      "type": "structure",
+      "members": {
+        "sourceArn": {
+          "target": "com.amazonaws.networkmonitor#Arn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "destination": {
+          "target": "com.amazonaws.networkmonitor#Destination",
+          "traits": { "smithy.api#required": {} }
+        },
+        "destinationPort": { "target": "com.amazonaws.networkmonitor#Port" },
+        "protocol": {
+          "target": "com.amazonaws.networkmonitor#Protocol",
+          "traits": { "smithy.api#required": {} }
+        },
+        "packetSize": { "target": "com.amazonaws.networkmonitor#PacketSize" },
+        "probeTags": { "target": "com.amazonaws.networkmonitor#TagMap" }
+      }
+    },
+    "com.amazonaws.networkmonitor#ResourceName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 200 },
+        "smithy.api#pattern": "^[a-zA-Z0-9_-]+$"
+      }
+    },
+    "com.amazonaws.networkmonitor#ProbeId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#pattern": "^probe-[a-z0-9A-Z-]{21,64}$"
+      }
+    },
+    "com.amazonaws.networkmonitor#Arn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 20, "max": 2048 },
+        "smithy.api#pattern": "^arn:.*$"
+      }
+    },
+    "com.amazonaws.networkmonitor#Destination": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 }
+      }
+    },
+    "com.amazonaws.networkmonitor#AggregationPeriod": {
+      "type": "long",
+      "traits": {
+        "smithy.api#range": { "min": 30 }
+      }
+    },
+    "com.amazonaws.networkmonitor#Protocol": {
+      "type": "enum",
+      "members": {
+        "TCP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TCP" }
+        },
+        "ICMP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ICMP" }
+        }
+      }
+    },
+    "com.amazonaws.networkmonitor#ProbeState": {
+      "type": "enum",
+      "members": {
+        "PENDING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PENDING" }
+        },
+        "ACTIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ACTIVE" }
+        },
+        "INACTIVE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "INACTIVE" }
+        },
+        "ERROR": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ERROR" }
+        },
+        "DELETING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETING" }
+        },
+        "DELETED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETED" }
+        }
+      }
+    },
+    "com.amazonaws.networkmonitor#TagMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.networkmonitor#TagKey" },
+      "value": { "target": "com.amazonaws.networkmonitor#TagValue" },
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 200 }
+      }
+    },
+    "com.amazonaws.networkmonitor#TagKey": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 }
+      }
+    },
+    "com.amazonaws.networkmonitor#TagValue": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 256 }
+      }
+    }
+  }
+}

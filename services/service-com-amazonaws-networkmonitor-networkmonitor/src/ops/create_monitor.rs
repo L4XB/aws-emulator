@@ -30,7 +30,18 @@
 //! The tags the request assigns — the monitor's `tags` and each probe's
 //! `probeTags` — are a caller's own, so a key in the namespace AWS reserves for
 //! its tags ([`crate::state::RESERVED_TAG_KEY_PREFIX`]) is refused with the
-//! modelled 400 `ValidationException` and creates nothing.
+//! modelled 400 `ValidationException` and creates nothing; a key outside the
+//! bounds the modelled `TagKey` declares is refused at the service's front door
+//! ([`tag_key_bounds`]), since a map's KEY is the one constrained leaf the
+//! framework's own walk does not report.
+//!
+//! WHAT THE REQUEST SAYS IS JUDGED BEFORE WHAT IT NAMES: every requested probe
+//! is held to the rules that need nothing but the request
+//! ([`crate::state::validate_probe_body`]: the `destination` format, the
+//! `destinationPort` / `protocol` pairing) BEFORE any `sourceArn` is resolved
+//! against EC2, so a request that got a probe's own body wrong is told which
+//! member to fix rather than that a subnet was not found — and a request refused
+//! on its body asks EC2 nothing.
 //!
 //! Each inline probe's source is a VPC subnet, which is Amazon EC2's resource,
 //! so every `sourceArn` the list carries is resolved against EC2
@@ -203,6 +214,22 @@ fn source_at(
     sources.get(position).unwrap_or(&UNRESOLVED)
 }
 
+/// How this operation's request body breaks the bounds the modelled `TagKey`
+/// declares, if it does: over the monitor's own `tags` and then each inline
+/// probe's `probeTags`, in request order, so the refusal is about the first map
+/// that carries such a key. Read by the service's front door
+/// ([`crate::service`]) before this handler runs, since a map's KEY is the one
+/// constrained leaf the framework's own walk does not report.
+pub fn tag_key_bounds(input: &CreateMonitorInput) -> Option<String> {
+    crate::state::tag_key_bounds_refusal(input.tags.as_ref()).or_else(|| {
+        input
+            .probes
+            .iter()
+            .flatten()
+            .find_map(|probe| crate::state::tag_key_bounds_refusal(probe.probe_tags.as_ref()))
+    })
+}
+
 /// The `CreateMonitor` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -310,11 +337,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(validation)?;
         }
 
+        // What each requested probe SAYS is judged on the request alone, before
+        // any resource the request names is resolved: a probe that got its own
+        // body wrong is told which member it has to fix, never that the subnet
+        // it named was not found. `crate::state::build_probe` below applies the
+        // same rules when it writes each record, and the source each probe
+        // names is judged once the bodies stand
+        // ([`crate::state::validate_probe_source`]).
+        for (position, spec) in specs.iter().enumerate() {
+            let probe_path = crate::state::element_path("probes", position + 1);
+            // The port this request assigns the probe, against the protocol it
+            // assigns with it.
+            crate::state::check_requested_port(spec.destination_port, &spec.protocol)
+                .map_err(validation)?;
+            crate::state::validate_probe_body(spec, &probe_path).map_err(validation)?;
+        }
+
         // Each inline probe's `sourceArn` is "The ARN of the subnet": the
         // source is a VPC subnet, which is EC2's resource, so which subnet each
         // one names is resolved against EC2, in request order, rather than taken
         // on trust from the ARN's shape. Asked BEFORE this service's store is
-        // locked, because each is an in-process call into another service.
+        // locked, because each is an in-process call into another service, and
+        // only once every requested probe's own body has been accepted, so a
+        // request refused on its body asks EC2 nothing.
         //
         // How many of those calls one request can make is bounded HERE, before
         // the work, by the ceiling on how many probes ONE monitor may hold
@@ -380,18 +425,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // Each requested probe has to satisfy the probe rules on its own before
-        // the request is judged on how many probes it asks for, so a malformed
-        // probe is refused for what it says rather than for the company it
-        // keeps. `crate::state::build_probe` below applies the same rules when
-        // it writes each record.
+        // Each requested probe's SOURCE, now that every requested probe's own
+        // body has been accepted: a probe whose `sourceArn` names a subnet EC2
+        // holds none for is refused here, once the request itself stands.
+        // `crate::state::build_probe` below applies the same rules when it
+        // writes each record.
         for (position, spec) in specs.iter().enumerate() {
-            crate::state::validate_probe_spec(
-                spec,
-                &crate::state::element_path("probes", position + 1),
-                source_at(&sources, position),
-            )
-            .map_err(validation)?;
+            crate::state::validate_probe_source(spec, source_at(&sources, position))
+                .map_err(validation)?;
         }
         // Only once every requested probe stands on its own is the request
         // judged on HOW MANY probes it asks for. Both count ceilings are of one

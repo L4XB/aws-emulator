@@ -48,11 +48,10 @@ struct Row {
     address_family: &'static str,
 }
 
-/// The rows. `destinationPort` is bounded by the model's `Port`
-/// (`smithy_query(query="shape",shape="Port")` -> `@range(min: 0, max: 65536)`)
-/// with the documented floor of `1` for `ProbeInput$destinationPort`, and
-/// `packetSize` by `PacketSize` (`@range(min: 56, max: 8500)`), so both bounds
-/// appear here.
+/// The rows. `destinationPort` is bounded by the port space the service holds
+/// `Port` to (`0`..`65535`, see `smithy-model/LOCAL-ADDITIONS.md`) and
+/// `packetSize` by the bound it holds `PacketSize` to (`1`..`8500`), so both
+/// ceilings appear here.
 const ROWS: &[Row] = &[
     Row {
         case: "the recorded case: ICMP to an IPv4 destination, one tag, no optional members",
@@ -74,7 +73,7 @@ const ROWS: &[Row] = &[
         case: "TCP to an IPv6 destination at the highest port and largest packet, three tags",
         destination: "2001:db8::1",
         protocol: "TCP",
-        extra: r#","destinationPort":65536,"packetSize":8500"#,
+        extra: r#","destinationPort":65535,"packetSize":8500"#,
         tags: r#"{"a":"1","b":"2","c":"3"}"#,
         address_family: "IPV6",
     },

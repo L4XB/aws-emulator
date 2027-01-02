@@ -47,37 +47,26 @@ const PER_MONITOR_MESSAGE: &str = "Maximum probes per monitor limit exceeded.";
 /// (`crate::state::PROBES_PER_SUBNET_MESSAGE`).
 const PER_SUBNET_MESSAGE: &str = "Maximum probes per subnet limit exceeded.";
 
-/// The requirement a `destination` that is not an IP literal breaks, from the
-/// model doc for `ProbeInput$destination` ("The destination IP address. This
-/// must be either `IPV4` or `IPV6`").
-const DESTINATION_REQUIREMENT: &str = "Member must be an IPv4 or IPv6 address";
-
-/// The requirement a `destinationPort` of `0` breaks, from the model doc for
-/// `ProbeInput$destinationPort` ("must be a number between `1` and `65536`").
-const PORT_FLOOR_REQUIREMENT: &str = "Member must have value greater than or equal to 1";
+/// The sentence a `destination` that is not an IP literal is refused with
+/// (`crate::state::destination_message`), from the model doc for
+/// `ProbeInput$destination` ("The destination IP address. This must be either
+/// `IPV4` or `IPV6`").
+fn destination_message(destination: &str) -> String {
+    format!("destination must be a valid IPv4 or IPv6 address: [{destination}]")
+}
 
 /// The whole sentence the cross-member TCP rule states
 /// (`crate::state::TCP_PORT_REQUIRED_MESSAGE`).
 const TCP_PORT_REQUIRED_MESSAGE: &str = "Destination port must be provided for TCP protocol.";
 
+/// The whole sentence the other half of that rule states
+/// (`crate::state::TCP_PORT_ONLY_MESSAGE`).
+const TCP_PORT_ONLY_MESSAGE: &str = "Destination port should only be provided for TCP protocol.";
+
 /// The subnet a malformed probe of [`spread_body`] is sourced from: one no
 /// well-formed probe of that body uses, so the probe is alone in its subnet and
 /// is never refused by the per-subnet count.
 const LONE_SUBNET: usize = 999;
-
-/// AWS's construction for ONE violated constraint, as
-/// `authored_refusal_messages` pins it.
-fn one_error(value: &str, member_path: &str, requirement: &str) -> String {
-    format!(
-        "1 validation error detected: Value '{value}' at '{member_path}' \
-         failed to satisfy constraint: {requirement}"
-    )
-}
-
-/// The dotted path of `member` within the probe sitting at `probe_path`.
-fn member_of(probe_path: &str, member: &str) -> String {
-    format!("{probe_path}.{member}")
-}
 
 /// An ARN of this account that names something OTHER than a VPC subnet, so a
 /// probe sourced from it breaks the `ProbeInput$sourceArn` rule ("The ARN of the
@@ -87,7 +76,7 @@ fn non_subnet_arn() -> String {
 }
 
 /// One probe body: the members `ProbeInput` and `CreateMonitorProbeInput` both
-/// require, plus whatever `extra` adds (`,"destinationPort":0`).
+/// require, plus whatever `extra` adds (`,"destinationPort":443`).
 fn probe_body(source_arn: &str, destination: &str, protocol: &str, extra: &str) -> String {
     format!(
         r#"{{"sourceArn":"{source_arn}","destination":"{destination}","protocol":"{protocol}","packetSize":56{extra}}}"#
@@ -134,25 +123,13 @@ fn flaws() -> Vec<Flaw> {
         Flaw {
             case: "a destination that is not an IP literal",
             body: |source_arn| probe_body(source_arn, "not-an-ip", "ICMP", ""),
-            refusal: |probe_path| {
-                one_error(
-                    "not-an-ip",
-                    &member_of(probe_path, "destination"),
-                    DESTINATION_REQUIREMENT,
-                )
-            },
+            refusal: |_| destination_message("not-an-ip"),
             keeps_subnet: true,
         },
         Flaw {
             case: "a dotted quad with an octet out of range",
             body: |source_arn| probe_body(source_arn, "10.0.0.256", "ICMP", ""),
-            refusal: |probe_path| {
-                one_error(
-                    "10.0.0.256",
-                    &member_of(probe_path, "destination"),
-                    DESTINATION_REQUIREMENT,
-                )
-            },
+            refusal: |_| destination_message("10.0.0.256"),
             keeps_subnet: true,
         },
         Flaw {
@@ -162,22 +139,16 @@ fn flaws() -> Vec<Flaw> {
             keeps_subnet: true,
         },
         Flaw {
-            case: "a destinationPort below the documented floor",
+            case: "a destinationPort carried by a protocol that has none",
             body: |source_arn| {
                 probe_body(
                     source_arn,
                     "198.51.100.8",
-                    "TCP",
-                    r#","destinationPort":0"#,
+                    "ICMP",
+                    r#","destinationPort":443"#,
                 )
             },
-            refusal: |probe_path| {
-                one_error(
-                    "0",
-                    &member_of(probe_path, "destinationPort"),
-                    PORT_FLOOR_REQUIREMENT,
-                )
-            },
+            refusal: |_| TCP_PORT_ONLY_MESSAGE.to_string(),
             keeps_subnet: true,
         },
         Flaw {

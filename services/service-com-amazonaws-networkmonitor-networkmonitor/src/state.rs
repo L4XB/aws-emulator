@@ -55,6 +55,7 @@
 //! carries, so there is no submitted value for a clause to be built from.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -151,19 +152,47 @@ pub const DEFAULT_AGGREGATION_PERIOD: i64 = 60;
 /// `UpdateProbe`) emits this one sentence.
 pub const TCP_PORT_REQUIRED_MESSAGE: &str = "Destination port must be provided for TCP protocol.";
 
-/// The smallest `destinationPort` the service accepts, from the model doc for
-/// `ProbeInput$destinationPort` ("must be a number between `1` and `65536`").
-/// The shape's `@range(min: 0, max: 65536)` admits `0`, so the handler applies
-/// the documented floor.
-pub const MIN_DESTINATION_PORT: i32 = 1;
+/// The refusal message for the OTHER half of that same cross-member rule: a
+/// `destinationPort` is "required only if the `protocol` is `TCP`", so a probe
+/// carrying a port for any other protocol names a member that protocol has no
+/// port for.
+///
+/// A FIXED sentence determined by the rule rather than by the request, for the
+/// reason given on [`TCP_PORT_REQUIRED_MESSAGE`], and stated by every operation
+/// that writes a probe record ([`validate_probe_body`]).
+pub const TCP_PORT_ONLY_MESSAGE: &str =
+    "Destination port should only be provided for TCP protocol.";
 
-/// What a probe `destination` has to be, as a refusal's clause states the
-/// requirement: the model documents `ProbeInput$destination` as "The destination
-/// IP address. This must be either `IPV4` or `IPV6`" and
-/// `UpdateProbeInput$destination` as "The updated IP address for the probe
-/// destination. This must be either an IPv4 or IPv6 address", and the shape
-/// carries only `@length(1..255)`, so the format is the service's to check.
-const DESTINATION_REQUIREMENT: &str = "Member must be an IPv4 or IPv6 address";
+/// The largest `destinationPort` the service accepts.
+///
+/// A destination port is a TCP/UDP port number, so the space it is drawn from
+/// ends at `65535` (the largest 16-bit port), and the recorded service refuses a
+/// body carrying `65536` while accepting `65535`: the published snapshot's
+/// `@range(min: 0, max: 65536)` overshoots that ceiling by one, which is why
+/// `Port` is declared from this crate's overlay model
+/// (`smithy-model/LOCAL-ADDITIONS.md`) and the front door refuses a port past it
+/// before any handler runs.
+///
+/// The documented floor (`ProbeInput$destinationPort`: "must be a number between
+/// `1` and `65536`") is NOT a bound the service enforces: the recorded service
+/// accepts a port of `0`, which the snapshot's `@range(min: 0)` also admits, and
+/// answers on the probe's source subnet instead.
+pub const MAX_DESTINATION_PORT: i32 = 65535;
+
+/// What a probe `destination` has to be, as a refusal states the rule: the model
+/// documents `ProbeInput$destination` as "The destination IP address. This must
+/// be either `IPV4` or `IPV6`" and `UpdateProbeInput$destination` as "The
+/// updated IP address for the probe destination. This must be either an IPv4 or
+/// IPv6 address", and the shape carries only `@length(1..255)`, so the format is
+/// the service's to check.
+///
+/// Fixed text around the ONE variable part the rule has — the destination the
+/// request sent, so the caller is told which of its values is not an address —
+/// and the same sentence whichever operation wrote the probe, since the rule is
+/// the member's and not the operation's.
+pub fn destination_message(destination: &str) -> String {
+    format!("destination must be a valid IPv4 or IPv6 address: [{destination}]")
+}
 
 /// How long after the call that adds the first probe to a monitor the clock owes
 /// that monitor, and that probe, the `PENDING` -> `ACTIVE` transition.
@@ -901,6 +930,81 @@ pub fn check_tag_keys<'a>(
     }
 }
 
+/// The bounds the model declares for a tag KEY
+/// (`smithy_query(query="shape",shape="TagKey")` -> `@length(min: 1, max: 128)`,
+/// and no `@pattern`).
+///
+/// A map's KEY is the one constrained leaf no walk ahead of a handler reports —
+/// that walk treats a key as a path SEGMENT rather than as a value — so the
+/// operations that take a tag map apply these themselves
+/// ([`check_tag_key_lengths`]).
+pub const MIN_TAG_KEY_LENGTH: i64 = 1;
+/// The other bound of that `@length`.
+pub const MAX_TAG_KEY_LENGTH: i64 = 128;
+
+/// The member a refusal about the tags a WRITE INSTALLS names.
+///
+/// Not the wire member the model binds them at (`tags`, `probeTags`): the
+/// tagging layer in front of every service that takes tags names the map it
+/// installs `addedTags`, which is the member the recorded refusal of an
+/// over-long tag key names, whichever operation carried the map.
+pub const ADDED_TAGS_MEMBER: &str = "addedTags";
+
+/// Refuse a tag map holding a key outside the modelled `TagKey` `@length`
+/// ([`MIN_TAG_KEY_LENGTH`], [`MAX_TAG_KEY_LENGTH`]), for every operation a
+/// caller supplies tag keys to (`CreateMonitor`'s `tags` and each probe's
+/// `probeTags`, `CreateProbe`'s `tags` and `probe.tags`, `TagResource`'s
+/// `tags`).
+///
+/// `Err` carries the refusal the shared tagging wording owns
+/// (`service_common::validation_message::map_key_refusal_quoting`): the
+/// framework's own envelope and clause over [`ADDED_TAGS_MEMBER`], quoting the
+/// whole map the key sat in and listing what a key of that shape has to satisfy
+/// — so this service cannot word the class differently from any other service
+/// whose tag keys are judged by the same layer.
+///
+/// Judged on the request alone, so it is reached before any resource the request
+/// names is resolved.
+pub fn check_tag_key_lengths<'a>(
+    tags: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<(), String> {
+    // KEY order, so one request is always refused with the same rendering
+    // however the map reached this handler.
+    let mut entries: Vec<(&str, String)> = tags
+        .into_iter()
+        .map(|(key, value)| (key, value.to_string()))
+        .collect();
+    entries.sort_by(|left, right| left.0.cmp(right.0));
+    let within = |key: &str| {
+        let length = i64::try_from(key.chars().count()).unwrap_or(i64::MAX);
+        (MIN_TAG_KEY_LENGTH..=MAX_TAG_KEY_LENGTH).contains(&length)
+    };
+    if entries.iter().all(|(key, _)| within(key)) {
+        return Ok(());
+    }
+    let rendered = ::service_common::validation::rendered_map_in_key_order(&entries);
+    Err(
+        ::service_common::validation_message::map_key_refusal_quoting(
+            ADDED_TAGS_MEMBER,
+            rendered.as_deref(),
+            MIN_TAG_KEY_LENGTH,
+            MAX_TAG_KEY_LENGTH,
+            None,
+        ),
+    )
+}
+
+/// The refusal the front door answers for the tag map `tags`, when it holds a
+/// key outside the modelled `TagKey` bounds ([`check_tag_key_lengths`]), and
+/// `None` for a request carrying no such map or none but admissible keys.
+///
+/// The entry point each operation's front-door hook reaches, so every tag map
+/// this service takes is judged by one rule wherever the request carried it.
+pub fn tag_key_bounds_refusal(tags: Option<&HashMap<String, String>>) -> Option<String> {
+    let tags = tags?;
+    check_tag_key_lengths(tags.iter().map(|(key, value)| (key.as_str(), value.as_str()))).err()
+}
+
 /// How a clause ECHOES a map whose ENTRY COUNT is what broke a bound: the
 /// rendering the framework's own validating walk writes into a clause for a
 /// map past its `@length` (`<n> entries`, beside a list's `<n> items`), so a
@@ -982,9 +1086,10 @@ pub struct ProbeSpec {
 /// * `destination` is "the destination IP address … either `IPV4` or `IPV6`", so
 ///   a destination that is not an IP literal is refused and the stored
 ///   `addressFamily` is derived from the one that is.
-/// * `destinationPort` "is required only if the `protocol` is `TCP` and must be
-///   a number between `1` and `65536`", so TCP without a port, and a port of
-///   `0` (which the shape's `@range(min: 0)` admits), are refused.
+/// * `destinationPort` "is required only if the `protocol` is `TCP`", so TCP
+///   without a port, and a port carried by any other protocol, are refused; a
+///   port past the port space's own ceiling ([`MAX_DESTINATION_PORT`]) is a
+///   body bound the front door refuses before a handler runs.
 /// * `sourceArn` is "The ARN of the subnet", so an ARN that names anything other
 ///   than a VPC subnet of this account ([`subnet_id_of`]), and one naming a
 ///   subnet the account does not hold (`source`), are refused — the shape's
@@ -1052,38 +1157,92 @@ pub fn build_probe(
 /// ([`subnet_not_found_message`]). An operation that binds no `sourceArn` of its
 /// own, and so names no subnet to resolve, passes
 /// [`SourceSubnet::Unresolved`] and is refused on nothing.
+///
+/// The two halves are judged in ORDER: what the request SAYS
+/// ([`validate_probe_body`]) before what another service REPORTS about the
+/// resource it names ([`validate_probe_source`]), so a probe that got its own
+/// body wrong is never refused for a subnet.
 pub fn validate_probe_spec(
     spec: &ProbeSpec,
     probe_path: &str,
     source: &SourceSubnet,
 ) -> Result<&'static str, String> {
-    if subnet_id_of(&spec.source_arn).is_none() || *source == SourceSubnet::Absent {
-        return Err(subnet_not_found_message(&spec.source_arn));
-    }
+    // The request's OWN verdict first: what the probe says is judged on the
+    // request alone, before the resource its `sourceArn` names is resolved
+    // against the service that owns it ([`validate_probe_source`]).
+    let address_family = validate_probe_body(spec, probe_path)?;
+    validate_probe_source(spec, source)?;
+    Ok(address_family)
+}
+
+/// The half of the probe rules that is decided by the REQUEST ALONE: the
+/// `destination` format and the `destinationPort` / `protocol` cross-member
+/// rules, none of which needs a resource to be resolved.
+///
+/// Applied by every operation that writes a probe record BEFORE it resolves any
+/// resource the request names — the subnet behind `probe.sourceArn`, the monitor
+/// behind `monitorName` — so a request that got its own body wrong is told which
+/// member it has to fix rather than which resource the service went looking for.
+///
+/// `Err` carries the sentence that rule states; `Ok` carries the
+/// `addressFamily` the spec's `destination` implies.
+pub fn validate_probe_body(spec: &ProbeSpec, probe_path: &str) -> Result<&'static str, String> {
     let Some(address_family) = address_family_of(&spec.destination) else {
-        return Err(stated_requirement(
-            &probe_member_path(probe_path, "destination"),
-            Some(&spec.destination),
-            DESTINATION_REQUIREMENT,
-        ));
+        return Err(destination_message(&spec.destination));
     };
+    // `destinationPort` "is required only if the `protocol` is `TCP`": TCP needs
+    // one. The other half of that rule judges the port a REQUEST assigns
+    // ([`check_requested_port`]), so it is applied where the request is read.
     if spec.protocol == PROTOCOL_TCP && spec.destination_port.is_none() {
         return Err(TCP_PORT_REQUIRED_MESSAGE.to_string());
     }
     if let Some(port) = spec.destination_port {
-        if port < MIN_DESTINATION_PORT {
-            // The documented floor, stated in the framework's own wording for a
-            // numeric bound: the model's `@range(min: 0)` admits `0`, so this
-            // bound is the service's but the clause is the one a `@range`
-            // refusal already reads like.
+        // The port space's own ceiling is a BODY bound, refused before any
+        // handler runs (`smithy-model/LOCAL-ADDITIONS.md`); a stored record
+        // merged into by `UpdateProbe` is judged against it here too, so no
+        // probe ever holds a port outside it.
+        if port > MAX_DESTINATION_PORT {
             return Err(stated_violation(
                 &probe_member_path(probe_path, "destinationPort"),
                 Some(&port.to_string()),
-                ViolationKind::MinValue(MIN_DESTINATION_PORT.to_string()),
+                ViolationKind::MaxValue(MAX_DESTINATION_PORT.to_string()),
             ));
         }
     }
     Ok(address_family)
+}
+
+/// The other half of the documented `destinationPort` / `protocol` rule, judged
+/// on the port a REQUEST assigns a probe: the port is "required only if the
+/// `protocol` is `TCP`", so a request that assigns one to a probe of any other
+/// protocol names a member that protocol has no port for
+/// ([`TCP_PORT_ONLY_MESSAGE`]).
+///
+/// The subject is the request's own `destinationPort` rather than the record a
+/// write leaves behind, so it is applied by each operation where the request is
+/// read — for `UpdateProbe`, only when the request names the port, since an
+/// update names the members it changes and nothing else. `protocol` is the
+/// protocol the probe HAS once the request is applied.
+pub fn check_requested_port(port: Option<i32>, protocol: &str) -> Result<(), String> {
+    if port.is_some() && protocol != PROTOCOL_TCP {
+        return Err(TCP_PORT_ONLY_MESSAGE.to_string());
+    }
+    Ok(())
+}
+
+/// The other half: what the service that OWNS a probe's source reported about
+/// it. A `sourceArn` that names no VPC subnet of this account, and one whose
+/// subnet Amazon EC2 holds none for, both say the same thing about the source
+/// ([`subnet_not_found_message`]).
+///
+/// Separate from [`validate_probe_body`] because it is the verdict on a
+/// RESOURCE rather than on the request, and is therefore reached only once the
+/// request's own body has been accepted.
+pub fn validate_probe_source(spec: &ProbeSpec, source: &SourceSubnet) -> Result<(), String> {
+    if subnet_id_of(&spec.source_arn).is_none() || *source == SourceSubnet::Absent {
+        return Err(subnet_not_found_message(&spec.source_arn));
+    }
+    Ok(())
 }
 
 /// Which source subnet a probe's `sourceArn` counts against, for every bound

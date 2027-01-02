@@ -19,7 +19,7 @@
 //! * an enumerated value set as BARE, SORTED values;
 //! * a numeric bound as the bound;
 //! * a rule the framework has no constraint class for (which cursors a listing
-//!   vends, the format the model documents for an IP destination) as that rule.
+//!   vends) as that rule.
 //!
 //! Nothing is rendered through Rust's `Debug`, which double-quotes a string and
 //! is a language artefact no AWS service emits — so no message any case here
@@ -27,9 +27,11 @@
 //!
 //! What this suite does NOT cover is a refusal whose AWS sentence is known as a
 //! whole rather than as a construction (`Destination port must be provided for
-//! TCP protocol.`, `The aggregation period must be one of [30, 60].`, `<state>
-//! is not a valid probe status.`): those keep their recorded sentence and are
-//! pinned by `validation_message_wording` and `update_probe`.
+//! TCP protocol.`, `Destination port should only be provided for TCP
+//! protocol.`, `destination must be a valid IPv4 or IPv6 address: [<sent>]`,
+//! `The aggregation period must be one of [30, 60].`, `<state> is not a valid
+//! probe status.`): those keep their recorded sentence and are pinned below and
+//! by `validation_message_wording` and `update_probe`.
 //!
 //! THE OTHER BRANCH of the same rule is covered here, because nothing else
 //! pins it: a refusal whose subject is a COUNT OF STORED RESOURCES — how many
@@ -247,22 +249,19 @@ async fn a_next_token_this_service_never_vended_is_stated_as_the_rule_it_broke()
     );
 }
 
-/// The two rules the model documents for a probe in prose — the `destination`
-/// must be an IP address, and `destinationPort` has a floor of `1` the shape's
-/// own `@range(min: 0)` admits past — are stated in the same construction, and
-/// the clause names the member WHERE THE CALLER SENT IT.
+/// The rule the model documents for a probe `destination` in prose — it must be
+/// an IP address — is stated as the SENTENCE AWS states for that rule, which
+/// names the destination the request sent and nothing else, wherever in the
+/// request the probe sat.
 ///
 /// The table spans the three operations that write a probe record and therefore
 /// the three places a probe's members sit in a request (`CreateProbe`'s `probe`,
 /// one element of `CreateMonitor`'s `probes` list at two different positions,
-/// and `UpdateProbe`'s top-level members), both rules, and several ways a
-/// destination can fail to be an IP literal (a host name, a truncated dotted
+/// and `UpdateProbe`'s top-level members), and several ways a destination can
+/// fail to be an IP literal (a host name, a single character, a truncated dotted
 /// quad, an octet out of range, a CIDR, an over-long IPv6).
 #[tokio::test]
-async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_sent() {
-    const DESTINATION_REQUIREMENT: &str = "Member must be an IPv4 or IPv6 address";
-    const PORT_FLOOR_REQUIREMENT: &str = "Member must have value greater than or equal to 1";
-
+async fn a_probe_destination_that_is_not_an_address_states_the_documented_rule() {
     let router = router();
     let (status, created) = create_monitor(&router, r#"{"monitorName":"probe-rules-host"}"#).await;
     assert_eq!(
@@ -283,9 +282,8 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
     );
     let probe_id = string_at(&stored, "probeId");
 
-    // (case, method, path, body, the value the clause echoes, the member path it
-    // names, the requirement it states)
-    let cases: Vec<(&str, &str, String, String, String, String, &str)> = vec![
+    // (case, method, path, body, the destination the sentence names)
+    let cases: Vec<(&str, &str, String, String, String)> = vec![
         (
             "CreateProbe with a host name for a destination",
             "POST",
@@ -295,8 +293,13 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
                 probe_json("example.internal", "ICMP", "")
             ),
             "example.internal".to_string(),
-            "probe.destination".to_string(),
-            DESTINATION_REQUIREMENT,
+        ),
+        (
+            "CreateProbe with the shortest destination the @length admits",
+            "POST",
+            "/monitors/probe-rules-host/probes".to_string(),
+            format!(r#"{{"probe":{}}}"#, probe_json("d", "ICMP", "")),
+            "d".to_string(),
         ),
         (
             "CreateProbe with a truncated dotted quad",
@@ -304,8 +307,6 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
             "/monitors/probe-rules-host/probes".to_string(),
             format!(r#"{{"probe":{}}}"#, probe_json("10.0.0", "ICMP", "")),
             "10.0.0".to_string(),
-            "probe.destination".to_string(),
-            DESTINATION_REQUIREMENT,
         ),
         (
             "CreateProbe with an octet out of range",
@@ -313,8 +314,6 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
             "/monitors/probe-rules-host/probes".to_string(),
             format!(r#"{{"probe":{}}}"#, probe_json("10.0.0.256", "ICMP", "")),
             "10.0.0.256".to_string(),
-            "probe.destination".to_string(),
-            DESTINATION_REQUIREMENT,
         ),
         (
             "CreateProbe with a CIDR block rather than an address",
@@ -322,8 +321,6 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
             "/monitors/probe-rules-host/probes".to_string(),
             format!(r#"{{"probe":{}}}"#, probe_json("10.0.0.0/24", "ICMP", "")),
             "10.0.0.0/24".to_string(),
-            "probe.destination".to_string(),
-            DESTINATION_REQUIREMENT,
         ),
         (
             "CreateProbe with an over-long IPv6 literal",
@@ -334,8 +331,6 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
                 probe_json("2001:db8::1::2", "ICMP", "")
             ),
             "2001:db8::1::2".to_string(),
-            "probe.destination".to_string(),
-            DESTINATION_REQUIREMENT,
         ),
         (
             "CreateMonitor's first nested probe",
@@ -346,8 +341,6 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
                 probe_json("not-an-address", "ICMP", "")
             ),
             "not-an-address".to_string(),
-            "probes.1.member.destination".to_string(),
-            DESTINATION_REQUIREMENT,
         ),
         (
             "CreateMonitor's second nested probe",
@@ -359,8 +352,6 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
                 probe_json("still-not-an-address", "ICMP", "")
             ),
             "still-not-an-address".to_string(),
-            "probes.2.member.destination".to_string(),
-            DESTINATION_REQUIREMENT,
         ),
         (
             "UpdateProbe's top-level destination",
@@ -368,47 +359,12 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
             format!("/monitors/probe-rules-host/probes/{probe_id}"),
             r#"{"destination":"not-an-address"}"#.to_string(),
             "not-an-address".to_string(),
-            "destination".to_string(),
-            DESTINATION_REQUIREMENT,
-        ),
-        (
-            "CreateProbe below the documented destinationPort floor",
-            "POST",
-            "/monitors/probe-rules-host/probes".to_string(),
-            format!(
-                r#"{{"probe":{}}}"#,
-                probe_json("192.0.2.20", "TCP", r#","destinationPort":0"#)
-            ),
-            "0".to_string(),
-            "probe.destinationPort".to_string(),
-            PORT_FLOOR_REQUIREMENT,
-        ),
-        (
-            "CreateMonitor's nested probe below the floor",
-            "POST",
-            "/monitors".to_string(),
-            format!(
-                r#"{{"monitorName":"nested-port","probes":[{}]}}"#,
-                probe_json("192.0.2.21", "TCP", r#","destinationPort":0"#)
-            ),
-            "0".to_string(),
-            "probes.1.member.destinationPort".to_string(),
-            PORT_FLOOR_REQUIREMENT,
-        ),
-        (
-            "UpdateProbe below the documented destinationPort floor",
-            "PATCH",
-            format!("/monitors/probe-rules-host/probes/{probe_id}"),
-            r#"{"destinationPort":0}"#.to_string(),
-            "0".to_string(),
-            "destinationPort".to_string(),
-            PORT_FLOOR_REQUIREMENT,
         ),
     ];
 
-    for (case, method, path, body, value, member_path, requirement) in cases {
+    for (case, method, path, body, destination) in cases {
         let (status, refused) = call(&router, method, &path, Some(&body)).await;
-        let expected = one_error(&value, &member_path, requirement);
+        let expected = format!("destination must be a valid IPv4 or IPv6 address: [{destination}]");
         assert_stated(case, status, &refused, &expected);
     }
 
@@ -440,7 +396,7 @@ async fn a_probe_member_outside_its_documented_rule_names_the_path_the_caller_se
         None,
         "a refused update must store no port, got {probe:?}"
     );
-    for name in ["nested-first", "nested-second", "nested-port"] {
+    for name in ["nested-first", "nested-second"] {
         let (status, missing) = call(&router, "GET", &format!("/monitors/{name}"), None).await;
         assert_eq!(
             status, 404,
@@ -475,12 +431,12 @@ async fn an_authored_refusal_is_built_like_a_modelled_one() {
             None,
         ),
         (
-            "CreateProbe's probe.destination",
+            "CreateProbe's tags, naming a key AWS reserves",
             "POST",
             "/monitors/shape-host/probes".to_string(),
             Some(format!(
-                r#"{{"probe":{}}}"#,
-                probe_json("not-an-address", "ICMP", "")
+                r#"{{"probe":{},"tags":{{"aws:owner":"net"}}}}"#,
+                probe_json("10.0.0.1", "ICMP", "")
             )),
         ),
     ];

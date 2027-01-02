@@ -237,12 +237,24 @@ async fn a_body_value_outside_its_constraint_is_refused_by_the_front_door() {
             "BadRequestException",
         ),
         (
-            "CreateMonitor: a nested probe's packetSize past the @range maximum",
+            "CreateMonitor: a nested probe's packetSize past the enforced maximum",
             "POST",
             "/monitors".to_string(),
             Some(format!(
                 r#"{{"monitorName":"front-door","probes":[{{"sourceArn":"{}",
                      "destination":"10.0.0.1","protocol":"ICMP","packetSize":9000}}]}}"#,
+                source_arn()
+            )),
+            "BadRequestException",
+        ),
+        (
+            "CreateMonitor: a nested probe's destinationPort past the port space",
+            "POST",
+            "/monitors".to_string(),
+            Some(format!(
+                r#"{{"monitorName":"front-door","probes":[{{"sourceArn":"{}",
+                     "destination":"10.0.0.1","protocol":"TCP","destinationPort":65536,
+                     "packetSize":56}}]}}"#,
                 source_arn()
             )),
             "BadRequestException",
@@ -277,10 +289,10 @@ async fn a_body_value_outside_its_constraint_is_refused_by_the_front_door() {
             "BadRequestException",
         ),
         (
-            "UpdateProbe: packetSize below the @range minimum",
+            "UpdateProbe: packetSize below the floor the service enforces",
             "PATCH",
             format!("/monitors/front-door-host/probes/{probe_id}"),
-            Some(r#"{"packetSize":1}"#.to_string()),
+            Some(r#"{"packetSize":0}"#.to_string()),
             "BadRequestException",
         ),
         (

@@ -500,13 +500,15 @@ async fn aggregation_period_accepts_only_the_documented_values() {
 
 /// A probe is stored under a minted `probeId`, reported from the record, and
 /// listed by `GetMonitor`; `addressFamily` is derived from `destination`, and
-/// the documented `destinationPort` and modelled `packetSize` bounds are
+/// the `destinationPort` and `packetSize` bounds the SERVICE enforces are
 /// enforced.
 ///
-/// The table spans protocol, address family, and each published bound of
-/// `destinationPort` (`1`..`65536`) and `packetSize` (`56`..`8500`) plus one
-/// value past it. The two refusal CLASSES are distinguished: a value past a
-/// bound the MODEL declares is a body the front door refuses
+/// The table spans protocol, address family, and each bound of
+/// `destinationPort` (the port space, `0`..`65535`) and `packetSize`
+/// (`1`..`8500`, see `smithy-model/LOCAL-ADDITIONS.md`) plus one value past it,
+/// including the two the published snapshot states differently (a port of
+/// `65536`, a packet size of `55`). The two refusal CLASSES are distinguished: a
+/// value past a bound the service holds the BODY to is refused by the front door
 /// (`BadRequestException`), while one that only breaks a rule the model states
 /// in prose reaches the handler, which refuses it with the modelled
 /// `ValidationException`.
@@ -536,17 +538,38 @@ async fn a_probe_is_stored_and_its_address_family_follows_the_destination() {
             "",
         ),
         (
-            "TCP at the modelled destinationPort ceiling",
-            r#"{"sourceArn":"SOURCE","destination":"198.51.100.7","protocol":"TCP","destinationPort":65536,"packetSize":8500}"#,
+            "TCP at the port space's own floor, below the documented one",
+            r#"{"sourceArn":"SOURCE","destination":"192.0.2.11","protocol":"TCP","destinationPort":0,"packetSize":56}"#,
             200,
             "IPV4",
             "",
         ),
         (
-            "TCP to an IPv6 address at the packetSize floor",
+            "TCP at the last port of the port space, at the packetSize ceiling",
+            r#"{"sourceArn":"SOURCE","destination":"198.51.100.7","protocol":"TCP","destinationPort":65535,"packetSize":8500}"#,
+            200,
+            "IPV4",
+            "",
+        ),
+        (
+            "TCP to an IPv6 address at the documented packetSize floor",
             r#"{"sourceArn":"SOURCE","destination":"2001:db8::dead:beef","protocol":"TCP","destinationPort":443,"packetSize":56}"#,
             200,
             "IPV6",
+            "",
+        ),
+        (
+            "packetSize 55: below the documented floor, which the service does not enforce",
+            r#"{"sourceArn":"SOURCE","destination":"203.0.113.4","protocol":"ICMP","packetSize":55}"#,
+            200,
+            "IPV4",
+            "",
+        ),
+        (
+            "packetSize 1: the floor the service enforces",
+            r#"{"sourceArn":"SOURCE","destination":"203.0.113.6","protocol":"ICMP","packetSize":1}"#,
+            200,
+            "IPV4",
             "",
         ),
         (
@@ -557,28 +580,35 @@ async fn a_probe_is_stored_and_its_address_family_follows_the_destination() {
             "ValidationException",
         ),
         (
-            "destinationPort 0: one below the documented floor",
-            r#"{"sourceArn":"SOURCE","destination":"203.0.113.2","protocol":"TCP","destinationPort":0,"packetSize":56}"#,
+            "ICMP with a destinationPort: a port is only for TCP",
+            r#"{"sourceArn":"SOURCE","destination":"203.0.113.2","protocol":"ICMP","destinationPort":443,"packetSize":56}"#,
             400,
             "",
             "ValidationException",
         ),
         (
-            "destinationPort 65537: one past the modelled ceiling",
-            r#"{"sourceArn":"SOURCE","destination":"203.0.113.3","protocol":"TCP","destinationPort":65537,"packetSize":56}"#,
+            "destinationPort 65536: one past the port space",
+            r#"{"sourceArn":"SOURCE","destination":"203.0.113.3","protocol":"TCP","destinationPort":65536,"packetSize":56}"#,
             400,
             "",
             "BadRequestException",
         ),
         (
-            "packetSize 55: one below the modelled floor",
-            r#"{"sourceArn":"SOURCE","destination":"203.0.113.4","protocol":"ICMP","packetSize":55}"#,
+            "destinationPort 65537: further past the port space",
+            r#"{"sourceArn":"SOURCE","destination":"203.0.113.7","protocol":"TCP","destinationPort":65537,"packetSize":56}"#,
             400,
             "",
             "BadRequestException",
         ),
         (
-            "packetSize 8501: one past the modelled ceiling",
+            "packetSize 0: below the floor the service enforces",
+            r#"{"sourceArn":"SOURCE","destination":"203.0.113.8","protocol":"ICMP","packetSize":0}"#,
+            400,
+            "",
+            "BadRequestException",
+        ),
+        (
+            "packetSize 8501: one past the enforced ceiling",
             r#"{"sourceArn":"SOURCE","destination":"203.0.113.5","protocol":"ICMP","packetSize":8501}"#,
             400,
             "",
@@ -679,8 +709,8 @@ async fn a_probe_is_stored_and_its_address_family_follows_the_destination() {
 
     assert_eq!(
         minted.len(),
-        5,
-        "expected the five admissible rows to be stored, got {minted:?}"
+        8,
+        "expected the eight admissible rows to be stored, got {minted:?}"
     );
 }
 

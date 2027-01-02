@@ -28,7 +28,10 @@
 //! ([`crate::state::RESERVED_TAG_KEY_PREFIX`]) is not a key a caller may assign,
 //! so a request naming one is refused with the modelled 400
 //! `ValidationException` ([`crate::state::check_tag_keys`]) and stores none of
-//! the pairs it carried.
+//! the pairs it carried. A key outside the bounds the modelled `TagKey` declares
+//! is refused earlier still, at the service's front door ([`tag_key_bounds`]),
+//! since a map's KEY is the one constrained leaf the framework's own walk does
+//! not report.
 //!
 //! The pairs the resource would be left carrying are bounded by the modelled
 //! `TagMap`'s own maximum ([`crate::state::MAX_TAGS_PER_RESOURCE`]), applied to
@@ -158,6 +161,14 @@ fn validation(message: String) -> TagResourceError {
         message: Some(message),
     })
     .into()
+}
+
+/// How this operation's request body breaks the bounds the modelled `TagKey`
+/// declares, if it does. Read by the service's front door ([`crate::service`])
+/// before this handler runs, since a map's KEY is the one constrained leaf the
+/// framework's own walk does not report.
+pub fn tag_key_bounds(input: &TagResourceInput) -> Option<String> {
+    crate::state::tag_key_bounds_refusal(Some(&input.tags))
 }
 
 /// The `TagResource` operation.

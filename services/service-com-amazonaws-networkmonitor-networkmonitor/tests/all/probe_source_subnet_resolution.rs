@@ -658,3 +658,336 @@ async fn with_no_ec2_to_ask_a_source_is_refused_on_nothing() {
         );
     }
 }
+
+/// The id of a subnet this account holds none for: the `subnet-` prefix and 17
+/// characters, one of the two published EC2 id forms.
+const ABSENT_SUBNET_ID: &str = "subnet-0abcdef0123456789";
+
+/// The sentence a `destination` that is not an IP literal is refused with
+/// (`crate::state::destination_message`).
+fn destination_message(destination: &str) -> String {
+    format!("destination must be a valid IPv4 or IPv6 address: [{destination}]")
+}
+
+/// The whole sentence a TCP probe carrying no port is refused with
+/// (`crate::state::TCP_PORT_REQUIRED_MESSAGE`).
+const TCP_PORT_REQUIRED_MESSAGE: &str = "Destination port must be provided for TCP protocol.";
+
+/// The whole sentence a probe carrying a port its protocol has none for is
+/// refused with (`crate::state::TCP_PORT_ONLY_MESSAGE`).
+const TCP_PORT_ONLY_MESSAGE: &str = "Destination port should only be provided for TCP protocol.";
+
+/// What the front door says about a body outside a bound it holds the request to
+/// (`crate::service`'s `INVALID_REQUEST_BODY`), and the code it says it with.
+const INVALID_REQUEST_BODY: &str = "Invalid request body";
+const FRONT_DOOR_CODE: &str = "BadRequestException";
+
+/// The refusal a tag map holding `key` earns, stated over the member the
+/// tagging layer names the tags a write installs (`addedTags`) and listing what
+/// a key of the modelled `TagKey` shape has to satisfy
+/// (`smithy_query(query="shape",shape="TagKey")` -> `@length(min: 1, max: 128)`,
+/// no `@pattern`).
+fn tag_key_refusal(key: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{{{key}=v}}' at 'addedTags' failed to satisfy \
+         constraint: Map keys must satisfy constraint: [Member must have length less than or \
+         equal to 128, Member must have length greater than or equal to 1]"
+    )
+}
+
+/// One probe body, with the members both probe shapes require plus whatever
+/// `extra` adds.
+fn probe_body(source_arn: &str, destination: &str, protocol: &str, extra: &str) -> String {
+    format!(
+        r#"{{"sourceArn":"{source_arn}","destination":"{destination}","protocol":"{protocol}","packetSize":56{extra}}}"#
+    )
+}
+
+/// A request's OWN verdict is reached before any resource it names is resolved:
+/// a body outside a bound the service holds it to is refused at the front door,
+/// a body breaking a rule the model states in prose is refused with that rule's
+/// sentence, and only a body that stands on its own is answered on the monitor
+/// the request names and then on the subnet its `sourceArn` names.
+///
+/// The rows span the class the rule covers: both refusal layers (a modelled
+/// bound, the documented probe rules), each member those rules are stated at
+/// (`destination`, `destinationPort`, `packetSize`, a tag key), both operations
+/// that take a probe (`CreateProbe`, `CreateMonitor`'s inline list), and — for
+/// `CreateProbe` — a monitor the service holds and one it does not, so the same
+/// body reads the same whichever resources are missing. The recorded cases (a
+/// malformed `destination` against an absent monitor, a boundary `packetSize`
+/// against an absent monitor and then an absent subnet) are rows of it.
+#[tokio::test]
+async fn a_probe_body_is_judged_before_the_resources_the_request_names() {
+    let router = emulator();
+    let vpc = vpc_with(&router, "10.60.0.0/16").await;
+    let held = subnet_in(&router, &vpc, "10.60.1.0/24", "us-west-2a").await;
+    let absent = arn_spelled("aws", REGION, ABSENT_SUBNET_ID);
+    monitor_named(&router, "the ordering rule", "order-host").await;
+
+    let long_key = "k".repeat(129);
+    // Every row names the ABSENT subnet, so a body the service accepted would be
+    // refused for its source: reaching the row's own refusal is the precedence.
+    // (case, probe body, expected status, expected code, expected message)
+    let refused: Vec<(&str, String, u16, &str, String)> = vec![
+        (
+            "a destination below the modelled @length minimum",
+            probe_body(&absent, "", "ICMP", ""),
+            400,
+            FRONT_DOOR_CODE,
+            INVALID_REQUEST_BODY.to_string(),
+        ),
+        (
+            "a packetSize below the floor the service enforces",
+            format!(
+                r#"{{"sourceArn":"{absent}","destination":"10.0.0.1","protocol":"ICMP","packetSize":0}}"#
+            ),
+            400,
+            FRONT_DOOR_CODE,
+            INVALID_REQUEST_BODY.to_string(),
+        ),
+        (
+            "a destinationPort one past the port space",
+            probe_body(&absent, "10.0.0.2", "TCP", r#","destinationPort":65536"#),
+            400,
+            FRONT_DOOR_CODE,
+            INVALID_REQUEST_BODY.to_string(),
+        ),
+        (
+            "the recorded case: a destination that is not an address",
+            probe_body(&absent, "d", "ICMP", ""),
+            400,
+            "ValidationException",
+            destination_message("d"),
+        ),
+        (
+            "a destination that is a host name",
+            probe_body(&absent, "example.internal", "ICMP", ""),
+            400,
+            "ValidationException",
+            destination_message("example.internal"),
+        ),
+        (
+            "TCP carrying no destinationPort",
+            probe_body(&absent, "10.0.0.3", "TCP", ""),
+            400,
+            "ValidationException",
+            TCP_PORT_REQUIRED_MESSAGE.to_string(),
+        ),
+        (
+            "a destinationPort carried by a protocol that has none",
+            probe_body(&absent, "10.0.0.4", "ICMP", r#","destinationPort":443"#),
+            400,
+            "ValidationException",
+            TCP_PORT_ONLY_MESSAGE.to_string(),
+        ),
+    ];
+
+    for (case, probe, status, code, message) in &refused {
+        // The same body against a monitor this service HOLDS and one it does
+        // not: the request's own verdict does not depend on either resource.
+        for monitor in ["order-host", "order-missing"] {
+            let case = format!("{case}, sent to {monitor}");
+            let body = format!(r#"{{"probe":{probe}}}"#);
+            let (got_status, refusal) = create_probe(&router, monitor, &body).await;
+            assert_eq!(
+                got_status, *status,
+                "case {case:?}: expected HTTP {status}, got {got_status} {refusal:?}"
+            );
+            assert_eq!(
+                error_code(&refusal),
+                *code,
+                "case {case:?}: expected {code}, got {refusal:?}"
+            );
+            assert_eq!(
+                error_message(&refusal),
+                *message,
+                "case {case:?}: expected message {message:?}, got {refusal:?}"
+            );
+        }
+        // The same probe inline in a CreateMonitor, which names no monitor to
+        // resolve and reaches the same verdict on the same body.
+        let case = format!("{case}, nested in a CreateMonitor");
+        let body = format!(r#"{{"monitorName":"order-nested","probes":[{probe}]}}"#);
+        let (got_status, refusal) = create_monitor(&router, &body).await;
+        assert_eq!(
+            got_status, *status,
+            "case {case:?}: expected HTTP {status}, got {got_status} {refusal:?}"
+        );
+        assert_eq!(
+            error_code(&refusal),
+            *code,
+            "case {case:?}: expected {code}, got {refusal:?}"
+        );
+        assert_eq!(
+            error_message(&refusal),
+            *message,
+            "case {case:?}: expected message {message:?}, got {refusal:?}"
+        );
+    }
+
+    // A tag KEY outside the modelled bounds is the same front-door refusal,
+    // wherever the request carried the map: `CreateProbe`'s own `tags` and the
+    // probe's, `CreateMonitor`'s `tags` and an inline probe's `probeTags`. Both
+    // published bounds are covered — a key past the maximum and an empty one.
+    let good_probe = probe_body(&absent, "10.0.0.5", "ICMP", "");
+    let tag_rows: Vec<(&str, String, String)> = vec![
+        (
+            "the recorded case: CreateProbe's tags, a key past the maximum",
+            format!(r#"{{"probe":{good_probe},"tags":{{"{long_key}":"v"}}}}"#),
+            tag_key_refusal(&long_key),
+        ),
+        (
+            "CreateProbe's probe.tags, a key past the maximum",
+            format!(
+                r#"{{"probe":{}}}"#,
+                probe_body(
+                    &absent,
+                    "10.0.0.6",
+                    "ICMP",
+                    &format!(r#","tags":{{"{long_key}":"v"}}"#)
+                )
+            ),
+            tag_key_refusal(&long_key),
+        ),
+        (
+            "CreateProbe's tags, a key below the minimum",
+            format!(r#"{{"probe":{good_probe},"tags":{{"":"v"}}}}"#),
+            tag_key_refusal(""),
+        ),
+    ];
+    for (case, body, message) in &tag_rows {
+        let (status, refusal) = create_probe(&router, "order-host", body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {refusal:?}"
+        );
+        assert_eq!(
+            error_code(&refusal),
+            FRONT_DOOR_CODE,
+            "case {case:?}: expected {FRONT_DOOR_CODE}, got {refusal:?}"
+        );
+        assert_eq!(
+            error_message(&refusal),
+            *message,
+            "case {case:?}: expected message {message:?}, got {refusal:?}"
+        );
+    }
+    for (case, body) in [
+        (
+            "CreateMonitor's own tags",
+            format!(
+                r#"{{"monitorName":"order-tagged","tags":{{"{long_key}":"v"}}}}"#
+            ),
+        ),
+        (
+            "an inline probe's probeTags",
+            format!(
+                r#"{{"monitorName":"order-tagged","probes":[{}]}}"#,
+                probe_body(
+                    &absent,
+                    "10.0.0.7",
+                    "ICMP",
+                    &format!(r#","probeTags":{{"{long_key}":"v"}}"#)
+                )
+            ),
+        ),
+    ] {
+        let (status, refusal) = create_monitor(&router, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {refusal:?}"
+        );
+        assert_eq!(
+            error_code(&refusal),
+            FRONT_DOOR_CODE,
+            "case {case:?}: expected {FRONT_DOOR_CODE}, got {refusal:?}"
+        );
+        assert_eq!(
+            error_message(&refusal),
+            tag_key_refusal(&long_key),
+            "case {case:?}: expected the tag-key refusal, got {refusal:?}"
+        );
+    }
+
+    // A body that stands on its own is answered on the RESOURCES, in order: the
+    // monitor the request names, then the subnet its `sourceArn` names.
+    let (status, missing) = create_probe(
+        &router,
+        "order-missing",
+        &format!(r#"{{"probe":{good_probe}}}"#),
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "a body inside every rule is answered on the monitor it names, got {status} {missing:?}"
+    );
+    assert_eq!(
+        error_code(&missing),
+        "ResourceNotFoundException",
+        "expected ResourceNotFoundException for the absent monitor, got {missing:?}"
+    );
+    assert_eq!(
+        error_message(&missing),
+        format!("No existing monitor found for account {ACCOUNT} and monitorName order-missing."),
+        "expected the monitor-not-found sentence, got {missing:?}"
+    );
+    let (status, unresolved) = create_probe(
+        &router,
+        "order-host",
+        &format!(r#"{{"probe":{good_probe}}}"#),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "once the monitor is found the source is answered on, got {status} {unresolved:?}"
+    );
+    assert_eq!(
+        error_code(&unresolved),
+        "ValidationException",
+        "expected ValidationException for the absent subnet, got {unresolved:?}"
+    );
+    assert_eq!(
+        error_message(&unresolved),
+        absent_subnet_message(ABSENT_SUBNET_ID),
+        "expected the absent-subnet sentence, got {unresolved:?}"
+    );
+
+    // And a request whose body and whose resources are all there is served: the
+    // probe is attached to the monitor and read back by `GetMonitor`.
+    let (status, created) = create_probe(
+        &router,
+        "order-host",
+        &format!(
+            r#"{{"probe":{},"tags":{{"k":"v"}}}}"#,
+            probe_body(&held.subnet_arn, "10.0.0.8", "ICMP", "")
+        ),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a request naming resources that exist must be served, got {status} {created:?}"
+    );
+    let probe_id = string_at(&created, "probeId");
+    let (status, got) = get_monitor(&router, "order-host").await;
+    assert_eq!(status, 200, "expected GetMonitor 200, got {status} {got:?}");
+    assert!(
+        probes_of(&got)
+            .iter()
+            .any(|probe| string_at(probe, "probeId") == probe_id),
+        "expected the stored probe {probe_id:?} to be listed, got {got:?}"
+    );
+    // Every refused request above stored nothing.
+    assert_eq!(
+        probes_of(&got).len(),
+        1,
+        "expected only the served probe to be attached, got {got:?}"
+    );
+    for name in ["order-missing", "order-nested", "order-tagged"] {
+        let (status, missing) = get_monitor(&router, name).await;
+        assert_eq!(
+            status, 404,
+            "a refused CreateMonitor must store no monitor {name}, got {status} {missing:?}"
+        );
+    }
+}

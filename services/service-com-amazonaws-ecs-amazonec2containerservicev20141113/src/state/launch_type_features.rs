@@ -63,6 +63,72 @@ pub fn launch_type_unsupported_member_message(launch_type: &str, member: &str) -
     format!("{launch_type} compatible task definitions do not support {member}")
 }
 
+/// `ClientException$message` for a registration that REQUIRES a launch type and asks for a
+/// FEATURE that launch type's capacity serves nothing of: the launch type as the sentence names
+/// it and the feature as Amazon ECS spells it, with nothing else of the request.
+///
+/// The second sentence this API states for a launch type that cannot serve what a revision asks
+/// for, beside [`launch_type_unsupported_member_message`]: this one is worded for a feature of
+/// the TASK — what the capacity would have to provide — rather than for the member it is asked
+/// for in. The ONE place this service words that condition, whichever launch type and whichever
+/// feature earns it ([`fargate_gpu_unsupported_message`],
+/// [`ephemeral_storage_launch_type_violation`]).
+pub fn launch_type_unsupported_feature_message(launch_type: &str, feature: &str) -> String {
+    format!("Tasks using the {launch_type} launch type do not support {feature}.")
+}
+
+/// The feature a task-level `ephemeralStorage` asks for, as the refusal above spells it — the
+/// structure's own shape name.
+pub const EPHEMERAL_STORAGE_FEATURE: &str = "EphemeralStorage";
+
+/// The launch types whose capacity serves no expanded ephemeral storage, each paired with the
+/// word the refusal above names it by.
+///
+/// `RegisterTaskDefinition$ephemeralStorage` is "the amount of ephemeral storage to allocate for
+/// the task. This parameter is used to expand the total amount of ephemeral storage available,
+/// beyond the default amount, for tasks hosted on FARGATE" — the storage is presented by the
+/// capacity Amazon ECS owns, so it is Fargate's to expand. A task placed on a machine of the
+/// caller's own, or of the caller's own premises, takes its ephemeral storage from that
+/// machine's disk, which this member does not size: those are the two launch types here, in the
+/// order `Compatibility` declares them. The capacity Amazon ECS provisions and operates is not
+/// among them — RECORDED behaviour: a registration pinned to it and asking for the storage is
+/// accepted, and the stored revision reports the launch types its own parameters support.
+const EPHEMERAL_STORAGE_UNSUPPORTED_LAUNCH_TYPES: [(&str, &str); 2] = [
+    (DEFAULT_LAUNCH_TYPE, EC2_LAUNCH_TYPE_WORD),
+    (LAUNCH_TYPE_EXTERNAL, EXTERNAL_LAUNCH_TYPE_WORD),
+];
+
+/// The refusal a registration earns for asking for ephemeral storage on a launch type that
+/// serves none of it, or `None` when it asks for none or requires only launch types that serve
+/// it.
+///
+/// What the registration REQUIRED is what is weighed, the same reading every other rule of this
+/// module takes: `requiresCompatibilities` is "the task launch type that Amazon ECS validates
+/// the task definition against", so a registration that names a launch type the storage is not
+/// served on ([`EPHEMERAL_STORAGE_UNSUPPORTED_LAUNCH_TYPES`]) asks Amazon ECS to validate the
+/// revision against capacity that could never present it, and the sentence names the first such
+/// entry — the first one the caller has to change. A registration that requires nothing at all
+/// is accepted and reports the launch types its own parameters support
+/// ([`TaskDefinitionRecord::compatibilities`]).
+///
+/// Whatever SIZE the structure asks for: the member's presence is what asks for the storage.
+/// The range that size is held to is the member's own, whatever launch type runs the task
+/// ([`ephemeral_storage_violation`]).
+pub fn ephemeral_storage_launch_type_violation(
+    requires_compatibilities: &[String],
+    storage: Option<&EphemeralStorage>,
+) -> Option<String> {
+    storage?;
+    requires_compatibilities.iter().find_map(|required| {
+        EPHEMERAL_STORAGE_UNSUPPORTED_LAUNCH_TYPES
+            .into_iter()
+            .find(|(launch_type, _)| launch_type == required)
+            .map(|(_, word)| {
+                launch_type_unsupported_feature_message(word, EPHEMERAL_STORAGE_FEATURE)
+            })
+    })
+}
+
 /// The word that sentence names Fargate by, which is not the value `Compatibility` carries for it
 /// ([`LAUNCH_TYPE_FARGATE`]) — read where the Fargate half of the same sentence is worded
 /// ([`fargate_unsupported_member_message`]).
@@ -483,6 +549,71 @@ mod tests {
             assert_eq!(
                 actual, None,
                 "case {case:?} with no isolation at all: expected no refusal, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: a registration is refused for asking for task-level ephemeral storage while
+    /// REQUIRING a launch type whose capacity presents none of it, whatever size it asks for,
+    /// and accepted when every launch type it requires serves it.
+    ///
+    /// The rows differ along what the rule generalises over: WHICH launch types the
+    /// registration requires — every published value of `Compatibility`, alone and paired —
+    /// and, beside them, the size the member asks for and a registration that asks for none.
+    #[test]
+    fn ephemeral_storage_is_refused_on_the_launch_types_that_present_none() {
+        // (case, what the registration requires, the word the refusal names, or None when
+        // accepted)
+        let rows: &[(&str, &[&str], Option<&str>)] = &[
+            ("requires nothing at all", &[], None),
+            ("requires Fargate", &[LAUNCH_TYPE_FARGATE], None),
+            (
+                "requires the capacity Amazon ECS provisions and operates",
+                &[LAUNCH_TYPE_MANAGED_INSTANCES],
+                None,
+            ),
+            (
+                "requires the caller's own Amazon EC2 capacity",
+                &[DEFAULT_LAUNCH_TYPE],
+                Some("EC2"),
+            ),
+            (
+                "requires the machines of the caller's own premises",
+                &[LAUNCH_TYPE_EXTERNAL],
+                Some("External"),
+            ),
+            (
+                "requires the caller's own capacity beside the one that presents it",
+                &[LAUNCH_TYPE_FARGATE, DEFAULT_LAUNCH_TYPE],
+                Some("EC2"),
+            ),
+            (
+                "requires two launch types that present none of it",
+                &[LAUNCH_TYPE_EXTERNAL, DEFAULT_LAUNCH_TYPE],
+                Some("External"),
+            ),
+        ];
+        // The published bounds of the size the member admits, and one amount between them: the
+        // size is not what the rule turns on.
+        let (min, max) = EPHEMERAL_STORAGE_SIZE_RANGE_GIB;
+        for (case, required, word) in rows {
+            let required: Vec<String> = required.iter().map(|value| (*value).to_string()).collect();
+            for size in [min, (min + max) / 2, max] {
+                let storage = EphemeralStorage { size_in_gi_b: size };
+                let expected = word.map(|word| {
+                    launch_type_unsupported_feature_message(word, EPHEMERAL_STORAGE_FEATURE)
+                });
+                let actual = ephemeral_storage_launch_type_violation(&required, Some(&storage));
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?} with {size} GiB: expected {expected:?}, got {actual:?}"
+                );
+            }
+            // And a registration asking for no storage at all is accepted whatever it requires.
+            let actual = ephemeral_storage_launch_type_violation(&required, None);
+            assert_eq!(
+                actual, None,
+                "case {case:?} with no ephemeral storage: expected no refusal, got {actual:?}"
             );
         }
     }

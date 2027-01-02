@@ -44,11 +44,76 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::ops::types::EnvironmentFile;
 
 /// How many environment files ONE container takes: "you can specify up to ten environment
 /// files" (`ContainerDefinition$environmentFiles`), so a definition past that states more files
 /// than the service accepts and the files past it are not read.
 pub const MAX_ENVIRONMENT_FILES_PER_CONTAINER: usize = 10;
+
+/// The file extension the object an entry names has to carry: "The file must have a `.env` file
+/// extension" (`ContainerDefinition$environmentFiles`) — the one form the agent reads a file's
+/// lines out of.
+pub const ENVIRONMENT_FILE_EXTENSION: &str = ".env";
+
+/// `ClientException$message` for a container stating more environment files than the member
+/// admits ([`MAX_ENVIRONMENT_FILES_PER_CONTAINER`]).
+///
+/// RECORDED behaviour: the whole sentence is fixed text — it names neither the member the list
+/// arrived in, nor the container that carried it, nor how many files the request stated — and
+/// spells the maximum the way the member's own doc words it.
+pub const TOO_MANY_ENVIRONMENT_FILES_MESSAGE: &str =
+    "The maximum number of environment files was exceeded. Specify ten or less and try again.";
+
+/// `ClientException$message` for an entry naming an object that is no environment file: the
+/// extension is what says the object holds `VARIABLE=VALUE` lines, so an object named anything
+/// else is one the agent would read no environment out of.
+///
+/// RECORDED behaviour: fixed text as well, naming the extension the member publishes rather
+/// than the value the caller wrote.
+pub const INVALID_ENVIRONMENT_FILE_EXTENSION_MESSAGE: &str =
+    "An invalid environment file extension was used. Specify a valid .env file and try again.";
+
+/// Whether `value` names an object that IS an environment file: the key the value names
+/// ([`S3ObjectReference`]) carries the published extension.
+///
+/// The extension is read off the OBJECT KEY, since that is what names the file; a value that
+/// names no object at all is read as written, so a malformed reference is weighed by the same
+/// rule rather than passing it. The comparison ignores case: an extension names the FORM of the
+/// file rather than a byte string, so a key spelling it in capitals names an environment file
+/// too.
+fn names_an_environment_file(value: &str) -> bool {
+    let named = S3ObjectReference::parse(value)
+        .map(|object| object.key)
+        .unwrap_or_else(|| value.trim().to_string());
+    named
+        .to_ascii_lowercase()
+        .ends_with(ENVIRONMENT_FILE_EXTENSION)
+}
+
+/// The refusal ONE container earns for the environment files it states, or `None` when it
+/// states files the agent could read.
+///
+/// Two rules, in the order the member's own doc states them: "you can specify up to ten
+/// environment files. The file must have a `.env` file extension." So the COUNT is weighed
+/// over the whole list first — the list as a whole is what crosses the maximum — and then each
+/// entry's object, in the order the request lists them. A container that states no files at all
+/// states nothing to weigh.
+///
+/// Weighed before any revision is allocated, so a registration Amazon ECS refuses advances the
+/// family's revision counter by nothing, and read off either container shape this API declares
+/// — the plain `ContainerDefinition` and the daemon one, whose `environmentFiles` member is the
+/// same.
+pub fn environment_files_violation(files: Option<&[EnvironmentFile]>) -> Option<String> {
+    let files = files?;
+    if files.len() > MAX_ENVIRONMENT_FILES_PER_CONTAINER {
+        return Some(TOO_MANY_ENVIRONMENT_FILES_MESSAGE.to_string());
+    }
+    files
+        .iter()
+        .any(|file| !names_an_environment_file(&file.value))
+        .then(|| INVALID_ENVIRONMENT_FILE_EXTENSION_MESSAGE.to_string())
+}
 
 /// How many bytes of ONE environment file are read into a container's environment. THIS NUMBER
 /// IS THE EMULATOR'S, not a modelled quota: the object is a caller's and the environment it
@@ -221,7 +286,110 @@ async fn retrieved_object(
 
 #[cfg(test)]
 mod tests {
-    use super::{environment_file_lines, S3ObjectReference, MAX_ENVIRONMENT_FILE_BYTES};
+    use super::{
+        environment_file_lines, environment_files_violation, S3ObjectReference,
+        INVALID_ENVIRONMENT_FILE_EXTENSION_MESSAGE, MAX_ENVIRONMENT_FILE_BYTES,
+        MAX_ENVIRONMENT_FILES_PER_CONTAINER, TOO_MANY_ENVIRONMENT_FILES_MESSAGE,
+    };
+    use crate::ops::types::EnvironmentFile;
+
+    /// One `environmentFiles` entry naming the object `value`, of the one type the member
+    /// supports.
+    fn file(value: &str) -> EnvironmentFile {
+        EnvironmentFile {
+            value: value.to_string(),
+            r#type: "s3".to_string(),
+        }
+    }
+
+    /// `files` entries, each naming an object under the same bucket with the key `keys[i]`.
+    fn files(keys: &[&str]) -> Vec<EnvironmentFile> {
+        keys.iter()
+            .map(|key| file(&format!("arn:aws:s3:::config/{key}")))
+            .collect()
+    }
+
+    /// RULE: a container states at most the number of environment files the member admits, and
+    /// a list past that maximum is refused with the member's own sentence.
+    ///
+    /// The rows differ along the one thing the rule generalises over — how many files the list
+    /// states — read at the published maximum and one past it, and at the forms of a list that
+    /// states none.
+    #[test]
+    fn a_container_states_at_most_the_files_the_member_admits() {
+        for count in [0, 1, MAX_ENVIRONMENT_FILES_PER_CONTAINER] {
+            let keys: Vec<String> = (0..count).map(|index| format!("app{index}.env")).collect();
+            let named: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let answer = environment_files_violation(Some(&files(&named)));
+            assert!(
+                answer.is_none(),
+                "case \"{count} files\": expected no refusal, got {answer:?}"
+            );
+        }
+        for count in [
+            MAX_ENVIRONMENT_FILES_PER_CONTAINER + 1,
+            MAX_ENVIRONMENT_FILES_PER_CONTAINER + 5,
+        ] {
+            let keys: Vec<String> = (0..count).map(|index| format!("app{index}.env")).collect();
+            let named: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let answer = environment_files_violation(Some(&files(&named)));
+            assert_eq!(
+                answer.as_deref(),
+                Some(TOO_MANY_ENVIRONMENT_FILES_MESSAGE),
+                "case \"{count} files\": expected the maximum to be stated, got {answer:?}"
+            );
+        }
+        let answer = environment_files_violation(None);
+        assert!(
+            answer.is_none(),
+            "case \"no list at all\": expected no refusal, got {answer:?}"
+        );
+    }
+
+    /// RULE: every entry names an object whose key carries the published extension, and an
+    /// entry naming anything else is refused with the member's own sentence.
+    #[test]
+    fn every_file_carries_the_published_extension() {
+        // (case, the keys the list names, refused)
+        let rows: &[(&str, &[&str], bool)] = &[
+            ("one object with the extension", &["app.env"], false),
+            (
+                "a key under a prefix",
+                &["envs/prod/app.env"],
+                false,
+            ),
+            // An extension names the form of the file, so its case is not part of it.
+            ("the extension in capitals", &["APP.ENV"], false),
+            ("a text file", &["settings.txt"], true),
+            ("a YAML file", &["settings.yaml"], true),
+            ("no extension at all", &["settings"], true),
+            (
+                "the extension inside the key rather than at its end",
+                &["app.env.bak"],
+                true,
+            ),
+            (
+                "the SECOND entry names the object that is no environment file",
+                &["app.env", "extra.json"],
+                true,
+            ),
+        ];
+        for (case, keys, refused) in rows {
+            let answer = environment_files_violation(Some(&files(keys)));
+            assert_eq!(
+                answer.as_deref(),
+                refused.then_some(INVALID_ENVIRONMENT_FILE_EXTENSION_MESSAGE),
+                "case {case:?}: expected refused == {refused}, got {answer:?}"
+            );
+        }
+        // A value that names no object at all is weighed by the same rule.
+        let answer = environment_files_violation(Some(&[file("s3://config/app.txt")]));
+        assert_eq!(
+            answer.as_deref(),
+            Some(INVALID_ENVIRONMENT_FILE_EXTENSION_MESSAGE),
+            "case \"a value that names no object\": got {answer:?}"
+        );
+    }
 
     /// One row of the line table: what the case is, the file's text, and the variables it states.
     type LineRow = (&'static str, &'static str, &'static [(&'static str, &'static str)]);

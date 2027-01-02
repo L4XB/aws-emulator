@@ -38,11 +38,20 @@ use crate::ops::types::LinuxParameters;
 /// RESERVE too ([`super::resource_requirements`]).
 pub const RESOURCE_TYPE_GPU: &str = "GPU";
 
+/// The feature a container's GPU `resourceRequirements` ask for, as a refusal of a launch type
+/// that serves none of it spells it.
+pub const GPU_RESOURCE_REQUIREMENTS_FEATURE: &str = "GPU resource requirements";
+
 /// `ClientException$message` for a Fargate registration whose containers reserve a GPU.
 /// One fixed sentence: the member is the same on every container, so nothing of the
 /// request narrows it.
-pub const FARGATE_GPU_UNSUPPORTED_MESSAGE: &str =
-    "Tasks using the Fargate launch type do not support GPU resource requirements.";
+///
+/// The sentence itself is the one every launch type states for a FEATURE its capacity serves
+/// nothing of ([`launch_type_unsupported_feature_message`]), with Fargate as the launch type it
+/// names.
+pub fn fargate_gpu_unsupported_message() -> String {
+    launch_type_unsupported_feature_message(FARGATE_LAUNCH_TYPE_WORD, GPU_RESOURCE_REQUIREMENTS_FEATURE)
+}
 
 /// The member a `host` volume names the path of the container instance it presents, as the API
 /// spells it — one of the members Fargate capacity provides nothing for
@@ -193,7 +202,7 @@ pub fn fargate_feature_violation(
     volumes: &[Volume],
 ) -> Option<String> {
     if reserves_a_gpu(containers) {
-        return Some(FARGATE_GPU_UNSUPPORTED_MESSAGE.to_string());
+        return Some(fargate_gpu_unsupported_message());
     }
     if let Some(member) = fargate_unsupported_linux_parameter(containers) {
         return Some(fargate_unsupported_member_message(member));
@@ -323,7 +332,7 @@ mod tests {
             let answer = fargate_feature_violation(containers, &[]);
             assert_eq!(
                 answer.as_deref(),
-                refused.then_some(FARGATE_GPU_UNSUPPORTED_MESSAGE),
+                refused.then(fargate_gpu_unsupported_message).as_deref(),
                 "case {case:?}: expected refused == {refused}, got {answer:?}"
             );
         }

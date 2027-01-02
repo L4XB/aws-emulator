@@ -32,6 +32,10 @@
 //!   `cpu` value"), no container may be presented more `memory` than the whole task holds,
 //!   and the task's own `cpu` has to be inside the range the member publishes ("Supported
 //!   values are between 128 CPU units (0.125 vCPUs) and 196608 CPU units (192 vCPUs)").
+//! * the task's own `memory` is "the amount of memory (in MiB) used by the task ... expressed
+//!   as an integer using MiB ... or as a string using GB", converted to the MiB the revision
+//!   holds "when the task definition is registered" — so a value naming neither amount is
+//!   refused naming the member.
 //! * a volume and a port mapping are each reached BY NAME — from a container's `mountPoints`
 //!   and from a service's Service Connect configuration — so each member admits only the
 //!   characters its own doc names, and a registration that breaks either is refused and
@@ -919,5 +923,99 @@ async fn weigh(router: &MultiServiceRouter, prefix: &str, rows: &[SizeRow]) {
                 );
             }
         }
+    }
+}
+
+/// RULE: a task-level `memory` names the amount of memory the member admits — "an integer using
+/// MiB ... or ... a string using GB" — which the registration converts to the MiB the revision
+/// holds; a value naming neither is refused naming the member, and consumes no revision.
+#[tokio::test]
+async fn a_task_memory_names_an_amount_of_memory() {
+    let router = service();
+    // The refusal class this member's own setting is reported under, which is not the class the
+    // container-definition faults of this suite earn.
+    const INVALID_PARAMETER: &str = "InvalidParameterException";
+    // The whole sentence, spelled out here rather than imported.
+    const INVALID_TASK_MEMORY: &str = "Invalid 'memory' setting for task.";
+
+    // The rows differ along what the rule generalises over: the FORM the value takes — an
+    // integer of MiB, the GB spellings the member documents with and without a space and in
+    // lower case, a fractional number of GB — and what makes a value name no amount at all: a
+    // word, a number carrying another unit, and a negative amount. Each accepted row states the
+    // MiB the revision must read back, which is the conversion the member documents.
+    let accepted: &[(&str, &str, &str)] = &[
+        ("an integer of MiB", "2048", "2048"),
+        ("the GB spelling the member documents", "1GB", "1024"),
+        ("the same spelling with a space", "1 GB", "1024"),
+        ("that spelling in lower case", "2 gb", "2048"),
+        ("a fractional number of GB", "0.5 GB", "512"),
+    ];
+    for (index, (case, declared, stored)) in accepted.iter().enumerate() {
+        let family = format!("taskmem{index:02}");
+        let request = json!({
+            "requiresCompatibilities": ["EC2"],
+            "memory": declared,
+            "containerDefinitions": [container("app", json!({ "memoryReservation": 32 }))],
+        });
+        for (source, definition) in register_and_read(&router, &family, request, case).await {
+            let reported = definition["memory"].as_str();
+            assert_eq!(
+                reported,
+                Some(*stored),
+                "case {case:?}: {source} expected the revision to hold {stored:?} MiB for \
+                 {declared:?}, got {reported:?} in {definition}"
+            );
+        }
+    }
+
+    let refused: &[(&str, &str)] = &[
+        ("a word", "lots"),
+        ("a number carrying another unit", "1024MiB"),
+        ("a number carrying a trailing word", "2048 memory"),
+        ("a negative amount", "-1"),
+    ];
+    for (index, (case, declared)) in refused.iter().enumerate() {
+        let family = format!("taskmembad{index:02}");
+        let (code, message) = refusal(
+            &router,
+            "RegisterTaskDefinition",
+            json!({
+                "family": family,
+                "requiresCompatibilities": ["EC2"],
+                "memory": declared,
+                "containerDefinitions": [container("app", json!({ "memoryReservation": 32 }))],
+            }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            code, INVALID_PARAMETER,
+            "case {case:?}: expected the modelled invalid-parameter refusal, got {code:?} with \
+             {message:?}"
+        );
+        assert_eq!(
+            message, INVALID_TASK_MEMORY,
+            "case {case:?}: expected the refusal {INVALID_TASK_MEMORY:?} for {declared:?}, got \
+             {message:?}"
+        );
+        // A refused registration consumes no revision of the family it named, so the first one
+        // it accepts is revision 1.
+        let registered = ok(
+            &router,
+            "RegisterTaskDefinition",
+            json!({
+                "family": family,
+                "memory": "2048",
+                "containerDefinitions": [container("app", json!({}))],
+            }),
+            case,
+        )
+        .await;
+        let arn = string(&registered["taskDefinition"], "taskDefinitionArn", case);
+        assert!(
+            arn.ends_with(&format!("/{family}:1")),
+            "case {case:?}: expected the first accepted registration to be revision 1 of \
+             {family}, got {arn:?}"
+        );
     }
 }

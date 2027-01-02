@@ -22,8 +22,11 @@
 //! [`unknown_volumes_from_container_message`], [`unknown_mount_point_volume_message`]), and the
 //! reference the caller wrote is the one value any of them carries.
 //!
-//! A reference that carries NO name is left alone: there is nothing to resolve, which is a
-//! different condition from a name the registration does not declare.
+//! A reference that carries NO name is left alone where there is nothing to resolve — a link
+//! or a `volumesFrom` naming no container asks for none. A `mountPoints` entry is the
+//! exception: it mounts ONE volume of the registration whatever it spells, so an entry naming
+//! none resolves to no volume of it and is refused with the absent name
+//! ([`UNNAMED_SOURCE_VOLUME`]).
 
 use super::*;
 
@@ -63,6 +66,13 @@ pub fn unknown_volumes_from_container_message(name: &str) -> String {
 pub fn unknown_mount_point_volume_message(name: &str) -> String {
     format!("Unknown volume '{name}'.")
 }
+
+/// The volume name a `mountPoints` entry that carries NO `sourceVolume` resolves to, as the
+/// refusal above states it: the entry mounts one volume of the registration, so an entry that
+/// names none resolves to no volume either and Amazon ECS states the absent name.
+///
+/// RECORDED behaviour: the sentence carries this literal where the name would be.
+pub const UNNAMED_SOURCE_VOLUME: &str = "null";
 
 /// The name a reference carries, or `None` when it carries none: an absent or blank value
 /// names nothing to resolve, the reading every other name of this registration is read with
@@ -112,9 +122,15 @@ pub fn container_reference_violation(
             }
         }
         for mount in container.mount_points.iter().flatten() {
-            let named = referenced(mount.source_volume.as_ref());
-            if let Some(source) = named.filter(|name| !declared_volumes.contains(name)) {
-                return Some(unknown_mount_point_volume_message(source));
+            // Unlike the two container references above, a mount point that names NOTHING is
+            // not left alone: `MountPoint$sourceVolume` is "the name of the volume to mount",
+            // so the entry mounts one volume of the registration whatever it spells — and an
+            // entry that spells nothing resolves to no volume of it, which the refusal states
+            // as the absent name ([`UNNAMED_SOURCE_VOLUME`]).
+            let named =
+                referenced(mount.source_volume.as_ref()).unwrap_or(UNNAMED_SOURCE_VOLUME);
+            if !declared_volumes.contains(named) {
+                return Some(unknown_mount_point_volume_message(named));
             }
         }
     }
@@ -247,12 +263,24 @@ mod tests {
                 "case {case:?}: expected {unknown:?} to be named, got {answer:?}"
             );
         }
-        let unnamed = [mounting("app", None)];
-        let answer = container_reference_violation(&unnamed, &[]);
-        assert!(
-            answer.is_none(),
-            "case \"no source volume at all\": expected no refusal, got {answer:?}"
-        );
+        // An entry that spells NO volume resolves to none either, and the refusal states the
+        // absent name — whatever volumes the registration declares beside it.
+        for (case, source) in [
+            ("no source volume at all", None),
+            ("a blank source volume", Some("  ")),
+        ] {
+            let containers = [mounting("app", source)];
+            for (declared, volumes) in [("no volumes", Vec::new()), ("one volume", vec![volume("state")])]
+            {
+                let answer = container_reference_violation(&containers, &volumes);
+                assert_eq!(
+                    answer,
+                    Some(unknown_mount_point_volume_message(UNNAMED_SOURCE_VOLUME)),
+                    "case {case:?} with {declared}: expected the absent name to be stated, got \
+                     {answer:?}"
+                );
+            }
+        }
     }
 
     /// RULE: a `links` entry resolves against the registration's own container list by the name

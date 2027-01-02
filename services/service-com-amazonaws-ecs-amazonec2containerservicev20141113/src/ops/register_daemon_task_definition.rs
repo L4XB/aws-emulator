@@ -330,6 +330,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The environment files each of its containers takes its variables from, held to the
+            // maximum and the extension `environmentFiles` publishes exactly as the plain
+            // registration's own containers are
+            // ([`crate::state::environment_files_violation`]) — the member the two
+            // registrations declare is the same shape.
+            if let Some(message) =
+                crate::state::environment_files_violation(definition.environment_files.as_deref())
+            {
+                return Err(RegisterDaemonTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // And the path each of its mount points presents a volume at, the same member and
+            // the same rule ([`crate::state::mount_point_violation`]).
+            if let Some(message) =
+                crate::state::mount_point_violation(definition.mount_points.as_deref())
+            {
+                return Err(RegisterDaemonTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             // And the bounded numbers its restart policy carries, held to the bounds
             // `ContainerRestartPolicy` publishes for every launch type
             // ([`crate::state::restart_policy_violation`]).

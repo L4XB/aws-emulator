@@ -223,11 +223,22 @@ pub fn fargate_task_size_message(cpu: &str, memory: &str) -> String {
 pub const TROUBLESHOOTING_GUIDE: &str =
     "For more information, see the Troubleshooting section of the Amazon ECS Developer Guide.";
 
-/// `ClientException$message` for a task-level SETTING that names nothing this platform
-/// offers: Amazon ECS names the MEMBER the caller has to fix, quoted as its model spells it,
-/// and carries none of the request's values.
+/// `ClientException$message`/`InvalidParameterException$message` for a task-level SETTING that
+/// names nothing this platform offers: Amazon ECS names the MEMBER the caller has to fix,
+/// quoted as its model spells it, and carries none of the request's values.
+///
+/// The sentence on its own, which is the whole refusal of a task `memory` that names no amount
+/// of memory ([`task_memory_violation`]); the `cpu` refusal closes with the guide clause
+/// ([`invalid_task_setting_message`]), as each member's own RECORDED refusal words it.
+pub fn invalid_task_setting_sentence(member: &str) -> String {
+    format!("Invalid '{member}' setting for task.")
+}
+
+/// The same sentence closed with the clause that points the caller at the published guide
+/// ([`TROUBLESHOOTING_GUIDE`]) — the refusal a task-level `cpu` naming nothing Amazon ECS runs
+/// a task at earns.
 pub fn invalid_task_setting_message(member: &str) -> String {
-    format!("Invalid '{member}' setting for task. {TROUBLESHOOTING_GUIDE}")
+    format!("{} {TROUBLESHOOTING_GUIDE}", invalid_task_setting_sentence(member))
 }
 
 /// The task-level `cpu` a registration STORES for the value the request named, or `None`
@@ -297,6 +308,9 @@ pub fn fargate_task_size_violation(cpu: &str, memory: &str, os_family: &str) -> 
 /// that setting names it.
 const CPU_MEMBER: &str = "cpu";
 
+/// The member a task's memory travels in (`RegisterTaskDefinition$memory`), read the same way.
+const MEMORY_MEMBER: &str = "memory";
+
 /// The CPU units a task-level `cpu` may name, as `RegisterTaskDefinition$cpu` publishes the
 /// range: "Supported values are between `128` CPU units (`0.125` vCPUs) and `196608` CPU
 /// units (`192` vCPUs)." The member is the task's own size whatever launch type runs it, so
@@ -316,6 +330,29 @@ pub fn task_cpu_range_violation(cpu: Option<&str>) -> Option<String> {
     let units = cpu_units(cpu?)?;
     let (min, max) = TASK_CPU_UNITS_RANGE;
     (!(min..=max).contains(&units)).then(|| invalid_task_setting_message(CPU_MEMBER))
+}
+
+/// The refusal a task-level `memory` earns when it names no amount of memory at all, or `None`
+/// when it names one.
+///
+/// `RegisterTaskDefinition$memory` is "the amount of memory (in MiB) used by the task. It can be
+/// expressed as an integer using MiB (for example, `1024`) or as a string using GB (for example,
+/// `1GB` or `1 GB`)", and that is the whole of what the member admits — so a value spelling
+/// neither ([`memory_mib`]) names no amount the scheduler could reserve for the task, which is a
+/// setting of the task that names nothing.
+///
+/// RECORDED behaviour: the refusal is the sentence alone, naming the member
+/// ([`invalid_task_setting_sentence`]) — where the `cpu` one closes with the guide clause — and
+/// it is reported as the modelled invalid-parameter error rather than as a client one. A
+/// registration that declares no `memory`, or one spelling nothing at all, has none to weigh;
+/// whether the amount it names is one a LAUNCH TYPE offers is the rule that launch type
+/// publishes its catalog for ([`fargate_task_size_violation`]), and a `cpu` that names no number
+/// of units is left to those rules as well ([`task_cpu_range_violation`]).
+pub fn task_memory_violation(memory: Option<&str>) -> Option<String> {
+    let memory = memory.map(str::trim).filter(|memory| !memory.is_empty())?;
+    memory_mib(memory)
+        .is_none()
+        .then(|| invalid_task_setting_sentence(MEMORY_MEMBER))
 }
 
 /// The smallest task `cpu`, in CPU units, a WINDOWS container on Fargate runs at.
@@ -461,4 +498,76 @@ pub fn container_task_size_violation(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a task-level size names the number of units its own member admits — CPU units or
+    /// a vCPU spelling for `cpu`, MiB or a GB spelling for `memory` — and a value that names
+    /// none of them is refused naming that member.
+    ///
+    /// The rows differ along what the rule generalises over: the FORM the value takes (an
+    /// integer, the unit spellings the members document with and without a space, a fractional
+    /// one), what makes a value name nothing (a word, a number with another unit, a negative
+    /// amount), and the forms that name nothing to weigh at all.
+    #[test]
+    fn a_task_size_names_the_units_its_member_admits() {
+        // (case, the value, whether it names an amount of memory)
+        let memory_rows: &[(&str, &str, bool)] = &[
+            ("an integer of MiB", "2048", true),
+            ("the GB spelling the member documents", "1GB", true),
+            ("the same spelling with a space", "1 GB", true),
+            ("that spelling in lower case", "2 gb", true),
+            ("a fractional number of GB", "0.5 GB", true),
+            ("a word", "lots", false),
+            ("a number carrying another unit", "1024MiB", false),
+            ("a number carrying a trailing word", "2048 memory", false),
+            ("a negative amount", "-1", false),
+        ];
+        for (case, value, names_an_amount) in memory_rows {
+            let answer = task_memory_violation(Some(value));
+            assert_eq!(
+                answer.as_deref(),
+                (!names_an_amount).then_some("Invalid 'memory' setting for task."),
+                "case {case:?}: expected named == {names_an_amount} for {value:?}, got {answer:?}"
+            );
+        }
+        for (case, value) in [("no memory at all", None), ("blank text", Some("  "))] {
+            let answer = task_memory_violation(value);
+            assert!(
+                answer.is_none(),
+                "case {case:?}: expected nothing to weigh, got {answer:?}"
+            );
+        }
+
+        // The same sentence on the other size member, which closes with the guide clause —
+        // read at the bounds that member publishes and one unit past each of them. A `cpu`
+        // naming no number of units at all is not this rule's: the task size it names is
+        // answered by the catalog of the launch type that runs it.
+        let (min, max) = TASK_CPU_UNITS_RANGE;
+        let cpu_rows: &[(&str, String, bool)] = &[
+            ("the smallest size the member publishes", min.to_string(), true),
+            ("one unit below it", (min - 1).to_string(), false),
+            ("the largest size it publishes", max.to_string(), true),
+            ("one unit past it", (max + 1).to_string(), false),
+            ("the vCPU spelling the member documents", "1 vCPU".to_string(), true),
+        ];
+        for (case, value, inside) in cpu_rows {
+            let answer = task_cpu_range_violation(Some(value));
+            assert_eq!(
+                answer,
+                (!inside).then(|| invalid_task_setting_message("cpu")),
+                "case {case:?}: expected inside == {inside} for {value:?}, got {answer:?}"
+            );
+        }
+        for (case, value) in [("no cpu at all", None), ("a value naming no units", Some("lots"))] {
+            let answer = task_cpu_range_violation(value);
+            assert!(
+                answer.is_none(),
+                "case {case:?}: expected nothing to weigh, got {answer:?}"
+            );
+        }
+    }
 }

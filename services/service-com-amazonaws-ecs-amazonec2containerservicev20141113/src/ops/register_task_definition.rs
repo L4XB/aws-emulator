@@ -502,6 +502,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And the other half of the task's own size, read the same way: `memory` is "the amount
+        // of memory (in MiB) used by the task … expressed as an integer using MiB … or as a
+        // string using GB", so a value spelling neither names no amount the scheduler could
+        // reserve ([`crate::state::task_memory_violation`]). RECORDED behaviour: this member's
+        // refusal is reported as the modelled invalid-parameter error and states the sentence
+        // alone, where the `cpu` one above is a client error closing with the guide clause.
+        if let Some(message) = crate::state::task_memory_violation(input.memory.as_deref()) {
+            return Err(RegisterTaskDefinitionErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "The total amount, in GiB, of ephemeral storage to set for the task. The
         // minimum supported value is 21 GiB and the maximum supported value is 200 GiB" —
         // a size outside that range names an amount Amazon ECS can provision for no task,
@@ -509,6 +524,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) =
             crate::state::ephemeral_storage_violation(input.ephemeral_storage.as_ref())
         {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // And WHICH capacity can present that storage at all: the member expands "the total
+        // amount of ephemeral storage available, beyond the default amount, for tasks hosted on
+        // Fargate", so a registration that REQUIRES a launch type whose machines provide their
+        // own disk instead is validated against capacity that could never present it
+        // ([`crate::state::ephemeral_storage_launch_type_violation`]). Weighed here, before any
+        // revision is allocated, so a registration Amazon ECS refuses advances the family's
+        // revision counter by nothing.
+        if let Some(message) = crate::state::ephemeral_storage_launch_type_violation(
+            &requires_compatibilities,
+            input.ephemeral_storage.as_ref(),
+        ) {
             return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                 ClientException {
                     message: Some(message),
@@ -804,6 +838,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // from ([`crate::state::system_controls_violation`]).
             if let Some(message) =
                 crate::state::system_controls_violation(definition.system_controls.as_deref())
+            {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // And WHOSE namespace an IPC-namespaced parameter would be set in: under the IPC
+            // mode that shares the container instance's own namespace, such a parameter is no
+            // longer the container's to set
+            // ([`crate::state::host_ipc_system_controls_violation`]).
+            if let Some(message) = crate::state::host_ipc_system_controls_violation(
+                input.ipc_mode.as_deref(),
+                definition.system_controls.as_deref(),
+            ) {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // The environment files this container takes its variables from: "you can specify
+            // up to ten environment files. The file must have a `.env` file extension"
+            // ([`crate::state::environment_files_violation`]) — a list past that maximum, or an
+            // entry naming an object that is no environment file, names files the agent would
+            // read no environment out of.
+            if let Some(message) =
+                crate::state::environment_files_violation(definition.environment_files.as_deref())
+            {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // And the path each of its mount points presents a volume at, which is the whole of
+            // what a mount point does inside the container
+            // ([`crate::state::mount_point_violation`]); the VOLUME each one mounts is resolved
+            // against the registration's own list once the whole list is in hand
+            // ([`crate::state::container_reference_violation`]).
+            if let Some(message) =
+                crate::state::mount_point_violation(definition.mount_points.as_deref())
             {
                 return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                     ClientException {

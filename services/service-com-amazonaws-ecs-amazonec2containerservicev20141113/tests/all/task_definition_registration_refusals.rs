@@ -24,6 +24,16 @@
 //!   retries", `startPeriod` "between 0 and 300 seconds".
 //! * `InferenceAccelerator` is deprecated in the model as "This feature is no longer
 //!   available", so the `inferenceAccelerators` field is refused.
+//! * `ContainerDefinition$environmentFiles`: "You can specify up to ten environment files. The
+//!   file must have a `.env` file extension."
+//! * `RegisterTaskDefinition$ephemeralStorage` expands the ephemeral storage "for tasks hosted
+//!   on Fargate", so a registration that REQUIRES a launch type whose machines bring their own
+//!   disk is refused naming that launch type.
+//! * `SystemControl$value` names the IPC-namespace kernel parameters a container may set, which
+//!   under `ipcMode` `host` are the container INSTANCE's own rather than the container's.
+//! * `MountPoint$containerPath` is "the path on the container to mount the host volume at", so
+//!   every mount point states one; `MountPoint$sourceVolume` resolves against the same
+//!   registration's `volumes`, and an entry naming no volume resolves to none either.
 //!
 //! And, for every refused row: the refusal consumes NO revision of the family it named, so
 //! `ListTaskDefinitions` enumerates nothing for that family and the next registration it
@@ -103,6 +113,48 @@ fn health_check_above_maximum(member: &str, maximum: i64, container_name: &str) 
 /// How it words a field naming a feature the API no longer provides.
 fn unsupported_field(field: &str) -> String {
     format!("Unsupported field '{field}'.")
+}
+
+/// How it words a container stating more environment files than `environmentFiles` admits
+/// ("You can specify up to ten environment files").
+const TOO_MANY_ENVIRONMENT_FILES: &str =
+    "The maximum number of environment files was exceeded. Specify ten or less and try again.";
+
+/// How it words an entry of that member naming an object that is no environment file ("The file
+/// must have a `.env` file extension").
+const INVALID_ENVIRONMENT_FILE_EXTENSION: &str =
+    "An invalid environment file extension was used. Specify a valid .env file and try again.";
+
+/// How it words a registration that asks for task-level ephemeral storage while requiring a
+/// launch type whose capacity presents none of it.
+fn ephemeral_storage_unsupported(launch_type: &str) -> String {
+    format!("Tasks using the {launch_type} launch type do not support EphemeralStorage.")
+}
+
+/// How it words a container setting an IPC-namespace kernel parameter while its task shares the
+/// container instance's own IPC namespace.
+const HOST_IPC_SYSTEM_CONTROL: &str =
+    "Specifying 'systemControls' with an ipc namespace is not allowed when ipcMode is set to \
+     'HOST'. Change the value and try again.";
+
+/// How it words a `mountPoints` entry that states no path inside the container.
+const MOUNT_POINT_CONTAINER_PATH: &str = "containerPath should not be null or empty.";
+
+/// One `environmentFiles` entry naming the object `key` of the bucket below, which is what the
+/// member's `value` carries: `arn:aws:s3:::<bucket>/<key>`.
+fn environment_file(key: &str) -> Value {
+    json!({ "type": "s3", "value": format!("arn:aws:s3:::ecs-config/{key}") })
+}
+
+/// A container whose `environmentFiles` name `keys`, in that order.
+fn taking_environment_files(name: &str, keys: &[String]) -> Value {
+    let files: Vec<Value> = keys.iter().map(|key| environment_file(key)).collect();
+    container(name, json!({ "environmentFiles": files }))
+}
+
+/// The keys of `count` environment files, each carrying the published extension.
+fn environment_file_keys(count: usize) -> Vec<String> {
+    (0..count).map(|index| format!("app{index}.env")).collect()
 }
 
 /// One container, named and sized, with `declared` merged over it.
@@ -897,4 +949,439 @@ async fn a_field_of_a_retired_feature_is_refused() {
     ];
 
     weigh(&router, "infacc", &rows).await;
+}
+
+/// RULE: a container states at most the number of environment files `environmentFiles` admits,
+/// and every entry of it names an object carrying the extension that member publishes.
+#[tokio::test]
+async fn environment_files_are_counted_and_named_as_their_member_admits() {
+    let router = service();
+    // "You can specify up to ten environment files. The file must have a `.env` file extension"
+    // (`ContainerDefinition$environmentFiles`) — the published maximum and one file past it.
+    let most = environment_file_keys(10);
+    let past = environment_file_keys(11);
+
+    // The rows differ along what the rule generalises over: HOW MANY files the container
+    // states, read at the published maximum and past it, and WHAT each entry names — the
+    // extension, a key under a prefix, the extension in capitals, other extensions, a key with
+    // none at all, and which container of the list carries the entry.
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "a container that states no environment files at all",
+            request: json!({ "containerDefinitions": [container("app", json!({}))] }),
+            refusal: None,
+        },
+        Row {
+            case: "one file carrying the published extension",
+            request: json!({
+                "containerDefinitions": [
+                    taking_environment_files("app", &["app.env".to_string()]),
+                ],
+            }),
+            refusal: None,
+        },
+        Row {
+            case: "a key under a prefix",
+            request: json!({
+                "containerDefinitions": [
+                    taking_environment_files("app", &["envs/prod/app.env".to_string()]),
+                ],
+            }),
+            refusal: None,
+        },
+        Row {
+            case: "the extension spelled in capitals",
+            request: json!({
+                "containerDefinitions": [
+                    taking_environment_files("app", &["APP.ENV".to_string()]),
+                ],
+            }),
+            refusal: None,
+        },
+        Row {
+            case: "the most files the member admits",
+            request: json!({ "containerDefinitions": [taking_environment_files("app", &most)] }),
+            refusal: None,
+        },
+        Row {
+            case: "one file past the most it admits",
+            request: json!({ "containerDefinitions": [taking_environment_files("app", &past)] }),
+            refusal: Some(TOO_MANY_ENVIRONMENT_FILES.to_string()),
+        },
+        Row {
+            case: "the SECOND container states one file too many",
+            request: json!({
+                "containerDefinitions": [
+                    taking_environment_files("app", &most),
+                    taking_environment_files("sidecar", &past),
+                ],
+            }),
+            refusal: Some(TOO_MANY_ENVIRONMENT_FILES.to_string()),
+        },
+        Row {
+            case: "a text file",
+            request: json!({
+                "containerDefinitions": [
+                    taking_environment_files("app", &["settings.txt".to_string()]),
+                ],
+            }),
+            refusal: Some(INVALID_ENVIRONMENT_FILE_EXTENSION.to_string()),
+        },
+        Row {
+            case: "a YAML file",
+            request: json!({
+                "containerDefinitions": [
+                    taking_environment_files("app", &["settings.yaml".to_string()]),
+                ],
+            }),
+            refusal: Some(INVALID_ENVIRONMENT_FILE_EXTENSION.to_string()),
+        },
+        Row {
+            case: "a key carrying no extension at all",
+            request: json!({
+                "containerDefinitions": [
+                    taking_environment_files("app", &["settings".to_string()]),
+                ],
+            }),
+            refusal: Some(INVALID_ENVIRONMENT_FILE_EXTENSION.to_string()),
+        },
+        Row {
+            case: "the extension inside the key rather than at its end",
+            request: json!({
+                "containerDefinitions": [
+                    taking_environment_files("app", &["app.env.bak".to_string()]),
+                ],
+            }),
+            refusal: Some(INVALID_ENVIRONMENT_FILE_EXTENSION.to_string()),
+        },
+        Row {
+            case: "the SECOND entry names the object that is no environment file",
+            request: json!({
+                "containerDefinitions": [taking_environment_files(
+                    "app",
+                    &["app.env".to_string(), "extra.json".to_string()],
+                )],
+            }),
+            refusal: Some(INVALID_ENVIRONMENT_FILE_EXTENSION.to_string()),
+        },
+    ];
+
+    weigh(&router, "envfile", &rows).await;
+}
+
+/// RULE: the task-level ephemeral storage is expanded by the capacity Amazon ECS owns, so a
+/// registration that REQUIRES a launch type whose machines bring their own disk is refused
+/// naming that launch type — whatever size it asks for.
+#[tokio::test]
+async fn ephemeral_storage_is_refused_on_the_launch_types_that_present_none() {
+    let router = service();
+
+    // The rows differ along what the rule generalises over: WHICH launch types the registration
+    // requires (every published value of `Compatibility`, alone and paired), the SIZE it asks
+    // for — read at both bounds the member publishes — and a registration that asks for none.
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "the storage on a registration that requires no launch type",
+            request: json!({
+                "networkMode": "awsvpc",
+                "cpu": FARGATE_CPU,
+                "memory": FARGATE_MEMORY,
+                "ephemeralStorage": { "sizeInGiB": 30 },
+                "containerDefinitions": [container("app", json!({}))],
+            }),
+            refusal: None,
+        },
+        Row {
+            case: "the storage on a registration that requires Fargate",
+            request: {
+                let mut request = fargate_request(vec![container("app", json!({}))]);
+                request["ephemeralStorage"] = json!({ "sizeInGiB": 30 });
+                request
+            },
+            refusal: None,
+        },
+        Row {
+            case: "the storage on a registration pinned to the capacity Amazon ECS operates",
+            request: json!({
+                "networkMode": "awsvpc",
+                "requiresCompatibilities": ["MANAGED_INSTANCES"],
+                "cpu": FARGATE_CPU,
+                "memory": FARGATE_MEMORY,
+                "ephemeralStorage": { "sizeInGiB": 30 },
+                "containerDefinitions": [container("app", json!({}))],
+            }),
+            refusal: None,
+        },
+        Row {
+            case: "a registration that requires the caller's own Amazon EC2 capacity",
+            request: json!({
+                "networkMode": "awsvpc",
+                "requiresCompatibilities": ["EC2"],
+                "cpu": FARGATE_CPU,
+                "memory": FARGATE_MEMORY,
+                "ephemeralStorage": { "sizeInGiB": 30 },
+                "containerDefinitions": [container("app", json!({}))],
+            }),
+            refusal: Some(ephemeral_storage_unsupported("EC2")),
+        },
+        Row {
+            case: "the smallest size the member admits, on that same launch type",
+            request: json!({
+                "requiresCompatibilities": ["EC2"],
+                "ephemeralStorage": { "sizeInGiB": 21 },
+                "containerDefinitions": [container("app", json!({}))],
+            }),
+            refusal: Some(ephemeral_storage_unsupported("EC2")),
+        },
+        Row {
+            case: "the largest size it admits, on that same launch type",
+            request: json!({
+                "requiresCompatibilities": ["EC2"],
+                "ephemeralStorage": { "sizeInGiB": 200 },
+                "containerDefinitions": [container("app", json!({}))],
+            }),
+            refusal: Some(ephemeral_storage_unsupported("EC2")),
+        },
+        Row {
+            case: "a registration that requires the machines of the caller's own premises",
+            request: json!({
+                "requiresCompatibilities": ["EXTERNAL"],
+                "ephemeralStorage": { "sizeInGiB": 30 },
+                "containerDefinitions": [container("app", json!({}))],
+            }),
+            refusal: Some(ephemeral_storage_unsupported("External")),
+        },
+        Row {
+            case: "a registration that requires the caller's own capacity beside Fargate",
+            request: json!({
+                "networkMode": "awsvpc",
+                "requiresCompatibilities": ["FARGATE", "EC2"],
+                "cpu": FARGATE_CPU,
+                "memory": FARGATE_MEMORY,
+                "executionRoleArn": EXECUTION_ROLE,
+                "ephemeralStorage": { "sizeInGiB": 30 },
+                "containerDefinitions": [container("app", json!({}))],
+            }),
+            refusal: Some(ephemeral_storage_unsupported("EC2")),
+        },
+        Row {
+            case: "the same launch type asking for no ephemeral storage at all",
+            request: json!({
+                "requiresCompatibilities": ["EC2"],
+                "containerDefinitions": [container("app", json!({}))],
+            }),
+            refusal: None,
+        },
+    ];
+
+    weigh(&router, "ephem", &rows).await;
+}
+
+/// RULE: a container may not set a kernel parameter of the IPC namespace when its task shares
+/// the container instance's own IPC namespace, and may set one of its network namespace under
+/// any IPC mode.
+#[tokio::test]
+async fn an_ipc_system_control_is_refused_while_the_task_shares_the_instance_namespace() {
+    let router = service();
+
+    /// A registration in `bridge` networking whose one container sets `controls`, under the IPC
+    /// mode `ipc_mode` when it declares one.
+    fn setting(ipc_mode: Option<&str>, controls: Value) -> Value {
+        let mut request = json!({
+            "networkMode": "bridge",
+            "containerDefinitions": [container("app", json!({ "systemControls": controls }))],
+        });
+        if let Some(mode) = ipc_mode {
+            request["ipcMode"] = json!(mode);
+        }
+        request
+    }
+
+    // The namespaces come from `SystemControl$value`'s own catalog: the IPC parameters it names
+    // and the two prefixes it publishes. The rows differ along the NAMESPACE the entry sets and
+    // the IPC MODE the revision declares — including `task` and `none`, which share no namespace
+    // with the instance, and a revision that declares no mode at all.
+    let shared_memory = json!([{ "namespace": "kernel.shmmax", "value": "68719476736" }]);
+    let message_queue = json!([{ "namespace": "fs.mqueue.msg_max", "value": "64" }]);
+    let keepalive = json!([{ "namespace": "net.ipv4.tcp_keepalive_time", "value": "120" }]);
+
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "an IPC parameter under the host IPC namespace",
+            request: setting(Some("host"), shared_memory.clone()),
+            refusal: Some(HOST_IPC_SYSTEM_CONTROL.to_string()),
+        },
+        Row {
+            case: "a message-queue parameter under the host IPC namespace",
+            request: setting(Some("host"), message_queue.clone()),
+            refusal: Some(HOST_IPC_SYSTEM_CONTROL.to_string()),
+        },
+        Row {
+            case: "a network parameter under the host IPC namespace",
+            request: setting(Some("host"), keepalive.clone()),
+            refusal: None,
+        },
+        Row {
+            case: "the same IPC parameter under the task's own IPC namespace",
+            request: setting(Some("task"), shared_memory.clone()),
+            refusal: None,
+        },
+        Row {
+            case: "the same IPC parameter with no IPC namespace at all",
+            request: setting(Some("none"), shared_memory.clone()),
+            refusal: None,
+        },
+        Row {
+            case: "the same IPC parameter on a revision that declares no IPC mode",
+            request: setting(None, shared_memory.clone()),
+            refusal: None,
+        },
+        Row {
+            case: "the host IPC namespace with no system controls at all",
+            request: setting(Some("host"), json!([])),
+            refusal: None,
+        },
+        Row {
+            case: "a network parameter beside an IPC one under the host IPC namespace",
+            request: setting(
+                Some("host"),
+                json!([
+                    { "namespace": "net.core.somaxconn", "value": "1024" },
+                    { "namespace": "kernel.shmall", "value": "4194304" },
+                ]),
+            ),
+            refusal: Some(HOST_IPC_SYSTEM_CONTROL.to_string()),
+        },
+        Row {
+            case: "the SECOND container sets the IPC parameter under the host IPC namespace",
+            request: json!({
+                "networkMode": "bridge",
+                "ipcMode": "host",
+                "containerDefinitions": [
+                    container("app", json!({ "systemControls": keepalive })),
+                    container("sidecar", json!({ "systemControls": shared_memory })),
+                ],
+            }),
+            refusal: Some(HOST_IPC_SYSTEM_CONTROL.to_string()),
+        },
+    ];
+
+    weigh(&router, "ipcsys", &rows).await;
+}
+
+/// RULE: every `mountPoints` entry states the path inside the container it mounts at, and the
+/// volume it mounts resolves against the registration's own `volumes` — an entry that names no
+/// volume resolves to none either.
+#[tokio::test]
+async fn a_mount_point_states_a_path_and_resolves_its_volume() {
+    let router = service();
+
+    /// A registration declaring the volume `workspace` whose one container mounts `mounts`.
+    fn mounting(mounts: Value) -> Value {
+        json!({
+            "volumes": [{ "name": "workspace", "host": {} }],
+            "containerDefinitions": [container("app", json!({ "mountPoints": mounts }))],
+        })
+    }
+
+    // The rows differ along what the rule generalises over: whether the entry states a path and
+    // in which FORM it states nothing (the member left out, the empty string, blank text),
+    // whether it names a volume the registration declares, and which entry of which container
+    // carries the fault.
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "a mount point stating a path and a declared volume",
+            request: mounting(json!([
+                { "sourceVolume": "workspace", "containerPath": "/workspace", "readOnly": true },
+            ])),
+            refusal: None,
+        },
+        Row {
+            case: "an entry that states no path at all",
+            request: mounting(json!([{ "sourceVolume": "workspace" }])),
+            refusal: Some(MOUNT_POINT_CONTAINER_PATH.to_string()),
+        },
+        Row {
+            case: "an entry whose path is empty",
+            request: mounting(json!([
+                { "sourceVolume": "workspace", "containerPath": "" },
+            ])),
+            refusal: Some(MOUNT_POINT_CONTAINER_PATH.to_string()),
+        },
+        Row {
+            case: "an entry whose path is blank text",
+            request: mounting(json!([
+                { "sourceVolume": "workspace", "containerPath": "   " },
+            ])),
+            refusal: Some(MOUNT_POINT_CONTAINER_PATH.to_string()),
+        },
+        Row {
+            case: "the SECOND entry states no path",
+            request: mounting(json!([
+                { "sourceVolume": "workspace", "containerPath": "/workspace" },
+                { "sourceVolume": "workspace" },
+            ])),
+            refusal: Some(MOUNT_POINT_CONTAINER_PATH.to_string()),
+        },
+        Row {
+            case: "an entry that names no volume, beside a declared one",
+            request: json!({
+                "volumes": [{ "name": "scratch", "host": {} }],
+                "containerDefinitions": [container(
+                    "app",
+                    json!({ "mountPoints": [{ "containerPath": "/data" }] }),
+                )],
+            }),
+            refusal: Some(unknown_mount_point_volume("null")),
+        },
+        Row {
+            case: "an entry that names no volume on a registration that declares none",
+            request: json!({
+                "containerDefinitions": [container(
+                    "app",
+                    json!({ "mountPoints": [{ "containerPath": "/data" }] }),
+                )],
+            }),
+            refusal: Some(unknown_mount_point_volume("null")),
+        },
+        Row {
+            case: "an entry whose volume name is blank text",
+            request: mounting(json!([
+                { "sourceVolume": "  ", "containerPath": "/data" },
+            ])),
+            refusal: Some(unknown_mount_point_volume("null")),
+        },
+        Row {
+            case: "the SECOND container mounts a volume the registration does not declare",
+            request: json!({
+                "volumes": [{ "name": "workspace", "host": {} }],
+                "containerDefinitions": [
+                    container(
+                        "app",
+                        json!({
+                            "mountPoints": [
+                                { "sourceVolume": "workspace", "containerPath": "/workspace" },
+                            ],
+                        }),
+                    ),
+                    container(
+                        "sidecar",
+                        json!({
+                            "mountPoints": [
+                                { "sourceVolume": "logs", "containerPath": "/logs" },
+                            ],
+                        }),
+                    ),
+                ],
+            }),
+            refusal: Some(unknown_mount_point_volume("logs")),
+        },
+        Row {
+            case: "a container that declares no mount point at all",
+            request: mounting(json!([])),
+            refusal: None,
+        },
+    ];
+
+    weigh(&router, "mounts", &rows).await;
 }

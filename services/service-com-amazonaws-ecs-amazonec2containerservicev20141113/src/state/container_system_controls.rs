@@ -111,6 +111,60 @@ pub fn system_controls_violation(controls: Option<&[SystemControl]>) -> Option<S
         .map(system_control_namespace_message)
 }
 
+/// The `IpcMode` whose task SHARES the IPC namespace of the container instance under it, from
+/// that enum (`crate::ops::types::IPC_MODE_VALUES`: `host`, `none`, `task`).
+pub const IPC_MODE_HOST: &str = "host";
+
+/// `ClientException$message` for a container that sets an IPC-namespace kernel parameter while
+/// its task shares the instance's own IPC namespace.
+///
+/// RECORDED behaviour: the whole sentence is fixed text — it names the member and the mode,
+/// the mode upper-cased as the sentence spells it, and carries neither the namespace the entry
+/// set nor the container it was read off — and closes with the same remediation clause the
+/// other `systemControls` refusal of this module does.
+pub const HOST_IPC_SYSTEM_CONTROL_MESSAGE: &str =
+    "Specifying 'systemControls' with an ipc namespace is not allowed when ipcMode is set to \
+     'HOST'. Change the value and try again.";
+
+/// Whether `namespace` names a kernel parameter of the container's IPC namespace — one of the
+/// IPC parameters `SystemControl$value` names ([`IPC_NAMESPACE_SYSTEM_CONTROLS`]), or a
+/// parameter under the prefix it publishes for that namespace ([`IPC_SYSTEM_CONTROL_PREFIX`]).
+///
+/// The network-namespace prefix is not among them: a parameter of the container's own network
+/// namespace is set inside that container whatever IPC namespace its task shares.
+pub fn is_ipc_namespace_system_control(namespace: &str) -> bool {
+    IPC_NAMESPACE_SYSTEM_CONTROLS.contains(&namespace)
+        || namespace.starts_with(IPC_SYSTEM_CONTROL_PREFIX)
+}
+
+/// The refusal ONE container earns for setting an IPC-namespace kernel parameter on a task
+/// that shares the container instance's IPC namespace, or `None` when it sets none.
+///
+/// `RegisterTaskDefinition$ipcMode` is "the IPC resource namespace to use for the containers in
+/// the task", and under [`IPC_MODE_HOST`] that namespace is the container INSTANCE's own, which
+/// every task of that instance shares — so a parameter of it is no longer the container's to
+/// set, and Amazon ECS refuses the registration rather than storing a revision that would write
+/// into the instance's namespace. The parameters of the container's own NETWORK namespace are
+/// untouched by the rule, whichever IPC mode the revision declares.
+///
+/// The entries are walked in the order the request lists them, and an entry that names no
+/// namespace at all sets nothing — the reading every other rule of this module takes of it.
+/// Weighed before any revision is allocated, so a registration Amazon ECS refuses advances the
+/// family's revision counter by nothing.
+pub fn host_ipc_system_controls_violation(
+    ipc_mode: Option<&str>,
+    controls: Option<&[SystemControl]>,
+) -> Option<String> {
+    if ipc_mode.map(str::trim) != Some(IPC_MODE_HOST) {
+        return None;
+    }
+    controls?
+        .iter()
+        .filter_map(|control| control.namespace.as_deref())
+        .any(is_ipc_namespace_system_control)
+        .then(|| HOST_IPC_SYSTEM_CONTROL_MESSAGE.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +282,79 @@ mod tests {
                 "case {case:?}: expected no refusal, got {answer:?}"
             );
         }
+    }
+
+    /// RULE: a container may not set a kernel parameter of the IPC namespace when its task
+    /// shares the container instance's own IPC namespace, and may set one of its network
+    /// namespace under any mode.
+    ///
+    /// The rows differ along what the rule generalises over: the NAMESPACE the entry sets —
+    /// every IPC parameter the doc names, the IPC prefix it publishes, and a network one — and
+    /// the IPC mode the revision declares, including the modes that share no instance namespace
+    /// and a revision that declares none.
+    #[test]
+    fn an_ipc_parameter_is_refused_while_the_task_shares_the_instance_namespace() {
+        // The namespaces of the container's own IPC namespace, from `SystemControl$value`:
+        // every parameter it names and one under the prefix it publishes.
+        let ipc_namespaced: Vec<&str> = IPC_NAMESPACE_SYSTEM_CONTROLS
+            .iter()
+            .copied()
+            .chain(["fs.mqueue.msg_max", "fs.mqueue.msgsize_max"])
+            .collect();
+        for namespace in &ipc_namespaced {
+            let controls = [control(namespace)];
+            let answer = host_ipc_system_controls_violation(Some(IPC_MODE_HOST), Some(&controls));
+            assert_eq!(
+                answer.as_deref(),
+                Some(HOST_IPC_SYSTEM_CONTROL_MESSAGE),
+                "case {namespace:?} under the host IPC namespace: expected the refusal, got \
+                 {answer:?}"
+            );
+            // The other modes keep the namespace inside the task, so the parameter is the
+            // container's to set.
+            for mode in ["task", "none"] {
+                let answer = host_ipc_system_controls_violation(Some(mode), Some(&controls));
+                assert!(
+                    answer.is_none(),
+                    "case {namespace:?} under ipcMode {mode:?}: expected no refusal, got \
+                     {answer:?}"
+                );
+            }
+            let answer = host_ipc_system_controls_violation(None, Some(&controls));
+            assert!(
+                answer.is_none(),
+                "case {namespace:?} with no ipcMode at all: expected no refusal, got {answer:?}"
+            );
+        }
+        // A parameter of the container's own network namespace is not the rule's, whatever the
+        // mode — and neither is a list that sets nothing.
+        for (case, controls) in [
+            (
+                "a network-namespaced parameter",
+                Some(vec![control("net.ipv4.tcp_keepalive_time")]),
+            ),
+            ("another network parameter", Some(vec![control("net.core.somaxconn")])),
+            ("an empty list", Some(Vec::new())),
+            ("no list at all", None),
+        ] {
+            let answer =
+                host_ipc_system_controls_violation(Some(IPC_MODE_HOST), controls.as_deref());
+            assert!(
+                answer.is_none(),
+                "case {case:?} under the host IPC namespace: expected no refusal, got {answer:?}"
+            );
+        }
+        // And one IPC parameter beside a network one is still refused.
+        let mixed = [
+            control("net.core.somaxconn"),
+            control("kernel.shmall"),
+        ];
+        let answer = host_ipc_system_controls_violation(Some(IPC_MODE_HOST), Some(&mixed));
+        assert_eq!(
+            answer.as_deref(),
+            Some(HOST_IPC_SYSTEM_CONTROL_MESSAGE),
+            "case \"one IPC parameter beside a network one\": expected the refusal, got \
+             {answer:?}"
+        );
     }
 }

@@ -612,6 +612,11 @@ pub use container_lifecycle_bounds::*;
 mod container_references;
 pub use container_references::*;
 
+/// What a container's `mountPoints` entries have to carry to mount anything: the path inside
+/// the container each one presents its volume at.
+mod container_mount_points;
+pub use container_mount_points::*;
+
 /// The registration members naming a feature this API no longer provides.
 mod retired_features;
 pub use retired_features::*;

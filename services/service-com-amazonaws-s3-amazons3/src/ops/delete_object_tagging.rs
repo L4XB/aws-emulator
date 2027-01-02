@@ -233,7 +233,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so taking it away reaches the replicas under that role like placing it does. The
         // store seam below is where the guard is taken, so the hop is paid before it.
         let replication_role =
-            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket).await;
+            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket, &input.key)
+                .await;
         let output = self.store(input, ctx, &correlation, &replication_role)?;
         // Recorded LAST, so the response carries the pair the notifications already named
         // this call by.

@@ -252,7 +252,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Lock legal hold is part of what replication keeps a replica in step with, and every
         // copy it makes is made under that role.
         let replication_role =
-            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket).await;
+            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket, &input.key)
+                .await;
         let mut store = state.lock();
         let version_id = input.version_id.as_deref();
 

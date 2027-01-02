@@ -873,7 +873,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // (`ReplicationConfiguration$Role`), and whether IAM lets it is asked of IAM rather
         // than taken on trust.
         let replication_role =
-            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket).await;
+            crate::state::replication::role_access(&*self.engine, ctx, &input.bucket, &input.key)
+                .await;
 
         // WHETHER THE POLICIES IN FORCE LEAVE THIS WRITE TO THIS CALLER, asked BEFORE anything
         // about the object's encryption key is resolved. Authorization is decided over the

@@ -921,14 +921,23 @@ fn evaluation_failure(text: &str, why: &::jsonata_rs::Error, allowed_ms: usize) 
             "'{text}' did not finish evaluating within the {allowed_ms} ms this emulator allowed \
              it"
         )),
-        ::jsonata_rs::Error::U1001StackOverflow => Refused::NotEvaluated(format!(
-            "'{text}' asked for more structure than this emulator evaluates for one \
-             expression: it nested deeper than the {MAX_EVALUATION_DEPTH} evaluations allowed \
-             one expression, or asked one function for more values than it walks"
-        )),
+        // An evaluation that recursed past what it may follow is the LANGUAGE's own
+        // failure, not a ceiling of this emulator's to word for itself: the language
+        // carries one account of an expression whose recursion does not terminate, and a
+        // caller matching on it reads that sentence whether the recursion ran out of the
+        // engine's depth box or of the structure one of these walks follows
+        // ([`STACK_OVERFLOW`]). So it is reported as an expression that THREW, under the
+        // field it is written in, exactly as every other failure of an evaluation is.
+        ::jsonata_rs::Error::U1001StackOverflow => Refused::Threw(STACK_OVERFLOW.to_string()),
         thrown => Refused::Threw(thrown_account(thrown)),
     }
 }
+
+/// How the LANGUAGE words an evaluation that recursed deeper than it follows: one
+/// sentence, naming what a caller can do about it, with nothing of the expression or of
+/// any ceiling substituted into it.
+const STACK_OVERFLOW: &str = "Stack overflow error: Check for non-terminating recursive \
+                              function. Consider rewriting as tail-recursive";
 
 /// The engine's own account of an expression that THREW, as the LANGUAGE states one:
 /// the error CODE the failure carries, then the message for it, with every value and
@@ -1052,13 +1061,7 @@ fn without_note(rendered: &str, note: &str) -> Option<String> {
 /// is dropped.
 fn coded(rendered: &str) -> Option<(&str, &str)> {
     let (code, rest) = rendered.split_once(ENGINE_SEPARATOR)?;
-    let mut written = code.chars();
-    let names_a_code = code.len() == CODE_BYTES
-        && written
-            .next()
-            .is_some_and(|class| class.is_ascii_uppercase())
-        && written.all(|digit| digit.is_ascii_digit());
-    if !names_a_code {
+    if !is_code(code) {
         return None;
     }
     let message = match rest.split_once(": ") {
@@ -1070,6 +1073,32 @@ fn coded(rendered: &str) -> Option<(&str, &str)> {
         _ => rest,
     };
     Some((code, message))
+}
+
+/// Whether `written` is one of the language's own error codes: the letter naming the class
+/// of failure, and four digits.
+fn is_code(written: &str) -> bool {
+    let mut characters = written.chars();
+    written.len() == CODE_BYTES
+        && characters
+            .next()
+            .is_some_and(|class| class.is_ascii_uppercase())
+        && characters.all(|digit| digit.is_ascii_digit())
+}
+
+/// Whether the ACCOUNT of a thrown expression opens with one of the language's own error
+/// codes ([`thrown_account`]).
+///
+/// The language states a failure it carries a code for as that code, a colon and the
+/// message that code carries, and one it carries NO code for — a recursion that does not
+/// terminate ([`STACK_OVERFLOW`]) among them — as the message alone. A calling service
+/// that words the two differently asks this rather than reading the account's shape for
+/// itself, since the message is a caller's own text as readily as a template of the
+/// language's.
+pub fn names_a_code(account: &str) -> bool {
+    account
+        .split_once(": ")
+        .is_some_and(|(code, _)| is_code(code))
 }
 
 /// What this engine writes between the code of a failure and what follows it, where the
@@ -1160,14 +1189,93 @@ fn language_numbers(text: &str) -> String {
         .map(|(span, text)| match span % 2 {
             // Between the quotes: a value the message quotes, carried as rendered.
             1 => text.to_string(),
-            _ => text
-                .split(' ')
-                .map(|word| language_number(word).unwrap_or_else(|| word.to_string()))
-                .collect::<Vec<_>>()
-                .join(" "),
+            _ => whole_numbers(text),
         })
         .collect::<Vec<_>>()
         .join("\"")
+}
+
+/// `span` with every number the engine substituted into it written as the language
+/// writes one, WHEREVER the message's own template placed it.
+///
+/// A message of the language substitutes its values into a template of words and
+/// punctuation, and a template names what it substitutes — `base=<base>,
+/// exponent=<exponent>` — so a number sits as readily beside an equals sign or in front
+/// of a comma as it does between two spaces. It is therefore read as the RUN of
+/// characters a number is written with, and never as a whole word: what bounds the run
+/// is a character that is no part of a number, and what keeps a figure written inside a
+/// NAME from being read as one is the character in front of it ([`whole_number_at`]).
+fn whole_numbers(span: &str) -> String {
+    let mut written = String::with_capacity(span.len());
+    let mut at = 0;
+    while at < span.len() {
+        if let Some((whole, after)) = whole_number_at(span, at) {
+            written.push_str(&whole);
+            at = after;
+            continue;
+        }
+        match span.get(at..).and_then(|rest| rest.chars().next()) {
+            Some(character) => {
+                written.push(character);
+                at += character.len_utf8();
+            }
+            // Unreachable while `at` is inside the text at a character boundary, which
+            // every step above leaves it at: a text this reading cannot step through is
+            // carried as it stands rather than cut.
+            None => return span.to_string(),
+        }
+    }
+    written
+}
+
+/// The WHOLE number the engine wrote at `at` of `span`, as the language writes it,
+/// beside the offset just past what it was written as — or `None` where `span` carries
+/// no such number there.
+///
+/// The engine holds every number as a double and renders a whole one with the
+/// fractional part JSON does not write (`10.0`), which is the one difference between the
+/// two renderings: a number with a fractional part of its own reads the same either way.
+/// So what is read here is exactly that rendering — an optional sign, the digits, and the
+/// engine's own `.0` — and only where it is a number at all: a run CONTINUING a name or
+/// another figure (`v1.0`, `1.00`) is no number the engine substituted, and a figure too
+/// large for a whole number to hold is carried as the engine wrote it rather than
+/// rounded to one.
+fn whole_number_at(span: &str, at: usize) -> Option<(String, usize)> {
+    /// The fractional part the engine writes for a whole number, which the language
+    /// writes none of.
+    const WHOLE_FRACTION: &str = ".0";
+
+    let bytes = span.as_bytes();
+    // A run that CONTINUES a name, a figure or a dotted sequence is no number of its own.
+    if at > 0 {
+        let before = *bytes.get(at - 1)?;
+        if before.is_ascii_alphanumeric() || before == b'_' || before == b'.' {
+            return None;
+        }
+    }
+    let digits_from = at + usize::from(bytes.get(at) == Some(&b'-'));
+    let digits = bytes
+        .get(digits_from..)?
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digits == 0 {
+        return None;
+    }
+    let to = digits_from + digits;
+    let rest = span.get(to..)?.strip_prefix(WHOLE_FRACTION)?;
+    // And nothing of a figure beyond that fraction, which would make it the FRACTION of a
+    // number rather than the part the language writes none of: a digit or a letter right
+    // after it, and a dotted sequence carrying another figure (an address, a version).
+    let beyond = rest.as_bytes();
+    if beyond.first().is_some_and(|byte| byte.is_ascii_alphanumeric())
+        || (beyond.first() == Some(&b'.')
+            && beyond.get(1).is_some_and(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    let whole = span.get(at..to)?.parse::<i64>().ok()?;
+    Some((whole.to_string(), to + WHOLE_FRACTION.len()))
 }
 
 /// `word` as the language writes the NUMBER it is, or `None` when it is not one.
@@ -2030,6 +2138,151 @@ mod tests {
             assert_eq!(
                 account, expected,
                 "case {case:?}: expected the account {expected:?}, got {account:?}"
+            );
+        }
+    }
+
+    /// RULE: a number the engine substituted into a message is written as the LANGUAGE
+    /// writes one wherever the message's own template placed it — beside a word, after the
+    /// name of the value, in front of the punctuation separating two of them — and never a
+    /// figure that is part of something else.
+    ///
+    /// Rows vary along where in the text the number sits, along whether it is whole or
+    /// carries a fraction of its own, and along what makes a run of digits no number the
+    /// engine substituted.
+    #[test]
+    fn a_substituted_number_is_written_as_the_language_writes_one() {
+        // (case, the text the engine rendered, the text the language words)
+        let cases: [(&str, &str, &str); 11] = [
+            ("a number between two spaces", "it matched 10.0 times", "it matched 10 times"),
+            (
+                "numbers a template names and separates",
+                "base=-8.0, exponent=0.5",
+                "base=-8, exponent=0.5",
+            ),
+            ("a number the text ends with", "it was given 1.0", "it was given 1"),
+            ("a number in front of a full stop", "matched 2.0.", "matched 2."),
+            ("a number inside brackets", "(at 3.0)", "(at 3)"),
+            ("a fraction of its own, carried as rendered", "at 2.25 of it", "at 2.25 of it"),
+            ("a whole number the language writes the same", "at 7 of it", "at 7 of it"),
+            ("a figure that is part of a name", "the v1.0 reading", "the v1.0 reading"),
+            (
+                "a dotted sequence carrying another figure",
+                "the address 127.0.0.1 answered",
+                "the address 127.0.0.1 answered",
+            ),
+            (
+                "a figure inside a quoted value, carried as rendered",
+                "the value \"a 10.0 b\" is not a number",
+                "the value \"a 10.0 b\" is not a number",
+            ),
+            (
+                "a figure no whole number holds, carried as rendered",
+                "it counted 99999999999999999999.0 of them",
+                "it counted 99999999999999999999.0 of them",
+            ),
+        ];
+        for (case, rendered, expected) in cases {
+            let written = language_numbers(rendered);
+            assert_eq!(
+                written, expected,
+                "case {case:?}: expected {expected:?} from {rendered:?}, got {written:?}"
+            );
+        }
+    }
+
+    /// And the same reading, through an expression whose own failure substitutes two
+    /// numbers into the message of its code.
+    ///
+    /// Rows vary along whether each of the two is whole or carries a fraction, and along
+    /// which way the figure left the range a JSON number holds.
+    #[test]
+    fn a_failure_substituting_numbers_writes_them_as_the_language_does() {
+        // (case, the expression, the account the language words)
+        let cases: [(&str, &str, &str); 3] = [
+            (
+                "a whole base and a fractional exponent",
+                "$power(-8, 0.5)",
+                "D3061: The power function has resulted in a value that cannot be represented \
+                 as a JSON number: base=-8, exponent=0.5",
+            ),
+            (
+                "two whole figures",
+                "$power(10, 400)",
+                "D3061: The power function has resulted in a value that cannot be represented \
+                 as a JSON number: base=10, exponent=400",
+            ),
+            (
+                "a fractional base and a whole exponent",
+                "$power(1.5, 10000)",
+                "D3061: The power function has resulted in a value that cannot be represented \
+                 as a JSON number: base=1.5, exponent=10000",
+            ),
+        ];
+        for (case, text, expected) in cases {
+            let answered = over(text, &json!({}));
+            let Some(Refused::Threw(account)) = answered.as_ref().err() else {
+                panic!("case {case:?}: expected a thrown refusal, got {answered:?}");
+            };
+            assert_eq!(
+                account, expected,
+                "case {case:?}: expected the account {expected:?}, got {account:?}"
+            );
+        }
+    }
+
+    /// RULE: an evaluation that recursed deeper than it may follow is reported as the
+    /// expression having THROWN, under the LANGUAGE's own account of a recursion that does
+    /// not terminate — not as a ceiling of this emulator's, worded for itself.
+    ///
+    /// Rows vary along how deep the recursion is driven, and a TAIL-recursive form of the
+    /// same computation is shown beside them: it is the form the language's account asks a
+    /// caller to rewrite into, so it must compute its value rather than overflow.
+    #[test]
+    fn a_recursion_that_does_not_terminate_is_accounted_for_as_the_language_words_it() {
+        // (case, the expression)
+        let overflowed: [(&str, &str); 3] = [
+            (
+                "a non-tail recursion over a hundred levels",
+                "( $f := function($n) { $n = 0 ? 0 : 1 + $f($n - 1) }; $f(100) )",
+            ),
+            (
+                "the same recursion over a thousand levels",
+                "( $f := function($n) { $n = 0 ? 0 : 1 + $f($n - 1) }; $f(1000) )",
+            ),
+            (
+                "a non-tail recursion building a string",
+                "( $g := function($n) { $n = 0 ? '' : 'x' & $g($n - 1) }; $g(500) )",
+            ),
+        ];
+        for (case, text) in overflowed {
+            let answered = over(text, &json!({}));
+            let Some(Refused::Threw(account)) = answered.as_ref().err() else {
+                panic!("case {case:?}: expected a thrown refusal, got {answered:?}");
+            };
+            assert_eq!(
+                account, STACK_OVERFLOW,
+                "case {case:?}: expected the account {STACK_OVERFLOW:?}, got {account:?}"
+            );
+        }
+        for (case, text, expected) in [
+            (
+                "the tail-recursive form of the same count",
+                "( $f := function($n, $c) { $n = 0 ? $c : $f($n - 1, $c + 1) }; $f(100, 0) )",
+                json!(100),
+            ),
+            (
+                "the same form driven deeper",
+                "( $f := function($n, $c) { $n = 0 ? $c : $f($n - 1, $c + 1) }; $f(1000, 0) )",
+                json!(1000),
+            ),
+        ] {
+            let answered = over(text, &json!({}));
+            let produced = answered.as_ref().ok().and_then(|value| value.as_ref());
+            assert_eq!(
+                produced.map(|(value, _)| value),
+                Some(&expected),
+                "case {case:?}: expected {expected:?} from {text:?}, got {answered:?}"
             );
         }
     }

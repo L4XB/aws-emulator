@@ -4284,13 +4284,39 @@ impl Interpreter<'_> {
                 Some(reference) => {
                     runtime(path_value_not_an_integer(&path_member, &declared, reference))
                 }
-                None => runtime(field_not_an_integer(CONCURRENCY_MEMBER, &declared)),
+                // A figure the member itself carries, which in a JSONata state is what
+                // the EXPRESSION written there produced: a figure the member cannot hold
+                // is that expression's own result failing the field it is written in
+                // ([`Interpreter::unreadable_field_value`]), and is worded as the figure
+                // of a run rather than as a value the definition states
+                // ([`expression_not_an_integer`]).
+                None => {
+                    let written = state.get(CONCURRENCY_MEMBER);
+                    let produced = written
+                        .and_then(Value::as_str)
+                        .is_some_and(super::super::jsonata::is_expression);
+                    let diagnosis = match produced {
+                        true => expression_not_an_integer(CONCURRENCY_MEMBER, &declared),
+                        false => field_not_an_integer(CONCURRENCY_MEMBER, &declared),
+                    };
+                    self.unreadable_field_value(
+                        language,
+                        written,
+                        CONCURRENCY_MEMBER,
+                        diagnosis,
+                    )
+                }
             });
         };
         // A bound past the largest concurrency a run can have bounds it no more tightly
         // than that ceiling does, which only a STATED figure can be: the reading above
         // admits no resolved figure past it.
-        Self::non_negative_bound(bound.min(MAX_MAP_CONCURRENCY as f64), &declared)
+        self.non_negative_bound(
+            language,
+            state,
+            bound.min(MAX_MAP_CONCURRENCY as f64),
+            &declared,
+        )
     }
 
     /// The concurrency `bound`, read off `declared`, as the count of items that run at
@@ -4299,10 +4325,24 @@ impl Interpreter<'_> {
     /// "An upper bound on how many invocations of the Iterator may run in parallel":
     /// there is no state that runs fewer than none of its items at a time, so a figure
     /// that was read and is negative is no bound, whichever member the definition named
-    /// it in ([`concurrency_cannot_be_negative`]).
-    fn non_negative_bound(bound: f64, declared: &Value) -> Result<usize, Failure> {
+    /// it in ([`concurrency_cannot_be_negative`]). It is reported in the two classes every
+    /// other field of a state is ([`Interpreter::unreadable_field_value`]): the figure a
+    /// JSONata state's own expression produced failing the field it is written in, and the
+    /// service's run-time reading of a member the definition states.
+    fn non_negative_bound(
+        &self,
+        language: &'static str,
+        state: &Map<String, Value>,
+        bound: f64,
+        declared: &Value,
+    ) -> Result<usize, Failure> {
         if bound < 0.0 {
-            return Err(runtime(concurrency_cannot_be_negative(declared)));
+            return Err(self.unreadable_field_value(
+                language,
+                state.get(CONCURRENCY_MEMBER),
+                CONCURRENCY_MEMBER,
+                concurrency_cannot_be_negative(declared),
+            ));
         }
         Ok(bound as usize)
     }
@@ -4405,7 +4445,17 @@ impl Interpreter<'_> {
             return Err(self.unreadable_number(language, state, &declared));
         };
         match threshold_out_of_range(member, maximum, number) {
-            Some(diagnosis) => Err(runtime(diagnosis)),
+            // A figure outside the range the member publishes is reported in the two
+            // classes every other field of a state is: the figure a JSONata state's own
+            // expression produced failing the field it is written in, and the service's
+            // run-time reading of a member the definition states
+            // ([`Interpreter::unreadable_field_value`]).
+            Some(diagnosis) => Err(self.unreadable_field_value(
+                language,
+                state.get(declared.member.as_str()),
+                &declared.member,
+                diagnosis,
+            )),
             None => Ok(number),
         }
     }

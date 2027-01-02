@@ -571,9 +571,22 @@ const FIELD_CLAUSE: &str = "' specified for the field '";
 /// language's own `undefined` is: a field whose value the language requires has none.
 const RETURNED_NOTHING: &str = "returned nothing (undefined).";
 
-/// What the diagnosis says of an expression that THREW: the engine's own account of
-/// the failure follows it.
-const THREW_AN_ERROR: &str = "threw an error during evaluation.";
+/// What the diagnosis says of an expression that THREW, with the engine's own account of
+/// the failure following it.
+///
+/// RECORDED wording: the account follows the sentence differently depending on whether the
+/// language carries a CODE for the failure. A failure it codes is stated as that code and
+/// the message of it, which is a clause of its own after the sentence — so the sentence
+/// ENDS and the code opens the next one. A failure the language carries no code for is the
+/// message alone, which the sentence runs INTO: there is no clause between them to end the
+/// sentence for ([`CODED_ACCOUNT`], [`WORDED_ACCOUNT`]).
+const THREW_AN_ERROR: &str = "threw an error during evaluation";
+
+/// What the diagnosis writes between that sentence and the account: a full stop in front
+/// of a code the language states the failure by, and a colon in front of a message it
+/// states the failure as.
+const CODED_ACCOUNT: &str = ". ";
+const WORDED_ACCOUNT: &str = ": ";
 
 /// What the diagnosis says of an expression whose value is of a type no document of the
 /// language carries — a function, a regular expression — so the field it is written in
@@ -702,7 +715,11 @@ fn in_field<T>(
 ) -> Result<T, Refusal> {
     evaluated.map_err(|refusal| match refusal {
         Refusal::Threw(account) => {
-            misevaluated(text, field, &format!("{THREW_AN_ERROR} {account}"))
+            let between = match engine::names_a_code(&account) {
+                true => CODED_ACCOUNT,
+                false => WORDED_ACCOUNT,
+            };
+            misevaluated(text, field, &format!("{THREW_AN_ERROR}{between}{account}"))
         }
         // A value of a type no document carries is the expression's own result being one
         // the field cannot hold, so it is reported under the same diagnosis — with the

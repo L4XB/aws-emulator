@@ -93,6 +93,9 @@ pub(super) const NUMBER: &str = "nm";
 pub(super) const BOOLEAN: &str = "bm";
 pub(super) const FUNCTION: &str = "f";
 pub(super) const ARRAY: &str = "asnblfom";
+/// What an OBJECT is, where the language takes nothing else: the object itself, and the
+/// value that is not there, which matches every parameter taking a single value.
+pub(super) const OBJECT: &str = "om";
 pub(super) const JSON: &str = "asnblom";
 pub(super) const ANY: &str = "asnblfomx";
 /// What `$number` casts from: a number, a string spelling one, or a boolean.

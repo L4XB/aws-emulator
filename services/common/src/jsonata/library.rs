@@ -253,11 +253,7 @@ fn sift<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<
         let named = Value::string(context.arena, key);
         // As many arguments as the predicate takes, which is how the language applies
         // every function it hands a value, a key and the object itself to.
-        let applied: Vec<&'a Value<'a>> = match predicate.arity() {
-            0 | 1 => vec![member],
-            2 => vec![member, named],
-            _ => vec![member, named, value],
-        };
+        let applied = applied(predicate, member, named, value);
         if truthy(answered(&context, predicate, &applied, &mut left)?, &mut left)? {
             sifted.insert(key, member);
             kept += 1;
@@ -534,7 +530,7 @@ fn format_base<'a>(
     {
         super::worded(format!(
             "D3100: The radix of the formatBase function must be between {LEAST_RADIX} and \
-             {MOST_RADIX}. It was given {}",
+             {MOST_RADIX}.  It was given {}",
             super::decimal_picture::plain(radix)
         ));
         return Err(Error::T0410ArgumentNotValid(
@@ -735,10 +731,31 @@ pub(super) fn argument<'a>(args: &[&'a Value<'a>], index: usize) -> &'a Value<'a
     args.get(index).copied().unwrap_or_else(Value::undefined)
 }
 
+/// The arguments the language applies a caller's own function to for ONE member of a
+/// collection.
+///
+/// "The function that is supplied as the second parameter must have the following
+/// signature: `function(value [, key [, object]])`" — so the function is handed as many
+/// of the three as it declares parameters for, which is the reading every function of the
+/// library that applies a caller's function per member makes, whether the member's second
+/// argument is its KEY in an object or its INDEX in an array.
+pub(super) fn applied<'a>(
+    function: &'a Value<'a>,
+    value: &'a Value<'a>,
+    position: &'a Value<'a>,
+    whole: &'a Value<'a>,
+) -> Vec<&'a Value<'a>> {
+    match function.arity() {
+        0 | 1 => vec![value],
+        2 => vec![value, position],
+        _ => vec![value, position, whole],
+    }
+}
+
 /// The members of `value` as a sequence: the members themselves for an array, and the
 /// value alone for anything else — the reading the language gives a function whose
 /// argument is declared an array and handed a single value.
-fn sequence<'a>(value: &'a Value<'a>) -> Box<dyn Iterator<Item = &'a Value<'a>> + 'a> {
+pub(super) fn sequence<'a>(value: &'a Value<'a>) -> Box<dyn Iterator<Item = &'a Value<'a>> + 'a> {
     match value.is_array() {
         true => Box::new(value.members()),
         false => Box::new(::std::iter::once(value)),

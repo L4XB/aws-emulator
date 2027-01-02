@@ -468,6 +468,15 @@ pub fn express_pattern_diagnostic(unsupported: &str) -> String {
 /// clause.
 const NOT_AN_INTEGER_CLAUSE: &str = " field cannot be parsed as an integer value: ";
 
+/// The same clause for a member whose figure an EXPRESSION of the state PRODUCED
+/// ([`expression_not_an_integer`]).
+///
+/// RECORDED text: a member the definition states a figure in, and one a reference path
+/// resolved, are read by the clause above; a member carrying an expression of the other
+/// query language is read by this one, which names the integer the member holds and no
+/// value beside it.
+const NOT_AN_INTEGER_EXPRESSION_CLAUSE: &str = " field cannot be parsed as an integer: ";
+
 /// The clause that follows the member's own name in the diagnosis of a `*Path` member
 /// whose path RESOLVED to a value the member cannot be read from, and the clause that
 /// follows that value ([`path_value_not_an_integer`]).
@@ -491,6 +500,20 @@ const NOT_A_VALID_INTEGER_CLAUSE: &str = "\" which is not a valid integer: ";
 pub(super) fn field_not_an_integer(member: &str, value: &Value) -> String {
     format!(
         "{PARAMETER_OPENING}{member}{NOT_AN_INTEGER_CLAUSE}{}",
+        stated_value(value)
+    )
+}
+
+/// The same diagnosis for a member whose figure an EXPRESSION of the state PRODUCED: the
+/// member, and the value that expression produced.
+///
+/// The two are worded differently for the reason the reference-path form is
+/// ([`path_value_not_an_integer`]): what the reader is told follows from where the figure
+/// came from, and a figure an expression produced is the run's own rather than a value the
+/// definition states.
+pub(super) fn expression_not_an_integer(member: &str, value: &Value) -> String {
+    format!(
+        "{PARAMETER_OPENING}{member}{NOT_AN_INTEGER_EXPRESSION_CLAUSE}{}",
         stated_value(value)
     )
 }
@@ -1216,6 +1239,7 @@ const MEMBER_CLAUSES: &[&str] = &[
     NOT_AN_INSTANT_CLAUSE,
     NOT_A_VALID_INSTANT_CLAUSE,
     NOT_AN_INTEGER_CLAUSE,
+    NOT_AN_INTEGER_EXPRESSION_CLAUSE,
     REFERS_TO_VALUE_CLAUSE,
 ];
 

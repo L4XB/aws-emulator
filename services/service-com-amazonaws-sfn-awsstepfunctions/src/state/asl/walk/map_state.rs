@@ -35,6 +35,26 @@ impl Interpreter<'_> {
         self.continues_this_state(name)
     }
 
+    /// `failure`, raised at `at`, with the event the state records for having FAILED
+    /// written first.
+    ///
+    /// RECORDED: a `Map` state that fails on a field OF ITS OWN — one whose value it reads
+    /// before it iterates anything, its `MaxConcurrency` and either form of its
+    /// tolerated-failure threshold — records its own failure event, so the history
+    /// attributes the failure to the state that raised it rather than leaving the
+    /// execution's failure to be read as nobody's. The event the evaluation's own failure
+    /// writes is placed in FRONT of it, where the evaluation happened
+    /// ([`Interpreter::push_evaluation_failure`]).
+    fn own_field_failure(
+        &mut self,
+        name: &str,
+        at: Duration,
+        failure: crate::state::asl::Failure,
+    ) -> Fault {
+        self.push(crate::state::EVENT_MAP_STATE_FAILED, name, at);
+        failure.at(at)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn map_state(
         &mut self,
@@ -107,34 +127,39 @@ impl Interpreter<'_> {
         // hands each iteration a BATCH of its items rather than one item, and the
         // `ItemSelector` is applied to each item on the way into its batch.
         let batcher = state.get("ItemBatcher");
-        let mut concurrency = self
-            .map_concurrency(state, language, &effective, context)
-            .map_err(|failure| failure.at(at))?;
+        let mut concurrency = match self.map_concurrency(state, language, &effective, context) {
+            Ok(concurrency) => concurrency,
+            Err(failure) => return Err(self.own_field_failure(name, at, failure)),
+        };
         // Each form of the state's tolerated-failure threshold, held to the range its
         // member publishes as the state is entered ([`Interpreter::threshold_member`]): a
         // figure outside it is no threshold the run's failures can be weighed against, so
         // the state fails for it rather than running under one of this emulator's
         // choosing.
-        let mut tolerated_count = self
-            .threshold_member(
-                state,
-                language,
-                TOLERATED_COUNT_MEMBER,
-                None,
-                &effective,
-                context,
-            )
-            .map_err(|failure| failure.at(at))? as u64;
-        let mut tolerated_percentage = self
-            .threshold_member(
-                state,
-                language,
-                TOLERATED_PERCENTAGE_MEMBER,
-                Some(MAX_TOLERATED_PERCENTAGE),
-                &effective,
-                context,
-            )
-            .map_err(|failure| failure.at(at))?;
+        let read_count = self.threshold_member(
+            state,
+            language,
+            TOLERATED_COUNT_MEMBER,
+            None,
+            &effective,
+            context,
+        );
+        let mut tolerated_count = match read_count {
+            Ok(counted) => counted as u64,
+            Err(failure) => return Err(self.own_field_failure(name, at, failure)),
+        };
+        let read_percentage = self.threshold_member(
+            state,
+            language,
+            TOLERATED_PERCENTAGE_MEMBER,
+            Some(MAX_TOLERATED_PERCENTAGE),
+            &effective,
+            context,
+        );
+        let mut tolerated_percentage = match read_percentage {
+            Ok(percentage) => percentage,
+            Err(failure) => return Err(self.own_field_failure(name, at, failure)),
+        };
 
         // A Distributed Map "starts a Map Run", a resource of its own, so the Map Run
         // this state runs as is resolved AS THE STATE IS ENTERED: its items' own

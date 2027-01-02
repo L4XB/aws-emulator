@@ -46,11 +46,11 @@ use std::time::SystemTime;
 
 use ::jsonata_rs::{ArrayFlags, Error, FunctionContext, JsonAta, Result, Value};
 
-use super::library::{answered, argument, truthy, walked, MAX_WALKED_VALUES};
+use super::library::{answered, applied, argument, sequence, truthy, walked, MAX_WALKED_VALUES};
 use super::patterns::PATTERN_FUNCTIONS;
 use super::signature::{
     validated, written, Param, ANY, ARRAY, BOOLEAN, FUNCTION, JSON, NUMBER,
-    NUMBER_STRING_OR_BOOLEAN, STRING,
+    NUMBER_STRING_OR_BOOLEAN, OBJECT, STRING,
 };
 
 /// Bind every replacement this module supplies on `parsed`, before it is evaluated.
@@ -68,6 +68,11 @@ pub(super) fn bind(parsed: &JsonAta<'_>) {
     parsed.register_function(BOUND_DISTINCT, 1, distinct);
     parsed.register_function(BOUND_MERGE, 1, merge);
     parsed.register_function(BOUND_KEYS, 1, keys);
+    // The three that apply a caller's own function per member, each one argument past the
+    // parameters its signature declares for the reason the two below are.
+    parsed.register_function(BOUND_EACH, 3, each);
+    parsed.register_function(BOUND_FILTER, 3, filter);
+    parsed.register_function(BOUND_SINGLE, 3, single);
     // One MORE argument than the signature declares a parameter for, because the engine
     // refuses a call past the arity a function is registered with before the function
     // itself reads it: a call handing one argument too many is refused HERE, at the
@@ -202,6 +207,9 @@ const SHADOWED: &[(&str, &str)] = &[
     ("distinct", BOUND_DISTINCT),
     ("merge", BOUND_MERGE),
     ("keys", BOUND_KEYS),
+    (EACH_NAME, BOUND_EACH),
+    (FILTER_NAME, BOUND_FILTER),
+    (SINGLE_NAME, BOUND_SINGLE),
 ];
 
 /// Each function whose binding in this engine is reached THROUGH a reading of the call in
@@ -230,6 +238,7 @@ fn wrapped(provided: bool) -> Vec<(&'static str, &'static str)> {
     wrapped.push((TO_MILLIS_NAME, BOUND_TO_MILLIS));
     wrapped.push((NOW_NAME, BOUND_GUARD));
     wrapped.push((MILLIS_NAME, BOUND_GUARD));
+    wrapped.push((NOT_NAME, BOUND_GUARD));
     // The two that WRITE an instant by a picture, LAST: a name this list carries twice is
     // bound to the second reading in front of the first, so `$now` is read against its
     // signature ([`guard`]) and then written by its picture ([`formatted`]).
@@ -250,6 +259,7 @@ fn wrapped(provided: bool) -> Vec<(&'static str, &'static str)> {
 const GUARDED: &[(&str, &[Param])] = &[
     (NOW_NAME, NOW_SIGNATURE),
     (MILLIS_NAME, MILLIS_SIGNATURE),
+    (NOT_NAME, NOT_SIGNATURE),
 ];
 
 /// Every reading [`binding_block`] may write, which it leaves bound to nothing once each
@@ -283,6 +293,9 @@ const BOUND_EXISTS: &str = "rbExs";
 const BOUND_DISTINCT: &str = "rbDst";
 const BOUND_MERGE: &str = "rbMrg";
 const BOUND_KEYS: &str = "rbKys";
+const BOUND_EACH: &str = "rbEch";
+const BOUND_FILTER: &str = "rbFlt";
+const BOUND_SINGLE: &str = "rbSgl";
 const BOUND_GUARD: &str = "rbRead";
 const BOUND_PATTERN: &str = "rbPat";
 const BOUND_TO_MILLIS: &str = "rbMls";
@@ -1300,6 +1313,136 @@ fn exists<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Resul
     Ok(Value::bool(!argument(&handed, 0).is_undefined()))
 }
 
+/// `$each(object, function)`: "Returns an array containing the values returned by the
+/// function when applied to each key/value pair in the object. The function parameter
+/// will get invoked with 2 arguments: `function(value, name)`."
+///
+/// The answers come out as a SEQUENCE, which is what the language answers a mapping over
+/// a collection with: an object of ONE pair is the value its function produced rather
+/// than a one-member array, and an object of NO pairs is no value at all. A pair the
+/// function produced nothing for takes no place in it, exactly as the language leaves one
+/// out.
+///
+/// The pairs are read in the order the document the object came from writes them
+/// ([`ordered_members`]), for the reason a spread is: the engine's own object retains no
+/// order at all.
+///
+/// It is replaced because the binding in this engine hands on the DEFERRAL the engine
+/// answers a tail call with rather than the value that call produces, so a mapping whose
+/// own function ends in a call comes back as a sequence of FUNCTIONS — a value no document
+/// of the language carries, which a field is then reported as unable to hold. Every
+/// application here is forced ([`answered`]), as it is everywhere this seam applies a
+/// caller's own function.
+fn each<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
+    let Some(handed) = validated(EACH_NAME, EACH_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
+    let value = argument(&handed, 0);
+    let mapping = argument(&handed, 1);
+    if value.is_undefined() {
+        return Ok(Value::undefined());
+    }
+    let mut left = MAX_WALKED_VALUES;
+    let mapped = Value::array(context.arena, ArrayFlags::SEQUENCE);
+    for (key, member) in ordered_members(value) {
+        walked(&mut left)?;
+        let named = Value::string(context.arena, key);
+        let handed = applied(mapping, member, named, value);
+        let answer = answered(&context, mapping, &handed, &mut left)?;
+        if !answer.is_undefined() {
+            mapped.push(answer);
+        }
+    }
+    Ok(mapped)
+}
+
+/// `$filter(array, function)`: "Returns an array containing only the values in the array
+/// parameter that satisfy the function predicate (i.e. function that returns a boolean
+/// value). The function that is supplied as the second parameter must have the following
+/// signature: `function(value [, index [, array]])`."
+///
+/// Replaced for the reason [`each`] is: the predicate's own answer is forced, so a
+/// predicate whose body ends in a CALL decides the member rather than being read as the
+/// function the deferral is. The kept members come out as a sequence, as the language
+/// answers a selection with.
+fn filter<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
+    let Some(handed) = validated(FILTER_NAME, FILTER_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
+    let value = argument(&handed, 0);
+    let predicate = argument(&handed, 1);
+    if value.is_undefined() {
+        return Ok(Value::undefined());
+    }
+    let mut left = MAX_WALKED_VALUES;
+    let kept = Value::array(context.arena, ArrayFlags::SEQUENCE);
+    for (index, member) in sequence(value).enumerate() {
+        walked(&mut left)?;
+        let at = Value::number(context.arena, index as f64);
+        let handed = applied(predicate, member, at, value);
+        if truthy(answered(&context, predicate, &handed, &mut left)?, &mut left)? {
+            kept.push(member);
+        }
+    }
+    Ok(kept)
+}
+
+/// `$single(array [, function])`: "Returns the one and only one value in the array
+/// parameter that satisfy the function predicate (i.e. function that returns a boolean
+/// value). Throws an exception if the number of matching values is not exactly one."
+///
+/// Replaced for the reason [`each`] is, and the two refusals are the language's own,
+/// worded where the reading makes them ([`super::worded`]): a selection that matched
+/// NOTHING and one that matched more than one value are each a failure of the call rather
+/// than a value, and the second is raised AT the second match, so nothing beyond it is
+/// applied. A call that names no predicate selects every member, which is what the
+/// language's optional parameter leaves it doing.
+fn single<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
+    let Some(handed) = validated(SINGLE_NAME, SINGLE_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
+    let value = argument(&handed, 0);
+    let predicate = argument(&handed, 1);
+    if value.is_undefined() {
+        return Ok(Value::undefined());
+    }
+    let mut left = MAX_WALKED_VALUES;
+    let mut selected: Option<&'a Value<'a>> = None;
+    for (index, member) in sequence(value).enumerate() {
+        walked(&mut left)?;
+        let matched = match predicate.is_undefined() {
+            true => true,
+            false => {
+                let at = Value::number(context.arena, index as f64);
+                let handed = applied(predicate, member, at, value);
+                truthy(answered(&context, predicate, &handed, &mut left)?, &mut left)?
+            }
+        };
+        if !matched {
+            continue;
+        }
+        if selected.is_some() {
+            super::worded(MANY_MATCHES.to_string());
+            return Err(Error::D3138Error(String::new()));
+        }
+        selected = Some(member);
+    }
+    match selected {
+        Some(selected) => Ok(selected),
+        None => {
+            super::worded(NO_MATCH.to_string());
+            Err(Error::D3139Error(String::new()))
+        }
+    }
+}
+
+/// How the language words a selection of exactly one value that selected none, and one
+/// that selected more than one.
+const NO_MATCH: &str = "D3139: The $single() function expected exactly 1 matching result.  \
+                        Instead it matched 0.";
+const MANY_MATCHES: &str = "D3138: The $single() function expected exactly 1 matching result.  \
+                            Instead it matched more.";
+
 /// The READING of a call against the signature of a function this module does not
 /// replace, and then that function: its own name, the function itself, and the arguments
 /// the wrapper [`binding_block`] writes handed it.
@@ -1602,6 +1745,10 @@ const EXISTS_NAME: &str = "exists";
 const DISTINCT_NAME: &str = "distinct";
 const MERGE_NAME: &str = "merge";
 const KEYS_NAME: &str = "keys";
+const EACH_NAME: &str = "each";
+const FILTER_NAME: &str = "filter";
+const SINGLE_NAME: &str = "single";
+const NOT_NAME: &str = "not";
 const TO_MILLIS_NAME: &str = "toMillis";
 const FROM_MILLIS_NAME: &str = "fromMillis";
 pub(super) const NOW_NAME: &str = "now";
@@ -1637,6 +1784,23 @@ const MERGE_SIGNATURE: &[Param] = &[Param::required(ARRAY)];
 /// `$keys(object)`: a parameter of any kind, which an expression may leave to its context
 /// item.
 const KEYS_SIGNATURE: &[Param] = &[Param::from_context(ANY)];
+
+/// `$each(object, function)`: the object, which an expression may leave to its context
+/// item, and the function applied to each of its pairs.
+const EACH_SIGNATURE: &[Param] = &[Param::from_context(OBJECT), Param::required(FUNCTION)];
+
+/// `$filter(array, function)` and `$single(array [, function])`: the collection, and the
+/// predicate — which `$single` takes as optional, selecting every member where a call
+/// names none.
+const FILTER_SIGNATURE: &[Param] = &[Param::required(ARRAY), Param::required(FUNCTION)];
+const SINGLE_SIGNATURE: &[Param] = &[Param::required(ARRAY), Param::optional(FUNCTION)];
+
+/// `$not(arg)`: "Returns Boolean NOT on the argument" — ONE parameter, of any kind, which
+/// an expression may leave to its context item. It is read through [`guard`] alone: the
+/// negation itself is the engine's own, and what the engine answers differently is a call
+/// handing the one parameter more arguments than it has, which the language refuses at the
+/// position after it.
+const NOT_SIGNATURE: &[Param] = &[Param::from_context(ANY)];
 
 /// `$toMillis(timestamp [, picture])`: the timestamp, and the picture its format is
 /// described by.
@@ -1964,6 +2128,230 @@ mod tests {
             assert!(
                 matches!(produced, Err(super::super::Refused::Threw(_))),
                 "case {case:?}: expected {text:?} to be refused, got {produced:?}"
+            );
+        }
+    }
+
+    /// RULE: a function of the library that APPLIES a caller's own function answers the
+    /// value that function COMPUTED — this engine defers an application whose body ends in
+    /// a call, and the deferral is a function rather than the value, so every one of them
+    /// is forced before it is read.
+    ///
+    /// Rows span the functions that apply a caller's function, and each is driven by a
+    /// function whose body ENDS IN A CALL (the shape this engine defers) beside one that
+    /// does not, so what the row shows is the application and not the body.
+    #[test]
+    fn a_function_applied_per_member_answers_the_value_it_computed() {
+        // (case, the expression, the value it produces)
+        let rows: [(&str, &str, Option<::serde_json::Value>); 12] = [
+            (
+                "a mapping over the pairs of an object, ending in a call",
+                "$each({'a': 1, 'b': 'x'}, function($v) { $type($v) })",
+                Some(::serde_json::json!(["number", "string"])),
+            ),
+            (
+                "the same mapping, ending in no call",
+                "$each({'a': 1, 'b': 2}, function($v) { $v })",
+                Some(::serde_json::json!([1, 2])),
+            ),
+            (
+                "a selection over an array, ending in a call",
+                "$filter([1, 2, 3], function($v) { $boolean($v > 1) })",
+                Some(::serde_json::json!([2, 3])),
+            ),
+            (
+                "the same selection, ending in no call",
+                "$filter([1, 2, 3], function($v) { $v > 1 })",
+                Some(::serde_json::json!([2, 3])),
+            ),
+            (
+                "a selection of exactly one value, ending in a call",
+                "$single([1, 2, 3], function($v) { $boolean($v = 2) })",
+                Some(::serde_json::json!(2)),
+            ),
+            (
+                "the same selection, ending in no call",
+                "$single([1, 2, 3], function($v) { $v = 2 })",
+                Some(::serde_json::json!(2)),
+            ),
+            (
+                "a sift over the pairs of an object, ending in a call",
+                "$sift({'a': 1, 'b': 'x'}, function($v) { $boolean($type($v) = 'number') })",
+                Some(::serde_json::json!({ "a": 1 })),
+            ),
+            (
+                "a mapping over an array, ending in a call",
+                "$map([1, 2], function($v) { $string($v) })",
+                Some(::serde_json::json!(["1", "2"])),
+            ),
+            (
+                "a fold over an array, ending in a call",
+                "$reduce([1, 2, 3], function($a, $b) { $sum([$a, $b]) })",
+                Some(::serde_json::json!(6)),
+            ),
+            (
+                "an order over an array, ending in a call",
+                "$sort([3, 1, 2], function($a, $b) { $boolean($a > $b) })",
+                Some(::serde_json::json!([1, 2, 3])),
+            ),
+            (
+                "a selection whose predicate is handed the index as well",
+                "$filter([1, 2, 3], function($v, $i) { $boolean($i = 1) })",
+                Some(::serde_json::json!(2)),
+            ),
+            (
+                "a selection whose predicate is handed the array as well",
+                "$filter([1, 2, 3], function($v, $i, $a) { $boolean($v = $count($a)) })",
+                Some(::serde_json::json!(3)),
+            ),
+        ];
+        let input = ::serde_json::json!({});
+        for (case, text, expected) in rows {
+            let produced = super::super::harness::over(text, &input);
+            assert_eq!(
+                produced.as_ref().ok(),
+                Some(&expected),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+    }
+
+    /// RULE: `$each` applies its function once per pair of the object, in the one order
+    /// this seam reads an object's pairs in ([`ordered_members`]), and answers the SEQUENCE
+    /// of what those applications produced — so one pair comes back as the single value, no
+    /// pair at all as no value, and a pair the function produced nothing for takes no place
+    /// in it.
+    ///
+    /// Rows vary along how many pairs the object holds, how many of the three arguments
+    /// the function declares parameters for, and whether every application produced a
+    /// value.
+    #[test]
+    fn each_maps_every_pair_of_an_object() {
+        // (case, the expression, the value it produces)
+        let rows: [(&str, &str, Option<::serde_json::Value>); 8] = [
+            (
+                "a function of the value alone",
+                "$each({'a': 1, 'b': 2, 'c': 3}, function($v) { $v * 2 })",
+                Some(::serde_json::json!([2, 4, 6])),
+            ),
+            (
+                "a function of the value and the key",
+                "$each({'a': 1, 'b': 2}, function($v, $k) { $k & '=' & $string($v) })",
+                Some(::serde_json::json!(["a=1", "b=2"])),
+            ),
+            (
+                "a function of the value, the key and the object",
+                "$each({'a': 1, 'b': 2}, function($v, $k, $o) { $count($keys($o)) })",
+                Some(::serde_json::json!([2, 2])),
+            ),
+            (
+                "one pair, which is the single value rather than a one-member array",
+                "$each({'only': 'x'}, function($v) { $type($v) })",
+                Some(::serde_json::json!("string")),
+            ),
+            (
+                "no pair at all, which is no value at all",
+                "$each({}, function($v) { $type($v) })",
+                None,
+            ),
+            (
+                "a pair the function produced nothing for, which takes no place",
+                "$each({'a': 1, 'b': 2}, function($v) { $v = 1 ? $v })",
+                Some(::serde_json::json!(1)),
+            ),
+            (
+                "an object that is not there, which is no value at all",
+                "$each(x.y, function($v) { $v })",
+                None,
+            ),
+            (
+                "pairs an expression's own constructor built, read in one fixed order",
+                "$each({'z': 1, 'a': 2}, function($v, $k) { $k })",
+                Some(::serde_json::json!(["a", "z"])),
+            ),
+        ];
+        let input = ::serde_json::json!({});
+        for (case, text, expected) in rows {
+            let produced = super::super::harness::over(text, &input);
+            assert_eq!(
+                produced.as_ref().ok(),
+                Some(&expected),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
+            );
+        }
+    }
+
+    /// RULE: a call handing MORE arguments than the function's signature declares
+    /// parameters for is refused in the language's own terms, naming the position after
+    /// the last parameter the reading reached — the extra argument is not ignored.
+    ///
+    /// Rows vary along how many parameters the signature declares, so the position each
+    /// refusal names differs, and the call each signature DOES admit is shown beside them.
+    #[test]
+    fn a_call_handing_an_argument_too_many_is_refused() {
+        // (case, the expression, the account the refusal carries)
+        let refused: [(&str, &str, &str); 5] = [
+            (
+                "a negation, which takes one argument",
+                "$not(true, true)",
+                "T0410: Argument 2 of function \"not\" does not match function signature",
+            ),
+            (
+                "the clock, which takes none",
+                "$millis(1)",
+                "T0410: Argument 1 of function \"millis\" does not match function signature",
+            ),
+            (
+                "a mapping over an object, which takes two",
+                "$each({'a': 1}, function($v) { $v }, 1)",
+                "T0410: Argument 3 of function \"each\" does not match function signature",
+            ),
+            (
+                "a selection over an array, which takes two",
+                "$filter([1], function($v) { true }, 1)",
+                "T0410: Argument 3 of function \"filter\" does not match function signature",
+            ),
+            (
+                "a selection of exactly one value, which takes two",
+                "$single([1], function($v) { true }, 1)",
+                "T0410: Argument 3 of function \"single\" does not match function signature",
+            ),
+        ];
+        let input = ::serde_json::json!({});
+        for (case, text, account) in refused {
+            let produced = super::super::harness::over(text, &input);
+            let reported = match &produced {
+                Err(super::super::Refused::Threw(thrown)) => thrown.clone(),
+                other => format!("{other:?}"),
+            };
+            assert_eq!(
+                reported, account,
+                "case {case:?}: expected {account:?} from {text:?}, got {produced:?}"
+            );
+        }
+        for (case, text, expected) in [
+            ("a negation of one argument", "$not(true)", ::serde_json::json!(false)),
+            (
+                "a mapping of two arguments",
+                "$each({'a': 1}, function($v) { $v })",
+                ::serde_json::json!(1),
+            ),
+            (
+                "a selection of two arguments",
+                "$filter([1, 2], function($v) { $v = 2 })",
+                ::serde_json::json!(2),
+            ),
+            (
+                "a selection of exactly one value, of one argument",
+                "$single([1])",
+                ::serde_json::json!(1),
+            ),
+        ] {
+            let produced = super::super::harness::over(text, &input);
+            assert_eq!(
+                produced.as_ref().ok(),
+                Some(&Some(expected.clone())),
+                "case {case:?}: expected {expected:?} from {text:?}, got {produced:?}"
             );
         }
     }

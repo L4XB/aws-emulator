@@ -51,8 +51,12 @@ use crate::state_machine_lifecycle::{
 /// (`sfn.describe-map-run-default-fields-and-execution-counts`).
 const CEILING: i64 = 2_147_483_647;
 
-/// The error a state that cannot be run under the concurrency it resolved fails with.
+/// The error a state that cannot be run under the concurrency it resolved fails with:
+/// the service's own run-time failure for a bound the other query language resolved, and
+/// the query-evaluation failure for one a JSONata EXPRESSION produced — a figure the
+/// member cannot hold is that expression's own result failing the field it is written in.
 const RUNTIME_ERROR: &str = "States.Runtime";
+const QUERY_EVALUATION_ERROR: &str = "States.QueryEvaluationError";
 
 /// How long a row waits for an execution to reach a terminal status: generous, because
 /// what it waits for is the emulator's own settle delay and not the host's speed.
@@ -234,6 +238,9 @@ struct ResolvedRow {
     state: Value,
     input: String,
     diagnosis: String,
+    /// The error name the failure carries, which follows from the FORM the bound was
+    /// resolved through.
+    error: &'static str,
 }
 
 /// A `Map` state written in the other query language `QueryLanguage` selects, whose
@@ -256,9 +263,12 @@ fn jsonata_map(concurrency: String) -> Value {
 }
 
 /// A concurrency the `Map` state RESOLVES as it runs is held to the integer the member
-/// carries: a figure outside it fails the execution with `States.Runtime`, and the cause
-/// names the member the definition wrote, the figure as the whole number it was read as,
-/// and — for the reference-path form — the path it came from.
+/// carries: a figure outside it fails the execution — under the service's own run-time
+/// failure for a bound a reference path resolved, and under the query-evaluation failure
+/// for one a JSONata expression produced, since a figure the member cannot hold is that
+/// expression's own result failing the field it is written in — and the cause names the
+/// member the definition wrote, the figure as the whole number it was read as, and — for
+/// the reference-path form — the path it came from.
 ///
 /// The rows differ along the FORM the figure is resolved through (a reference path, a
 /// JSONata expression) and along what it resolves to (one past the ceiling, a figure far
@@ -271,25 +281,29 @@ async fn a_resolved_map_concurrency_outside_the_range_fails_the_execution() {
             state: map_over_items(json!({ "MaxConcurrencyPath": "$.limit" })),
             input: json!({ "items": [{ "n": 1 }], "limit": CEILING + 1 }).to_string(),
             diagnosis: referred_value("2147483648"),
+            error: RUNTIME_ERROR,
         },
         ResolvedRow {
             case: "a path resolving far past it",
             state: map_over_items(json!({ "MaxConcurrencyPath": "$.limit" })),
             input: json!({ "items": [{ "n": 1 }], "limit": 1_000_000_000_000_i64 }).to_string(),
             diagnosis: referred_value("1000000000000"),
+            error: RUNTIME_ERROR,
         },
         ResolvedRow {
             case: "a path resolving to a fraction",
             state: map_over_items(json!({ "MaxConcurrencyPath": "$.limit" })),
             input: json!({ "items": [{ "n": 1 }], "limit": 2.5 }).to_string(),
             diagnosis: referred_value("2.5"),
+            error: RUNTIME_ERROR,
         },
         ResolvedRow {
             case: "a JSONata expression computing one past the largest concurrency",
             state: jsonata_map(format!("{{% {CEILING} + 1 %}}")),
             input: json!({ "items": [{ "n": 1 }] }).to_string(),
-            diagnosis: "The MaxConcurrency field cannot be parsed as an integer value: 2147483648"
+            diagnosis: "The MaxConcurrency field cannot be parsed as an integer: 2147483648"
                 .to_string(),
+            error: QUERY_EVALUATION_ERROR,
         },
     ];
 
@@ -313,8 +327,9 @@ async fn a_resolved_map_concurrency_outside_the_range_fails_the_execution() {
                 described.get("status").and_then(Value::as_str),
                 described.get("error").and_then(Value::as_str),
             ),
-            (Some("FAILED"), Some(RUNTIME_ERROR)),
-            "case {case:?}: expected FAILED with {RUNTIME_ERROR}, got {described:?}"
+            (Some("FAILED"), Some(row.error)),
+            "case {case:?}: expected FAILED with {:?}, got {described:?}",
+            row.error
         );
         let cause = string(&described, "cause");
         let expected = &row.diagnosis;

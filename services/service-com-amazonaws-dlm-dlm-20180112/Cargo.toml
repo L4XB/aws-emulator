@@ -38,6 +38,9 @@ service-common = { path = "../common" }
 # read from here.
 aws-sdk-ssm = { version = "1", default-features = false }
 cron = "0.15"
+form_urlencoded = "1"
+percent-encoding = "2"
+roxmltree = "0.20"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]

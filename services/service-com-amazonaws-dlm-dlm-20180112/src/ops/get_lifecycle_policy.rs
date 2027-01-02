@@ -137,11 +137,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A pure read: the answer is the record the create or the last update
-        // stored, and nothing is written back. A policy lives in the region its
-        // create was signed for, so this read reaches that region's store only:
-        // an id belonging to another region names no policy here.
+        // A controlled clock, if installed in this process, reconciles pending
+        // events before observation. The policy record itself is unchanged.
         let region = crate::state::request_region(ctx.parts());
+        crate::snapshots::reconcile(&*self.engine, ctx.callback(), &region, &input.policy_id)
+            .await
+            .map_err(|why| GetLifecyclePolicyErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(why.into()),
+                    code: Some("InternalError".into()),
+                },
+            ))?;
         let store = state.lock();
         let Some(policy) = store.policy(&region, &input.policy_id) else {
             return Err(GetLifecyclePolicyErrorModeled::ResourceNotFoundException(

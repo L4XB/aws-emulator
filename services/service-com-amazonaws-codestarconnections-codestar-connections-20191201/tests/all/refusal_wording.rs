@@ -1348,3 +1348,163 @@ async fn an_absent_connection_refusal_is_one_fixed_sentence() {
         }
     }
 }
+
+/// The seed the absent-ARN generator below is driven from: fixed, so a failure names a case
+/// that can be drawn again, and 32 bytes, which is what the drawing algorithm takes.
+const ABSENT_ARN_SEED: &str = "codestar-connections-absence-001";
+
+/// How many absent connection ARNs are drawn: enough to cross the partitions, namespaces,
+/// regions, accounts and resource ids below without making the suite long.
+const DRAWN_ABSENT_ARNS: usize = 16;
+
+/// Every operation of this service that resolves a caller-supplied ARN against the
+/// CONNECTION store, with the body each one needs around that ARN — the readers address a
+/// connection through `ConnectionArn`, the tagging surface through `ResourceArn`.
+fn absent_connection_probes(arn: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        ("GetConnection", json!({ "ConnectionArn": arn })),
+        ("DeleteConnection", json!({ "ConnectionArn": arn })),
+        (
+            "TagResource",
+            json!({ "ResourceArn": arn, "Tags": [{ "Key": "env", "Value": "dev" }] }),
+        ),
+        (
+            "UntagResource",
+            json!({ "ResourceArn": arn, "TagKeys": ["env"] }),
+        ),
+        ("ListTagsForResource", json!({ "ResourceArn": arn })),
+    ]
+}
+
+/// The drawn ARNs: each one is assembled from a drawn partition, service namespace, region,
+/// 12-digit account and `connection/<id>` resource, so the generated value spans the whole
+/// space the modelled `ConnectionArn` admits (`@length 0..256`, pattern
+/// `^arn:aws(-[\w]+)*:.+:.+:[0-9]{12}:.+$` —
+/// `smithy_query(query="shape", shape="ConnectionArn")`) instead of one recorded form.
+/// Nothing is written to disk: failure persistence is off and a case is a plain ARN string.
+fn drawn_absent_connection_arns() -> Vec<String> {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    assert_eq!(
+        ABSENT_ARN_SEED.len(),
+        32,
+        "seed {ABSENT_ARN_SEED:?}: the generator's seed is 32 bytes, got {}",
+        ABSENT_ARN_SEED.len()
+    );
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            // The case count is the caller's below, which draws one value tree per case;
+            // what this configuration contributes is that no failure is persisted to disk.
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, ABSENT_ARN_SEED.as_bytes()),
+    );
+
+    // The partition branch the pattern spells (`aws(-[\w]+)*`), both namespaces this API
+    // has been published under, regions of several partitions, and the resource-id
+    // alphabet — every drawn combination is a well-formed connection ARN that names no
+    // connection this emulator minted.
+    let partitions = vec!["aws", "aws-cn", "aws-us-gov", "aws-iso-b"];
+    let namespaces = vec!["codestar-connections", "codeconnections"];
+    let regions = vec![
+        REGION,
+        "eu-west-3",
+        "cn-north-1",
+        "us-gov-west-1",
+        "ap-southeast-4",
+    ];
+    let digits: Vec<char> = ('0'..='9').collect();
+    let id_characters: Vec<char> = "0123456789abcdef-_ABCDEF".chars().collect();
+    let strategy = (
+        proptest::sample::select(partitions),
+        proptest::sample::select(namespaces),
+        proptest::sample::select(regions),
+        proptest::collection::vec(proptest::sample::select(digits), 12),
+        proptest::collection::vec(proptest::sample::select(id_characters), 1..=36),
+    );
+
+    (0..DRAWN_ABSENT_ARNS)
+        .map(|case| {
+            let (partition, namespace, region, account, id) = strategy
+                .new_tree(&mut runner)
+                .unwrap_or_else(|error| {
+                    panic!("seed {ABSENT_ARN_SEED:?}: case {case} could not be generated: {error}")
+                })
+                .current();
+            let account: String = account.into_iter().collect();
+            let id: String = id.into_iter().collect();
+            format!("arn:{partition}:{namespace}:{region}:{account}:connection/{id}")
+        })
+        .collect()
+}
+
+/// RULE (the same fixed sentence, over GENERATED ARNs rather than a table): whatever
+/// partition, service namespace, region, account or resource id a connection ARN that
+/// resolves to no connection carries, every operation of this service that resolves one
+/// refuses it with the one fixed sentence and interpolates nothing of the request into it —
+/// so the refusals of two different absent ARNs are byte-identical and a client may treat
+/// the sentence as a constant.
+#[tokio::test]
+async fn a_drawn_absent_connection_arn_reads_the_same_fixed_sentence() {
+    let emulator = Emulator::new();
+    // A connection that really exists, so every refusal below comes from resolving the drawn
+    // ARN against a populated store and not from an empty one.
+    let kept = emulator
+        .create(
+            "a connection that stays",
+            json!({ "ConnectionName": "kept", "ProviderType": "GitHub" }),
+        )
+        .await;
+
+    let mut sentences: Vec<(String, String)> = Vec::new();
+    for (index, arn) in drawn_absent_connection_arns().into_iter().enumerate() {
+        for (operation, body) in absent_connection_probes(&arn) {
+            let case = format!("seed {ABSENT_ARN_SEED:?} case {index} ({operation} / {arn})");
+            let (status, response) = emulator.call(operation, body).await;
+            assert_eq!(
+                (status, error_code(&response).as_str()),
+                (400, "ResourceNotFoundException"),
+                "case {case:?}: expected the modelled absence, got {status} {response:?}"
+            );
+            let message = error_message(&response);
+            assert_eq!(
+                message, ABSENT_CONNECTION_SENTENCE,
+                "case {case:?}: expected the fixed absence sentence, got {message:?}"
+            );
+            // The other half of the rule: no value the request carried reaches the text —
+            // neither the ARN itself nor the account field it named.
+            let account: String = arn.split(':').nth(4).unwrap_or_default().to_string();
+            for part in [arn.as_str(), account.as_str()] {
+                assert!(
+                    !message.contains(part),
+                    "case {case:?}: the refusal must carry no part of the request, got \
+                     {part:?} in {message:?}"
+                );
+            }
+            sentences.push((case, message));
+        }
+    }
+
+    // One sentence for the whole drawn set, whichever operation resolved the ARN.
+    for (left_case, left) in &sentences {
+        for (right_case, right) in &sentences {
+            assert_eq!(
+                left, right,
+                "cases {left_case:?} and {right_case:?}: expected one sentence for every \
+                 absence, got {left:?} and {right:?}"
+            );
+        }
+    }
+
+    // The refusals resolved nothing away: the connection that exists still reads back, so
+    // what answered above is the lookup and not a store the probes emptied.
+    let (status, response) = emulator
+        .call("GetConnection", json!({ "ConnectionArn": &kept }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected the surviving connection to still resolve, got {status} {response:?}"
+    );
+}

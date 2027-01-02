@@ -75,7 +75,7 @@ pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// the declared `@pattern` refuses, and this only decides what the refusal SAYS the service
 /// accepts. The connection readers of this crate resolve every ARN their model admits and
 /// answer this service's absence sentence for one that resolves to nothing
-/// ([`crate::state::connection_not_found_message`]).
+/// ([`crate::state::CONNECTION_NOT_FOUND_MESSAGE`]).
 pub(crate) const CONNECTION_ARN_PATTERN: &str = r"arn:aws(-[\w]+)*:(codestar-connections|codeconnections):[a-z0-9\-]+:[0-9]{12}:connection\/[\w\-]+";
 
 /// The path the framework reports a connection-ARN member at.

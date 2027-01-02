@@ -32,6 +32,9 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `proptest`: the generator behind the drawn absent connection ARNs of the fixed-sentence
+# invariant in `tests/all/refusal_wording.rs`
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true

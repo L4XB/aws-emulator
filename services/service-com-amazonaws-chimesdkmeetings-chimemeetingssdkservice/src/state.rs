@@ -670,10 +670,10 @@ pub enum MeetingCreateCall {
 pub struct StoredMeeting {
     /// The meeting record as stored, which every reader returns with its
     /// `MediaPlacement` composed at projection time ([`Self::announced_meeting`]): the
-    /// stored record carries no endpoints, because the address this emulator answers on is
-    /// a property of the deployment rather than of the meeting — and composing it on that
-    /// one published base ([`announced_authority`]) is what makes every reader of one
-    /// meeting report one set.
+    /// stored record carries no endpoints, because the address this emulator is reached at
+    /// is a property of the request being answered rather than of the meeting — and
+    /// composing it on the address that request carried ([`announced_authority`]) is what
+    /// hands every reader a set of addresses it can dial.
     pub meeting: Meeting,
     /// The attendees of this meeting, keyed by `AttendeeId`.
     pub attendees: BTreeMap<String, Attendee>,

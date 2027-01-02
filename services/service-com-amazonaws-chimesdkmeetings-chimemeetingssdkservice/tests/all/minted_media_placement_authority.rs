@@ -8,24 +8,25 @@
 //! client would see, not an internal return value.
 //!
 //! The rule under test: every member of a meeting's `MediaPlacement` is an address on the
-//! `host[:port]` of the ONE endpoint this emulator serves its whole surface at — the
-//! deployment's own published base — so it is a function of that base and the `MeetingId`
-//! alone and of nothing the request that projects the meeting carried. A meeting therefore
-//! reports one set of endpoints however it is reached: the create that minted it, a replay
-//! of that create and every later read all announce the same addresses, whatever `Host`
-//! each of those requests was addressed by.
+//! `host[:port]` this emulator was REACHED at by the request being answered — the endpoint
+//! of this emulator's own the request addressed, else the address this process reports it is
+//! served at for a caller that addressed one of AWS's own hosts instead. A client dials these
+//! values as given, so the authority has to be the one it is already talking to: a deployment
+//! reached through a port mapping or a forwarding front end answers nowhere else. What is a
+//! function of the meeting alone is the rest of each value — its scheme, its path and its
+//! query — so two addressings of one meeting differ in their authority and in nothing else.
 //!
-//! What `meeting_projection.rs` pins is the FORM of each member and that one reader is told
-//! the same set as the next; what is pinned here is that the MINT itself — the one place
-//! both creates build the stored record, which stores no `MediaPlacement` at all — is held
-//! to the same address, by driving the create, its replay and the reads of one meeting
-//! through DIFFERENT hosts in one row.
+//! What `meeting_projection.rs` pins is the FORM of each member and that the addresses are
+//! SERVED; what is pinned here is that the MINT itself — the one place both creates build the
+//! stored record, which stores no `MediaPlacement` at all — is held to the same reading, by
+//! driving the create, its replay and the reads of one meeting through DIFFERENT addressings
+//! in one row.
 //!
-//! The table spans what the rule generalises over: the base this emulator is served at
-//! (none at all, a loopback address with a port, an IPv6 literal with a port, a name with a
-//! port), which of the two operations that mint a meeting was used, and the host the create
-//! itself was addressed by (a loopback address, one of AWS's own hostnames, an IPv6
-//! literal, none at all) — none of which any announced address depends on.
+//! The table spans what the rule generalises over: the base this emulator reports it is
+//! served at (none at all, a loopback address with a port, an IPv6 literal with a port, a
+//! name with a port), the address the request reached this emulator at (a loopback address, a
+//! loopback name, an IPv6 literal, one of AWS's own hostnames, none at all), and which of the
+//! two operations that mint a meeting was used.
 
 use std::sync::Arc;
 
@@ -53,16 +54,6 @@ const MEDIA_PLACEMENT_MEMBERS: &[&str] = &[
     "ScreenSharingUrl",
     "ScreenViewingUrl",
     "EventIngestionUrl",
-];
-
-/// The hosts the three requests of one row are addressed by, in order: the create, the
-/// replay of that create, and the reads. They differ from each other and from the base the
-/// emulator is served at, so a member composed on any one of them would break the row.
-const READ_HOSTS: &[Option<&str>] = &[
-    Some("127.0.0.1:9297"),
-    Some("meetings-chime.eu-west-1.amazonaws.com"),
-    Some("[::1]:9443"),
-    None,
 ];
 
 /// One response, reduced to what a client branches on.
@@ -163,22 +154,31 @@ impl Minter {
     }
 }
 
-/// One row: the base this emulator is served at, the `host[:port]` every announced address
-/// must then name, which operation minted the meeting, and the host the CREATE itself was
-/// addressed by.
+/// One addressing of this emulator: the host the request carried and the `host[:port]` every
+/// member announced to it must then name.
+#[derive(Debug, Clone, Copy)]
+struct Addressed {
+    /// The host the request was addressed by, or `None` for an SDK client that names only
+    /// this service's published endpoint on the request URI.
+    host: Option<&'static str>,
+    /// The authority every member of the answer must name.
+    authority: &'static str,
+}
+
+/// One row: the base this emulator reports it is served at, which operation minted the
+/// meeting, the addressing the CREATE itself was sent through, and the addressings the
+/// meeting is then read back through.
 #[derive(Debug)]
 struct Case {
     name: &'static str,
     /// The base `OperationContext::endpoint` reports, or `None` for an emulator served on
     /// no port at all.
     served_at: Option<&'static str>,
-    /// The authority every member must name: the `host[:port]` of `served_at`, and
-    /// `smithy_server_runtime::UNSERVED_URL_BASE`'s own host for an unserved emulator.
-    authority: &'static str,
     minter: Minter,
-    /// The host the create was addressed by, or `None` for an SDK client that names only
-    /// this service's published endpoint on the request URI.
-    created_by_host: Option<&'static str>,
+    created_by: Addressed,
+    /// The addressings the create is replayed and the meeting read through, each announced
+    /// its own address.
+    read_by: &'static [Addressed],
 }
 
 fn cases() -> Vec<Case> {
@@ -186,44 +186,131 @@ fn cases() -> Vec<Case> {
         Case {
             name: "an unserved emulator, minted by a client on the loopback address",
             served_at: None,
-            authority: "emulator.invalid",
             minter: Minter::CreateMeeting,
-            created_by_host: Some("127.0.0.1:40305"),
+            created_by: Addressed {
+                host: Some("127.0.0.1:40305"),
+                authority: "127.0.0.1:40305",
+            },
+            read_by: &[
+                Addressed {
+                    host: Some("127.0.0.1:40305"),
+                    authority: "127.0.0.1:40305",
+                },
+                // A caller that resolves AWS's own hosts states no address of this
+                // emulator's, and an unserved emulator reports no port of its own either, so
+                // the one base such a deployment has is announced.
+                Addressed {
+                    host: Some("meetings-chime.eu-west-1.amazonaws.com"),
+                    authority: "emulator.invalid",
+                },
+                Addressed {
+                    host: None,
+                    authority: "emulator.invalid",
+                },
+            ],
         },
         Case {
             name: "an unserved emulator, minted with attendees by an SDK client",
             served_at: None,
-            authority: "emulator.invalid",
             minter: Minter::CreateMeetingWithAttendees,
-            created_by_host: None,
+            created_by: Addressed {
+                host: None,
+                authority: "emulator.invalid",
+            },
+            read_by: &[
+                Addressed {
+                    host: Some("localhost:9297"),
+                    authority: "localhost:9297",
+                },
+                Addressed {
+                    host: None,
+                    authority: "emulator.invalid",
+                },
+            ],
         },
         Case {
             name: "served on a loopback port, minted by a client that resolves AWS's hosts",
             served_at: Some("https://127.0.0.1:40305"),
-            authority: "127.0.0.1:40305",
             minter: Minter::CreateMeeting,
-            created_by_host: Some("meetings-chime.us-east-1.amazonaws.com"),
+            created_by: Addressed {
+                host: Some("meetings-chime.us-east-1.amazonaws.com"),
+                authority: "127.0.0.1:40305",
+            },
+            read_by: &[
+                Addressed {
+                    host: Some("127.0.0.1:9297"),
+                    authority: "127.0.0.1:9297",
+                },
+                Addressed {
+                    host: Some("meetings-chime.eu-west-1.amazonaws.com"),
+                    authority: "127.0.0.1:40305",
+                },
+                Addressed {
+                    host: Some("[::1]:9443"),
+                    authority: "[::1]:9443",
+                },
+                Addressed {
+                    host: None,
+                    authority: "127.0.0.1:40305",
+                },
+            ],
         },
         Case {
             name: "served on a loopback port, minted with attendees by a client on localhost",
             served_at: Some("https://127.0.0.1:40305"),
-            authority: "127.0.0.1:40305",
             minter: Minter::CreateMeetingWithAttendees,
-            created_by_host: Some("localhost:9297"),
+            created_by: Addressed {
+                host: Some("localhost:9297"),
+                authority: "localhost:9297",
+            },
+            read_by: &[
+                Addressed {
+                    host: Some("localhost:9297"),
+                    authority: "localhost:9297",
+                },
+                Addressed {
+                    host: None,
+                    authority: "127.0.0.1:40305",
+                },
+            ],
         },
         Case {
             name: "served on an IPv6 port, minted by a client on another IPv6 literal",
             served_at: Some("https://[::1]:9443"),
-            authority: "[::1]:9443",
             minter: Minter::CreateMeeting,
-            created_by_host: Some("[fe80::1]:9443"),
+            created_by: Addressed {
+                host: Some("[fe80::1]:9443"),
+                authority: "[fe80::1]:9443",
+            },
+            read_by: &[
+                Addressed {
+                    host: Some("[::1]:9443"),
+                    authority: "[::1]:9443",
+                },
+                Addressed {
+                    host: None,
+                    authority: "[::1]:9443",
+                },
+            ],
         },
         Case {
             name: "served at a name, minted with attendees by a client on the loopback",
             served_at: Some("https://emulator.test:8443"),
-            authority: "emulator.test:8443",
             minter: Minter::CreateMeetingWithAttendees,
-            created_by_host: Some("127.0.0.1:8443"),
+            created_by: Addressed {
+                host: Some("127.0.0.1:8443"),
+                authority: "127.0.0.1:8443",
+            },
+            read_by: &[
+                Addressed {
+                    host: Some("emulator.test:8443"),
+                    authority: "emulator.test:8443",
+                },
+                Addressed {
+                    host: None,
+                    authority: "emulator.test:8443",
+                },
+            ],
         },
     ]
 }
@@ -254,32 +341,57 @@ fn announced_authority_of(case: &str, member: &str, value: &str) -> String {
     authority.to_string()
 }
 
-/// Every member of `placement` names `authority`, which is the one address this emulator
-/// serves its whole surface at.
+/// One announced member with its authority replaced by a fixed label: the part of the value
+/// that is a function of the MEETING alone — its scheme, its path and its query — which no
+/// addressing may change.
+fn member_without_its_authority(case: &str, member: &str, value: &str) -> String {
+    let authority = announced_authority_of(case, member, value);
+    value.replacen(&authority, "<authority>", 1)
+}
+
+/// Every member of `placement` names `authority`, which is the address this caller reached
+/// this emulator at.
 fn assert_announced_on(case: &str, placement: &Value, authority: &str) {
     for member in MEDIA_PLACEMENT_MEMBERS {
         let value = string_member(placement, member);
         let announced = announced_authority_of(case, member, &value);
         assert_eq!(
             announced, authority,
-            "case {case:?}: expected {member} to name the one endpoint this emulator serves \
-             its whole surface at ({authority:?}), got authority {announced:?} in {value:?}"
+            "case {case:?}: expected {member} to name the address this caller reached this \
+             emulator at ({authority:?}), got authority {announced:?} in {value:?}"
         );
     }
 }
 
-/// The rule: a minted meeting's `MediaPlacement` is composed on this emulator's one
-/// published endpoint base, so the create, a replay of that create and every read of the
-/// meeting announce the same addresses however each of those requests was addressed.
+/// Every member of `placement` carries the same scheme, path and query as the member of
+/// `announced` beside it: the two were composed for callers at different addresses, and only
+/// the authority may differ.
+fn assert_same_endpoints(case: &str, placement: &Value, announced: &Value) {
+    for member in MEDIA_PLACEMENT_MEMBERS {
+        let read = string_member(placement, member);
+        let created = string_member(announced, member);
+        assert_eq!(
+            member_without_its_authority(case, member, &read),
+            member_without_its_authority(case, member, &created),
+            "case {case:?}: expected {member} to keep the scheme, path and query the create \
+             announced ({created:?}), got {read:?}"
+        );
+    }
+}
+
+/// The rule: a minted meeting's `MediaPlacement` is composed on the address the request
+/// being answered reached this emulator at, so the create, a replay of that create and every
+/// read are each told the address they are already talking to — with the scheme, path and
+/// query of every member unchanged.
 #[tokio::test]
-async fn a_minted_meetings_endpoints_are_the_deployments_address_for_every_request() {
+async fn a_minted_meetings_endpoints_name_the_address_each_caller_reached() {
     for (index, case) in cases().into_iter().enumerate() {
         let Case {
             name,
             served_at,
-            authority,
             minter,
-            created_by_host,
+            created_by,
+            read_by,
         } = case;
         let emulator = Emulator::served_at(served_at);
         let token = format!("tok-announced-address-{index}");
@@ -287,7 +399,7 @@ async fn a_minted_meetings_endpoints_are_the_deployments_address_for_every_reque
 
         // The MINT, addressed by a host of the create's own.
         let created = emulator
-            .call_as("POST", minter.route(), Some(&request), created_by_host)
+            .call_as("POST", minter.route(), Some(&request), created_by.host)
             .await;
         assert_eq!(
             created.status, 200,
@@ -301,14 +413,18 @@ async fn a_minted_meetings_endpoints_are_the_deployments_address_for_every_reque
             announced.is_object(),
             "case {name:?}: expected the create to announce a MediaPlacement, got {meeting:?}"
         );
-        assert_announced_on(&format!("{name} (the create)"), &announced, authority);
+        assert_announced_on(
+            &format!("{name} (the create)"),
+            &announced,
+            created_by.authority,
+        );
 
-        // The same create REPLAYED, and the meeting READ, each addressed by a different
-        // host: every one of them is told the addresses the create announced.
-        for host in READ_HOSTS {
-            let replay_case = format!("{name} (replayed, addressed by {host:?})");
+        // The same create REPLAYED, and the meeting READ, each through an addressing of its
+        // own: every one of them is told the address IT reached, on the same endpoints.
+        for addressed in read_by {
+            let replay_case = format!("{name} (replayed, addressed by {:?})", addressed.host);
             let replayed = emulator
-                .call_as("POST", minter.route(), Some(&request), *host)
+                .call_as("POST", minter.route(), Some(&request), addressed.host)
                 .await;
             assert_eq!(
                 replayed.status, 200,
@@ -316,16 +432,17 @@ async fn a_minted_meetings_endpoints_are_the_deployments_address_for_every_reque
                 replayed.status, replayed.body
             );
             let replayed_placement = replayed.body["Meeting"]["MediaPlacement"].clone();
-            assert_announced_on(&replay_case, &replayed_placement, authority);
+            assert_announced_on(&replay_case, &replayed_placement, addressed.authority);
+            assert_same_endpoints(&replay_case, &replayed_placement, &announced);
             assert_eq!(
-                replayed_placement, announced,
-                "case {replay_case:?}: expected the endpoints the create announced, got \
-                 {replayed_placement:?}"
+                string_member(&replayed.body["Meeting"], "MeetingId"),
+                meeting_id,
+                "case {replay_case:?}: a replayed create reports the meeting it minted"
             );
 
-            let read_case = format!("{name} (read, addressed by {host:?})");
+            let read_case = format!("{name} (read, addressed by {:?})", addressed.host);
             let read = emulator
-                .call_as("GET", &format!("/meetings/{meeting_id}"), None, *host)
+                .call_as("GET", &format!("/meetings/{meeting_id}"), None, addressed.host)
                 .await;
             assert_eq!(
                 read.status, 200,
@@ -333,12 +450,20 @@ async fn a_minted_meetings_endpoints_are_the_deployments_address_for_every_reque
                 read.status, read.body
             );
             let read_placement = read.body["Meeting"]["MediaPlacement"].clone();
-            assert_announced_on(&read_case, &read_placement, authority);
-            assert_eq!(
-                read_placement, announced,
-                "case {read_case:?}: expected the endpoints the create announced, got \
-                 {read_placement:?}"
-            );
+            assert_announced_on(&read_case, &read_placement, addressed.authority);
+            assert_same_endpoints(&read_case, &read_placement, &announced);
         }
+
+        // A second read through the create's own addressing is byte-identical to what the
+        // create announced: the reads above changed nothing for the caller that minted it.
+        let again = emulator
+            .call_as("GET", &format!("/meetings/{meeting_id}"), None, created_by.host)
+            .await;
+        assert_eq!(
+            again.body["Meeting"]["MediaPlacement"], announced,
+            "case {name:?}: expected a read through the create's own addressing to report \
+             what the create announced, got {:?}",
+            again.body["Meeting"]["MediaPlacement"]
+        );
     }
 }

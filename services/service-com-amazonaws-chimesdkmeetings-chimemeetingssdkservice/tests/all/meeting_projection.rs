@@ -18,9 +18,9 @@
 //!    when the create named none: the member is a collection of the projected resource, so
 //!    every `Meeting` on the wire carries it.
 //! 3. Every one of those endpoints is an address THIS emulator answers on: each member
-//!    names the `host[:port]` of the one endpoint this emulator serves its whole surface at,
+//!    names the `host[:port]` this emulator was REACHED at by the request being answered,
 //!    keeping its own scheme and its own path — never a host belonging to someone else, and
-//!    never an address that depends on which host one request addressed. That rule has its
+//!    never a port this deployment is not reached at. That rule has its
 //!    own table of addressings further down.
 //! 4. Each of those addresses is SERVED: a client that dials one is answered with an
 //!    HTTP/1.1 status decided from this service's own state — never with nothing at all.
@@ -511,10 +511,11 @@ struct Addressing {
 }
 
 /// The addressings rule 3 is asserted over: rows differ along what the rule generalises
-/// over — the address this emulator is served at (none at all, a loopback address with a
-/// port, an IPv6 literal with a port, a name with a port) and the host the client addressed
-/// (a loopback address, a name, an IPv6 literal, one of AWS's own hostnames, none at all),
-/// which no announced address depends on.
+/// over — the address this emulator reports it is served at (none at all, a loopback address
+/// with a port, an IPv6 literal with a port, a name with a port) and the host the client
+/// addressed (a loopback address, a name, an IPv6 literal, one of AWS's own hostnames, none
+/// at all), which is where the announced address comes from wherever it names an endpoint of
+/// this emulator's own.
 fn addressings() -> Vec<Addressing> {
     vec![
         Addressing {
@@ -529,7 +530,9 @@ fn addressings() -> Vec<Addressing> {
             case: "a client on the loopback address of an unserved emulator",
             served_at: None,
             host: Some("127.0.0.1:9297"),
-            authority: "emulator.invalid",
+            // The address that client is already talking to: an emulator that reports no
+            // port of its own still answers the request that reached it.
+            authority: "127.0.0.1:9297",
         },
         Addressing {
             case: "an SDK client on an emulator served on a loopback port",
@@ -547,7 +550,10 @@ fn addressings() -> Vec<Addressing> {
             case: "a client naming the loopback by name, on an emulator served elsewhere",
             served_at: Some("https://127.0.0.1:40305"),
             host: Some("localhost:9297"),
-            authority: "127.0.0.1:40305",
+            // The published base and the address the client reached disagree — a port
+            // mapping or a forwarding front end is exactly that — and what the client can
+            // dial is the address it reached.
+            authority: "localhost:9297",
         },
         Addressing {
             case: "a client on an IPv6 literal, on an emulator served on an IPv6 port",
@@ -637,8 +643,9 @@ fn assert_announced_placement(case: &str, placement: &Value, meeting_id: &str, a
 }
 
 /// RULE 3: every `MediaPlacement` member a create or a read reports names an address THIS
-/// emulator answers on — the `host[:port]` of the one endpoint it serves its whole surface
-/// at — and the read of a meeting reports what its create reported.
+/// emulator answers on — the `host[:port]` the request being answered reached it at — and a
+/// read of a meeting through one addressing reports the endpoints a create through that same
+/// addressing reported.
 ///
 /// Spanned over the addressing table and over both operations that mint a meeting, in media
 /// Regions that differ from the endpoint Region, since no part of an announced address
@@ -715,12 +722,12 @@ async fn every_announced_media_endpoint_names_an_address_this_emulator_answers_o
     }
 }
 
-/// Rule 3's other half: the announced endpoints are the DEPLOYMENT's one address, so two
-/// clients that reached this emulator at different hosts are told the same set for one
-/// meeting — which is what lets one client hand a `MeetingId` to another — and a read
-/// changes nothing for the next reader.
+/// Rule 3's other half: the announced endpoints are the address the READING caller reached
+/// this emulator at, so each of two clients of one meeting is told the endpoints it can
+/// itself dial — on that meeting's own paths, which is what lets one client hand a
+/// `MeetingId` to another — and a read changes nothing for the next reader.
 #[tokio::test]
-async fn two_callers_of_one_meeting_are_told_the_same_endpoints() {
+async fn two_callers_of_one_meeting_are_told_the_endpoints_each_can_dial() {
     let emulator = Emulator::served_at("https://127.0.0.1:40305");
     let request = json!({
         "ClientRequestToken": "tok-two-callers",
@@ -739,15 +746,21 @@ async fn two_callers_of_one_meeting_are_told_the_same_endpoints() {
     let meeting_id = string_member(&meeting, "MeetingId");
     let announced = meeting["MediaPlacement"].clone();
 
-    // Rows: the hosts three clients of one emulator address it by, each reading twice, so
-    // the second round proves a read through one host changed nothing for the others.
+    // Rows: the hosts three clients of one emulator address it by, with the authority each
+    // is told — its own address, and the base this process reports for itself for the client
+    // that resolves AWS's own hosts and so states no address of this emulator. Each reads
+    // twice, so the second round proves a read through one host changed nothing for the
+    // others.
     let hosts = [
-        "127.0.0.1:40305",
-        "localhost:9297",
-        "meetings-chime.us-east-1.amazonaws.com",
+        ("127.0.0.1:40305", "127.0.0.1:40305"),
+        ("localhost:9297", "localhost:9297"),
+        (
+            "meetings-chime.us-east-1.amazonaws.com",
+            "127.0.0.1:40305",
+        ),
     ];
     for round in 1..=2u8 {
-        for host in hosts {
+        for (host, authority) in hosts {
             let case = format!("round {round} addressed by {host}");
             let read = emulator.get_meeting_as(&meeting_id, Some(host)).await;
             assert_eq!(
@@ -756,12 +769,14 @@ async fn two_callers_of_one_meeting_are_told_the_same_endpoints() {
                 read.status, read.body
             );
             let placement = read.member("Meeting")["MediaPlacement"].clone();
-            assert_announced_placement(&case, &placement, &meeting_id, "127.0.0.1:40305");
-            assert_eq!(
-                placement, announced,
-                "case {case:?}: expected the endpoints the create announced, got \
-                 {placement:?}"
-            );
+            assert_announced_placement(&case, &placement, &meeting_id, authority);
+            if authority == "127.0.0.1:40305" {
+                assert_eq!(
+                    placement, announced,
+                    "case {case:?}: expected the endpoints the create announced, got \
+                     {placement:?}"
+                );
+            }
         }
     }
 }

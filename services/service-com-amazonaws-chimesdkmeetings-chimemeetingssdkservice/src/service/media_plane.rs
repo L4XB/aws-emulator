@@ -6,10 +6,11 @@
 //! `MediaPlacement` is "A set of endpoints used by clients to connect to the media service
 //! group for an Amazon Chime SDK meeting"
 //! (`smithy_query(query="shape",shape="MediaPlacement")`), so every member of it is an
-//! address a client is INVITED to open a session on — and each of them is composed on this
-//! emulator's own endpoint ([`crate::state::media_placement`]), because an address under
-//! another party's domain would send the client, holding this emulator's join token, off this
-//! emulator entirely. An address this service publishes therefore arrives HERE, and nothing
+//! address a client is INVITED to open a session on — and each of them is composed on the
+//! address this emulator was REACHED at ([`crate::state::media_placement`]), because an
+//! address under another party's domain, or on a port this deployment is not reached at, would
+//! send the client, holding this emulator's join token, off this emulator entirely. An address
+//! this service publishes therefore arrives HERE, and nothing
 //! else of this emulator can place such a request: it names no modelled operation of any
 //! service, and a client opening a media session presents no SigV4 credential scope to route
 //! it by, so the front door could resolve no service for the one address this service told
@@ -53,12 +54,13 @@
 //! plane published, so a client that dials what `CreateMeeting` handed it learns which of
 //! those four situations it is in instead of a transport error.
 //!
-//! WHERE it is answered is the endpoint this emulator serves its whole surface at — the one the
-//! published address names ([`crate::state::announced_authority`]) — whose requests are
-//! dispatched through the router, and so through the two seams above, whatever fields they
-//! carry. The crate's own suite drives that path on a socket as well as in process
-//! (`tests/all/meeting_projection.rs`), because a published address is only served if the bytes
-//! a client writes reach this plane.
+//! WHERE it is answered is this emulator's own front door — the address the caller that read
+//! the meeting reached it at, which is the address published to it
+//! ([`crate::state::announced_authority`]) — whose requests are dispatched through the router,
+//! and so through the two seams above, whatever fields they carry. The crate's own suites
+//! drive that path on a socket as well as in process (`tests/all/meeting_projection.rs` and
+//! `tests/all/announced_media_address_on_a_bound_socket.rs`), because a published address is
+//! only served if the bytes a client writes reach this plane.
 //!
 //! Serving one of these requests READS: it resolves a meeting, its attendees and the
 //! credential presented, and writes nothing — so a client dialling a published address leaves

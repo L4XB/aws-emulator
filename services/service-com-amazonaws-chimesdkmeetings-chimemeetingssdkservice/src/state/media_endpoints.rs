@@ -9,11 +9,13 @@
 //! group for an Amazon Chime SDK meeting"
 //! (`smithy_query(query="shape",shape="MediaPlacement")`), and each member is an address a
 //! client then DIALS to join the meeting's media, signaling, screen or event-ingestion
-//! session. So the HOST of every one of them is the `host[:port]` of the one endpoint this
-//! emulator serves its whole surface at ([`announced_authority`]) rather than a name
-//! belonging to someone else: an address under a third party's domain sends the client —
-//! with the join token and the credentials this emulator minted — off this emulator
-//! entirely, and nothing it reaches there knows the meeting.
+//! session. So the HOST of every one of them is the `host[:port]` this emulator is REACHED
+//! at by the caller being answered ([`announced_authority`]) rather than a name belonging to
+//! someone else: an address under a third party's domain sends the client — with the join
+//! token and the credentials this emulator minted — off this emulator entirely, and nothing
+//! it reaches there knows the meeting. An address on a port of this machine the caller did
+//! not reach this emulator at is no better: a deployment reached through a port mapping or a
+//! forwarding front end is dialable only at the address the request carried.
 //!
 //! What each member keeps is everything else a client parses out of it: its PROTOCOL — the
 //! scheme (`wss` for the signaling, audio-fallback and screen endpoints, `https` for the
@@ -26,12 +28,13 @@
 //!
 //! The set is composed at PROJECTION time, per request
 //! ([`StoredMeeting::announced_meeting`]), and none of it is stored: the address this process
-//! is reached at is not a property of the meeting, and a read composes the values without
-//! writing anything.
+//! is reached at is not a property of the meeting — it is a property of the request being
+//! answered — and a read composes the values without writing anything.
 //!
 //! Nothing here is ever CONNECTED to. This module formats strings into a response and holds
-//! no outbound client, socket or resolver; every address it composes is one of this
-//! process's own inbound addresses, so no value it reports leads off this machine.
+//! no outbound client, socket or resolver; every address it composes is an address this
+//! process was REACHED at — the one the request being answered carried, or the one this
+//! process reports it is served at — so no value it reports leads off this machine.
 //!
 //! What ANSWERS when a client dials one of these addresses is [`crate::service::media_plane`],
 //! which reads the same path and query BACK ([`dialed_media_meeting`]) to resolve the meeting
@@ -80,12 +83,13 @@ const EVENT_INGESTION_PATH: &str = "/v1/client-events";
 
 impl StoredMeeting {
     /// The `Meeting` this record is REPORTED as to the request in `ctx`: the stored record,
-    /// with its `MediaPlacement` composed on the address this emulator answers on and its
-    /// `TenantIds` MATERIALIZED ([`announced_tenant_ids`]).
+    /// with its `MediaPlacement` composed on the address that request reached this emulator
+    /// at ([`announced_authority`]) and its `TenantIds` MATERIALIZED
+    /// ([`announced_tenant_ids`]).
     ///
     /// Every operation that answers a `Meeting` — both creates and every read — projects it
     /// through here, which is what makes one meeting report one, mutually consistent set of
-    /// endpoints however it is read.
+    /// endpoints to each caller however it is read.
     #[must_use]
     pub fn announced_meeting(
         &self,
@@ -118,11 +122,12 @@ pub fn announced_tenant_ids(stored: Option<Vec<String>>) -> Vec<String> {
 }
 
 /// The media endpoints reported for the meeting `meeting_id`, each on `authority` — a
-/// `host[:port]` of this emulator's own ([`announced_authority`]).
+/// `host[:port]` of this emulator's own, the one the caller being answered reached it at
+/// ([`announced_authority`]).
 ///
 /// Every URL is a pure function of that address and the `MeetingId`, so two projections of
-/// one meeting are equal — which is what makes `GetMeeting` report what `CreateMeeting`
-/// returned.
+/// one meeting to one caller are equal — which is what makes `GetMeeting` report what
+/// `CreateMeeting` returned to a client that reaches this emulator at one address.
 #[must_use]
 pub fn media_placement(authority: &str, meeting_id: &str) -> MediaPlacement {
     MediaPlacement {
@@ -169,7 +174,8 @@ pub fn media_placement(authority: &str, meeting_id: &str) -> MediaPlacement {
 ///
 /// The authority is NOT compared, because it is not part of the identity of these addresses:
 /// the host a client reached this emulator at is whatever its own resolver answered
-/// ([`announced_authority`] publishes one of them), while what says WHICH session was dialled
+/// ([`announced_authority`] publishes the one that request carried), while what says WHICH
+/// session was dialled
 /// is the path — and, for the viewer endpoint, the one query parameter that carries the
 /// meeting's id.
 #[must_use]
@@ -227,20 +233,37 @@ pub fn is_meeting_id(value: &str) -> bool {
     groups.next().is_none()
 }
 
-/// The `host[:port]` every address this service announces is reached at: the ONE endpoint
-/// this emulator serves its whole surface at.
+/// The `host[:port]` every address this service announces is reached at: the address the
+/// caller being answered REACHED this emulator at.
 ///
-/// Read through the tree's one statement of that address — the front door's own published
-/// base ([`::service_common::data_plane_addressing::emulator_endpoint_authority`], "the
-/// `host[:port]` of the ONE endpoint this emulator serves its whole surface at … what a
-/// DISCOVERY operation publishes for a plane the client then DIALS") — and handed on
-/// unchanged, because a `MediaPlacement` member is exactly that: an address the caller is
-/// told to dial, on a plane served at the front door rather than on a listener of its own.
+/// The tree's one reading of which address this emulator announces an address of its own at,
+/// for a plane served at the FRONT DOOR rather than on a listener of its own
+/// ([`::service_common::data_plane_addressing::announced_emulator_authority`]):
 ///
-/// It does not depend on which host the request that read the meeting carried, so every
-/// reader of one meeting is told the same endpoints — which is what makes `GetMeeting` equal
-/// to what `CreateMeeting` returned, and what lets one client hand a `MeetingId` to another.
+/// * the EMULATOR'S OWN endpoint this request addressed, port included — a client configured
+///   with one local endpoint resolves nothing else, so it is handed back the very address it
+///   is already talking to — with what a forwarding front end states its client dialled IT
+///   at read ahead of the address the request states about itself, since such a front end
+///   replaces the client's `Host` with its own upstream;
+/// * else this process's own host carrying the PORT the request was dialled at on one of
+///   AWS's own endpoint hosts, which AWS serves only at its scheme's default port, so any
+///   other port is the front door this client reached through its own resolution;
+/// * else the address this process is SERVED at, for a request that addressed one of AWS's
+///   own hosts and stated no port of this emulator's — an in-process call of another service
+///   included — so that caller is announced the one address this process answers on;
+/// * else the base an emulator served on no port at all reports, so the value still names
+///   this emulator rather than a host belonging to someone else.
+///
+/// The request is what it is read off, and not the base this process reports for itself,
+/// because a `MediaPlacement` member is dialled as given: the base is what this process was
+/// TOLD it is served at, while a deployment reached through a port mapping or a forwarding
+/// front end answers the client on the address the request carried and on no other. An
+/// announced address composed on any other port opens no session at all, which is the one
+/// failure a set of endpoints whose whole purpose is to be dialled may not have.
 #[must_use]
 pub fn announced_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    ::service_common::data_plane_addressing::emulator_endpoint_authority(ctx)
+    ::service_common::data_plane_addressing::announced_emulator_authority(
+        ctx.parts(),
+        ctx.endpoint().as_str(),
+    )
 }

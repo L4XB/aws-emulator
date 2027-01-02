@@ -4770,18 +4770,19 @@ fn distributions<Eng: Send + Sync + 'static>(engine: &Eng) -> Vec<HeldResource> 
 }
 
 /// The API Gateway stages that service holds, read from its own store: one entry
-/// per stage of every REST API, named by the stage.
+/// per stage of every REST API, named by the stage. Each stage's ARN is built by
+/// that service's own `state::stage_arn` from the Region the owning REST API
+/// RECORDS (`RestApiEntry::region`, the Region of the request that created it),
+/// so the URI reported here is the very string API Gateway issued for the stage
+/// and [`in_region`] attributes the stage to the Region it was created in rather
+/// than to whichever Region asked.
 ///
 /// An API Gateway ARN carries an EMPTY account field
-/// (`arn:aws:apigateway:<region>::/restapis/<id>/stages/<name>`, built by that
-/// service's own `state::service_arn`), so the owning account is this
-/// emulator's rather than the URI's.
+/// (`arn:aws:apigateway:<region>::/restapis/<id>/stages/<name>`), so the owning
+/// account is this emulator's rather than the URI's.
 ///
 /// LOCK ORDER: as [`ec2_resources`].
-fn api_gateway_stages<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    region: &str,
-) -> Vec<HeldResource> {
+fn api_gateway_stages<Eng: Send + Sync + 'static>(engine: &Eng) -> Vec<HeldResource> {
     use ::service_com_amazonaws_apigateway_backplanecontrolservice::state as apigateway;
 
     let Some(state) = apigateway::service_state(engine) else {
@@ -4793,10 +4794,7 @@ fn api_gateway_stages<Eng: Send + Sync + 'static>(
         .iter()
         .flat_map(|(api_id, api)| {
             api.stages.keys().map(move |stage| HeldResource {
-                uri: apigateway::service_arn(
-                    region,
-                    &format!("/restapis/{api_id}/stages/{stage}"),
-                ),
+                uri: apigateway::stage_arn(&api.region, api_id, stage),
                 name: stage.clone(),
                 account: emulator_owner(),
             })
@@ -4846,7 +4844,7 @@ fn held_resources<Eng: Send + Sync + 'static>(
         RESOURCE_TYPE_ELBV2_LOAD_BALANCER => load_balancers_v2(engine),
         RESOURCE_TYPE_ELB_LOAD_BALANCER => load_balancers_classic(engine, region),
         RESOURCE_TYPE_CLOUDFRONT_DISTRIBUTION => distributions(engine),
-        RESOURCE_TYPE_APIGATEWAY_STAGE => api_gateway_stages(engine, region),
+        RESOURCE_TYPE_APIGATEWAY_STAGE => api_gateway_stages(engine),
         RESOURCE_TYPE_NETWORK_FIREWALL_FIREWALL => firewalls(engine),
         _ => Vec::new(),
     }

@@ -43,6 +43,16 @@
 //! Firewall Manager AND every owning service mounted on ONE shared engine — the
 //! way the emulator's own router assembles them, which is what makes the
 //! cross-service read under test real.
+//!
+//! The Region half of the rule for a type whose owning service records the
+//! Region of the create rather than a stored ARN is pinned twice more: for a VPC
+//! by [`a_vpc_is_discovered_only_in_the_region_it_was_created_in`], and for an
+//! API Gateway stage by
+//! [`an_api_gateway_stage_is_discovered_only_in_the_region_its_api_was_created_in`]
+//! together with
+//! [`a_stage_of_another_region_is_not_associable_with_this_regions_resource_set`],
+//! which holds the inventory and the batch membership operations to that one
+//! basis.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -198,9 +208,11 @@ async fn elbv2_call(
 }
 
 /// One API Gateway call: `restJson1` over the operation's own HTTP method and
-/// URI, signed for [`REGION`]. Returns the status and the parsed JSON body.
+/// URI, signed for `region` — which is the Region that service records on the
+/// record the call creates.
 async fn api_gateway_call(
     router: &MultiServiceRouter,
+    region: &str,
     method: &str,
     uri: &str,
     body: Option<Value>,
@@ -209,13 +221,13 @@ async fn api_gateway_call(
     let request = http::Request::builder()
         .method(method)
         .uri(uri)
-        .header("host", format!("apigateway.{REGION}.amazonaws.com"))
+        .header("host", format!("apigateway.{region}.amazonaws.com"))
         .header("content-type", "application/json")
         .header(
             "authorization",
             format!(
                 "AWS4-HMAC-SHA256 \
-                 Credential=AKIDEXAMPLE/20260101/{REGION}/apigateway/aws4_request, \
+                 Credential=AKIDEXAMPLE/20260101/{region}/apigateway/aws4_request, \
                  SignedHeaders=host, Signature=deadbeef"
             ),
         )
@@ -232,17 +244,31 @@ async fn api_gateway_call(
 }
 
 /// An API Gateway call that must answer the modelled 201, and the body it
-/// answered.
+/// answered, signed for [`REGION`].
 pub(crate) async fn api_gateway_created(
     case: &str,
     router: &MultiServiceRouter,
     uri: &str,
     body: Value,
 ) -> Value {
-    let (status, parsed) = api_gateway_call(router, "POST", uri, Some(body)).await;
+    api_gateway_created_in(case, router, REGION, uri, body).await
+}
+
+/// [`api_gateway_created`] signed for a Region of the caller's choosing: API
+/// Gateway records the Region a REST API was created in and names it in every
+/// ARN it builds for that API and for the stages under it, so which Region the
+/// create was addressed to decides which Region can discover the stage.
+pub(crate) async fn api_gateway_created_in(
+    case: &str,
+    router: &MultiServiceRouter,
+    region: &str,
+    uri: &str,
+    body: Value,
+) -> Value {
+    let (status, parsed) = api_gateway_call(router, region, "POST", uri, Some(body)).await;
     assert_eq!(
         status, 201,
-        "case {case:?}: expected HTTP 201 from POST {uri}, got {status} with {parsed}"
+        "case {case:?}: expected HTTP 201 from POST {uri} in {region}, got {status} with {parsed}"
     );
     parsed
 }
@@ -260,12 +286,25 @@ pub(crate) async fn api_gateway_method_on_root(
     api: &str,
     created: &Value,
 ) {
+    api_gateway_method_on_root_in(router, REGION, api, created).await
+}
+
+/// [`api_gateway_method_on_root`] signed for a Region of the caller's choosing,
+/// so an API created in one Region is made deployable by calls addressed to that
+/// same Region.
+pub(crate) async fn api_gateway_method_on_root_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    api: &str,
+    created: &Value,
+) {
     let root = created["rootResourceId"]
         .as_str()
         .expect("a minted root resource id");
     let uri = format!("/restapis/{api}/resources/{root}/methods/GET");
     let (status, parsed) = api_gateway_call(
         router,
+        region,
         "PUT",
         &uri,
         Some(json!({ "authorizationType": "NONE" })),
@@ -273,15 +312,16 @@ pub(crate) async fn api_gateway_method_on_root(
     .await;
     assert_eq!(
         status, 201,
-        "case \"method\": expected HTTP 201 from PUT {uri}, got {status} with {parsed}"
+        "case \"method\": expected HTTP 201 from PUT {uri} in {region}, got {status} with {parsed}"
     );
     // `MOCK` is the integration type that needs no backend at all.
     let uri = format!("{uri}/integration");
     let (status, parsed) =
-        api_gateway_call(router, "PUT", &uri, Some(json!({ "type": "MOCK" }))).await;
+        api_gateway_call(router, region, "PUT", &uri, Some(json!({ "type": "MOCK" }))).await;
     assert_eq!(
         status, 201,
-        "case \"integration\": expected HTTP 201 from PUT {uri}, got {status} with {parsed}"
+        "case \"integration\": expected HTTP 201 from PUT {uri} in {region}, got {status} with \
+         {parsed}"
     );
 }
 
@@ -381,6 +421,21 @@ async fn list(
     max_results: Option<i64>,
     token: Option<&str>,
 ) -> Value {
+    list_in(router, REGION, account, resource_type, max_results, token).await
+}
+
+/// [`list`] signed for an explicit Region — the inventory is the organisation's
+/// resources OF THE REGION the discovery request addresses, so the Region the
+/// call is signed for is part of the question. The one request builder and the
+/// one page reader both halves share.
+async fn list_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    account: &str,
+    resource_type: &str,
+    max_results: Option<i64>,
+    token: Option<&str>,
+) -> Value {
     let mut request = json!({ "MemberAccountIds": [account], "ResourceType": resource_type });
     if let Some(max) = max_results {
         request["MaxResults"] = json!(max);
@@ -388,10 +443,10 @@ async fn list(
     if let Some(token) = token {
         request["NextToken"] = json!(token);
     }
-    let (status, body) = call(router, "ListDiscoveredResources", &request).await;
+    let (status, body) = call_in(router, "ListDiscoveredResources", &request, region).await;
     assert_eq!(
         status, 200,
-        "case {account}/{resource_type}: expected HTTP 200, got {status} with {body}"
+        "case {region}/{account}/{resource_type}: expected HTTP 200, got {status} with {body}"
     );
     body
 }
@@ -459,6 +514,28 @@ pub(crate) async fn every_uri(
     loop {
         let body = list(router, account, resource_type, None, token.as_deref()).await;
         seen.extend(items(&body).into_iter().map(|(uri, ..)| uri));
+        token = body["NextToken"].as_str().map(str::to_string);
+        if token.is_none() {
+            return seen;
+        }
+    }
+}
+
+/// Every ITEM the inventory reports for one account and type in one Region, as
+/// `(URI, AccountId, Type, Name)` quadruples, walking every page so a bound
+/// cannot hide a resource — [`every_uri`]'s walk, of a Region of the caller's
+/// choosing and keeping every reported member rather than the URI alone.
+pub(crate) async fn every_item_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    account: &str,
+    resource_type: &str,
+) -> Vec<(String, String, String, String)> {
+    let mut seen = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let body = list_in(router, region, account, resource_type, None, token.as_deref()).await;
+        seen.extend(items(&body));
         token = body["NextToken"].as_str().map(str::to_string);
         if token.is_none() {
             return seen;
@@ -1770,4 +1847,261 @@ async fn a_discovered_resource_is_associable() {
         held, discovered,
         "the resource set must hold the discovered resource, got {held:?}"
     );
+}
+
+/// A third Region, so the API Gateway table below has a Region that neither the
+/// discovery requests' default ([`REGION`]) nor [`OTHER_REGION`] is.
+const THIRD_REGION: &str = "eu-west-1";
+
+/// A Region this suite creates nothing in, so its inventory of stages is empty
+/// however many stages other Regions hold.
+const EMPTY_REGION: &str = "ap-southeast-2";
+
+/// One row of the API Gateway table: the Region the REST API is created in and
+/// the stages created under it.
+struct StageRow {
+    case: &'static str,
+    region: &'static str,
+    stages: &'static [&'static str],
+}
+
+/// RULE: a resource is reported under the ARN the service that OWNS it issued,
+/// so an API Gateway stage is discoverable in the Region that service recorded
+/// for its REST API — under the ARN naming that Region — and in no other Region.
+///
+/// The rows are the class that ranges over: the Region of the create (the one
+/// the discovery requests otherwise use, a second one, a third one no other row
+/// uses), the number of stages under one API (one, two), the number of APIs in
+/// one Region (one, two), and the spelling of the stage name (plain, hyphenated,
+/// underscored — the characters `CreateStage$stageName` admits). A Region this
+/// suite creates nothing in is a row of the answer too: its inventory is empty.
+#[tokio::test]
+async fn an_api_gateway_stage_is_discovered_only_in_the_region_its_api_was_created_in() {
+    use service_com_amazonaws_apigateway_backplanecontrolservice::state as apigateway;
+
+    let (router, _engine) = emulator();
+    associate_admin(&router).await;
+
+    let rows = [
+        StageRow {
+            case: "one stage, in the Region the other cases ask from",
+            region: REGION,
+            stages: &["prod"],
+        },
+        StageRow {
+            case: "two stages of one api, elsewhere",
+            region: OTHER_REGION,
+            stages: &["prod", "pre-release"],
+        },
+        StageRow {
+            case: "a second api of that same Region",
+            region: OTHER_REGION,
+            stages: &["v2_beta"],
+        },
+        StageRow {
+            case: "an api of a Region no other row uses",
+            region: THIRD_REGION,
+            stages: &["Stage-1_A"],
+        },
+    ];
+
+    // Every stage created, as (Region of the create, stage ARN, stage name).
+    let mut created: Vec<(&str, String, &str)> = Vec::new();
+    for row in &rows {
+        let api_body = api_gateway_created_in(
+            row.case,
+            &router,
+            row.region,
+            "/restapis",
+            json!({ "name": format!("fms-stage-region-{}", row.region) }),
+        )
+        .await;
+        let api = api_body["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {:?}: expected a minted id, got {api_body}", row.case))
+            .to_string();
+        // A deployment is the snapshot of the API's methods a stage serves, so
+        // the API must carry a method with an integration before it deploys.
+        api_gateway_method_on_root_in(&router, row.region, &api, &api_body).await;
+        for stage in row.stages {
+            api_gateway_created_in(
+                row.case,
+                &router,
+                row.region,
+                &format!("/restapis/{api}/deployments"),
+                json!({ "stageName": stage }),
+            )
+            .await;
+            // The ARN API Gateway issues for the stage: an account-less ARN
+            // naming the Region of the create. Spelled here in the documented
+            // form AND required to be the string that service's own builder
+            // mints, so the inventory cannot report an ARN API Gateway never
+            // issued.
+            let uri = format!(
+                "arn:aws:apigateway:{}::/restapis/{api}/stages/{stage}",
+                row.region
+            );
+            let minted = apigateway::stage_arn(row.region, &api, stage);
+            assert_eq!(
+                uri, minted,
+                "case {:?}: API Gateway's own stage ARN builder must mint {uri}, got {minted}",
+                row.case
+            );
+            created.push((row.region, uri, stage));
+        }
+    }
+
+    // Every Region the rows name, plus one they do not: the inventory of each is
+    // exactly the stages whose own REST API was created in it.
+    for region in [REGION, OTHER_REGION, THIRD_REGION, EMPTY_REGION] {
+        let reported = every_item_in(
+            &router,
+            region,
+            ACCOUNT,
+            state::RESOURCE_TYPE_APIGATEWAY_STAGE,
+        )
+        .await;
+        let reported_uris: BTreeSet<&str> =
+            reported.iter().map(|(uri, ..)| uri.as_str()).collect();
+        let expected: BTreeSet<&str> = created
+            .iter()
+            .filter(|(created_in, ..)| *created_in == region)
+            .map(|(_, uri, _)| uri.as_str())
+            .collect();
+        assert_eq!(
+            reported_uris, expected,
+            "case {region:?}: the stages discoverable here are exactly the stages whose REST API \
+             was created here, got {reported:?}"
+        );
+
+        // Each reported stage carries the members the model declares for it, and
+        // nothing is reported twice.
+        for (created_in, uri, stage) in &created {
+            if created_in != &region {
+                continue;
+            }
+            let matching: Vec<_> = reported
+                .iter()
+                .filter(|(reported_uri, ..)| reported_uri == uri)
+                .collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "case {region:?}: expected {uri} reported exactly once, got {matching:?}"
+            );
+            let (_, account_id, reported_type, name) = matching[0];
+            assert_eq!(
+                (
+                    account_id.as_str(),
+                    reported_type.as_str(),
+                    name.as_str()
+                ),
+                (ACCOUNT, state::RESOURCE_TYPE_APIGATEWAY_STAGE, *stage),
+                "case {region:?}: expected {uri} reported for {ACCOUNT} as a stage named \
+                 {stage}, got {:?}",
+                matching[0]
+            );
+        }
+    }
+}
+
+/// RULE: the inventory and the batch membership operations read one Region
+/// basis, so a stage reported as discoverable in a Region is one that Region's
+/// resource sets take, and a stage of another Region is refused with the
+/// modelled `NOT_VALID_REGION` rather than accepted under a fabricated ARN.
+#[tokio::test]
+async fn a_stage_of_another_region_is_not_associable_with_this_regions_resource_set() {
+    let (router, _engine) = emulator();
+    associate_admin(&router).await;
+
+    // One stage per Region, created through API Gateway's own API.
+    let mut stage_uris: Vec<(&str, String)> = Vec::new();
+    for region in [REGION, OTHER_REGION] {
+        let api_body = api_gateway_created_in(
+            region,
+            &router,
+            region,
+            "/restapis",
+            json!({ "name": format!("fms-associable-stage-{region}") }),
+        )
+        .await;
+        let api = api_body["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {region:?}: expected a minted id, got {api_body}"))
+            .to_string();
+        api_gateway_method_on_root_in(&router, region, &api, &api_body).await;
+        api_gateway_created_in(
+            region,
+            &router,
+            region,
+            &format!("/restapis/{api}/deployments"),
+            json!({ "stageName": "prod" }),
+        )
+        .await;
+        stage_uris.push((
+            region,
+            format!("arn:aws:apigateway:{region}::/restapis/{api}/stages/prod"),
+        ));
+    }
+
+    // The set belongs to REGION, the Region these Firewall Manager calls address.
+    let (_, created) = call(
+        &router,
+        "PutResourceSet",
+        &json!({
+            "ResourceSet": {
+                "Name": "stage-region-basis",
+                "ResourceTypeList": [state::RESOURCE_TYPE_APIGATEWAY_STAGE],
+            },
+        }),
+    )
+    .await;
+    let id = created["ResourceSet"]["Id"]
+        .as_str()
+        .expect("a minted Id")
+        .to_string();
+
+    let items: Vec<String> = stage_uris.iter().map(|(_, uri)| uri.clone()).collect();
+    let (status, body) = call(
+        &router,
+        "BatchAssociateResource",
+        &json!({ "ResourceSetIdentifier": id, "Items": items }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected BatchAssociateResource to answer 200, got {status} with {body}"
+    );
+
+    let failures: Vec<(String, String)> = body["FailedItems"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| {
+            (
+                item["URI"].as_str().unwrap_or_default().to_string(),
+                item["Reason"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    for (region, uri) in &stage_uris {
+        let discoverable = every_uri(&router, ACCOUNT, state::RESOURCE_TYPE_APIGATEWAY_STAGE)
+            .await
+            .contains(uri);
+        let refused = failures
+            .iter()
+            .any(|(failed, reason)| failed == uri && reason == "NOT_VALID_REGION");
+        assert_eq!(
+            discoverable, region == &REGION,
+            "case {region:?}: a stage is discoverable in {REGION} only when its api was created \
+             there, got {discoverable} for {uri}"
+        );
+        assert_eq!(
+            refused,
+            !discoverable,
+            "case {region:?}: a stage the {REGION} inventory does not report must be refused as \
+             NOT_VALID_REGION, and one it reports must be taken, got {failures:?}"
+        );
+    }
 }

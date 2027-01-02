@@ -5,10 +5,19 @@
 //! Lists the challenge metadata of ONE connector, filtered from state. The summaries model
 //! no password member, so a metadata listing never carries one.
 //!
-//! A connector whose creation FAILED holds nothing a listing can report and is not a
-//! connector any call is served from: the listing is refused 400 `ValidationException`
-//! naming the state it is in ([`crate::state::resource_cannot_be_in_state_message`]) rather
-//! than answered an empty page.
+//! A connector whose creation FAILED is the ONE case this listing is not served from: it is
+//! refused 400 `ValidationException` naming the state the record is in
+//! ([`crate::state::resource_cannot_be_in_state_message`]) rather than answered an empty page.
+//!
+//! That refusal belongs to this operation alone, and is not a rule about FAILED connectors in
+//! general: the same endpoint REPORTS the very same connector through `GetConnector`,
+//! `ListConnectors` and `ListTagsForResource`, and accepts tag writes onto it, none of which
+//! consults its status. Only the two calls that need the connector for something — minting a
+//! challenge password under it, and this listing — are held to its status at all, and each
+//! states its own precondition over its own status set: the create needs a connector that is
+//! SERVING and refuses every other status ([`crate::state::resources_not_active`]), while this
+//! listing is refused only in that one terminal state and is served for a connector still
+//! CREATING or under teardown.
 //!
 //! ## Shape of an operation
 //!
@@ -209,16 +218,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .connector(&region, &input.connector_arn)
             .ok_or_else(|| not_found(&input.connector_arn))?;
 
-        // A connector whose creation FAILED never came up: it minted no challenge and can
-        // mint none, so a listing of its challenges is a call its state does not admit
-        // rather than an empty page a caller could read as "this connector has none yet".
+        // A connector whose creation FAILED is the one state this listing is not served from:
+        // it is refused for the state the record is in rather than answered an empty page a
+        // caller could read as "this connector has none yet".
         //
         // Only that terminal state, deliberately: a connector still CREATING, or one being
         // torn down, genuinely holds the challenges this page reports (none yet, or the ones
-        // it minted while it served), so an empty or partial page is the truthful answer
-        // there. `CreateChallenge` refuses both, because MINTING a challenge needs a
-        // connector that is serving, which is a stronger requirement than reading what one
-        // holds.
+        // it minted while it served), so an empty or partial page is the answer there, and the
+        // other readers of a connector report it whatever status it is in. `CreateChallenge`
+        // refuses the wider set, because MINTING a challenge needs a connector that is
+        // serving, which is a stronger requirement than reading what one holds — so the two
+        // preconditions are over different status sets and are worded apart.
         if connector.status == crate::state::STATUS_FAILED {
             return Err(invalid_state(&input.connector_arn, &connector.status));
         }

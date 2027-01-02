@@ -1143,12 +1143,19 @@ fn precondition_message(clause: impl ::std::fmt::Display) -> String {
 /// state that lets it be used: the prefix, the fixed clause `"Resource(s) are not active: "`,
 /// the ARN of that resource, and a terminating `.`.
 ///
-/// The one place this service words that refusal, for every operation that has such a
-/// precondition — `CreateConnector` over the private certificate authority it links, and
+/// The one place this service words that refusal, for every operation whose precondition is
+/// that one — `CreateConnector` over the private certificate authority it links, and
 /// `CreateChallenge` over the connector it mints a password under — so no two of them can
 /// state one precondition in two sentences. The whole refusal, `Reason` included, is
 /// [`resources_not_active`]; this is its sentence, kept public for the places that need the
 /// wording alone.
+///
+/// A call refused for the STATE a record is in is not automatically this precondition: this one
+/// is "the resource this call needs is not in service", over every status but the serving one.
+/// The challenge listing's is the narrower "this record is in a state this call cannot be
+/// served from at all", over one terminal status only, and AWS words it as its own sentence
+/// ([`resource_cannot_be_in_state_message`]) — two preconditions, therefore two clauses, each
+/// stated once.
 pub fn resources_not_active_message(resource_arn: &str) -> String {
     precondition_message(format_args!("Resource(s) are not active: {resource_arn}"))
 }
@@ -1226,6 +1233,15 @@ fn tags_cannot_be_changed_message(
 ///
 /// The variable parts are the `ConnectorStatus` the record is in and the ARN the request
 /// named, both read from state rather than from the request's shape.
+///
+/// A DIFFERENT precondition from [`resources_not_active_message`], not a second wording of it,
+/// and so a second clause under the one scaffold rather than a second sentence for one rule:
+/// that one is "the resource this call needs is not in service" and holds over every status but
+/// the serving one, while this one is "this record is in a state this call cannot be served
+/// from" and holds over a single terminal status. The one place this service words THIS
+/// refusal — `ListChallengeMetadata` over a connector whose creation did not come up, which is
+/// the only call of this service whose precondition is that one; the readers that merely report
+/// a connector apply no such precondition at all.
 pub fn resource_cannot_be_in_state_message(status: &str, resource_arn: &str) -> String {
     precondition_message(format_args!(
         "Resource cannot be in state {status}: {resource_arn}"

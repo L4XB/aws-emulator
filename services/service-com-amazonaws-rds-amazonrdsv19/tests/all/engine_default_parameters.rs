@@ -88,11 +88,18 @@ pub(crate) const DATA_TYPES: [&str; 5] = ["boolean", "float", "integer", "list",
 /// The document engine's list carries one: the recovery point objective of a GLOBAL database is
 /// published with no threshold pinned, since the engine blocks no commit until a caller sets
 /// one.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 19] = [
+///
+/// The PostgreSQL-compatible per-instance list carries two: the name a CONNECTION reports
+/// itself by, which no server-wide default pins, and the archiving module the managed service
+/// loads, whose value is the engine installation's rather than a value the published list
+/// states.
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 21] = [
     "ansi_constraint_trigger_ordering",
     "ansi_force_foreign_key_checks",
     "ansi_qualified_update_set_target",
     "apg_ccm_enabled",
+    "application_name",
+    "archive_library",
     "aurora_max_alter_table_log_entries",
     "auto_increment_increment",
     "auto_increment_offset",
@@ -139,19 +146,24 @@ pub(crate) const NO_PUBLISHED_DESCRIPTION: [&str; 4] = [
 ];
 
 /// The published parameters whose reported value the managed SERVICE supplies rather than the
-/// engine's own build, and which a report therefore sources `system` with that value: the
+/// engine's own build, and which a report therefore sources `system`: the
 /// MySQL-compatible families' installation directory (`basedir`, whose value is the path the
 /// service installed the server in), the binary-log cache
 /// size its own default parameter
-/// group pins, and the binary-log format that group pins (`MIXED`, where the engine's own
-/// build settles on row-based logging). Every other published parameter runs at the engine's
-/// own default and is sourced `engine-default`.
+/// group pins, the binary-log format that group pins (`MIXED`, where the engine's own
+/// build settles on row-based logging), and the PostgreSQL-compatible families' archiving
+/// module, which is taken from the engine installation the service owns. Every other published
+/// parameter runs at the engine's own default and is sourced `engine-default`.
 ///
 /// Source: recorded behaviour of those families' published defaults. `pub(crate)` because the
 /// sibling parameter suites assert the same `Source` on the same entries, wherever a
 /// published parameter is reported.
-pub(crate) const SERVICE_SUPPLIED_PARAMETERS: [&str; 3] =
-    ["basedir", "binlog_cache_size", "binlog_format"];
+pub(crate) const SERVICE_SUPPLIED_PARAMETERS: [&str; 4] = [
+    "archive_library",
+    "basedir",
+    "binlog_cache_size",
+    "binlog_format",
+];
 
 /// The `Source` a report carries for the published parameter `name`
 /// ([`SERVICE_SUPPLIED_PARAMETERS`]).
@@ -189,14 +201,23 @@ pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 7] = [
 /// The parameters the engine bounds by NOTHING it publishes, and which therefore report no
 /// `AllowedValues` at all: `basedir` is a path the managed service owns, so there is no
 /// enumeration and no range for the report to carry, and `time_zone` admits the engine's
-/// whole time-zone name table rather than an enumeration its published list carries. Every
+/// whole time-zone name table rather than an enumeration its published list carries. The
+/// PostgreSQL-compatible entries are of the same kind — a free-form connection name and the
+/// path of the archiving module the managed service loads admit no enumeration the published
+/// list states. Every
 /// other published parameter must report the values it admits; these are the NAMED
 /// exceptions.
 ///
 /// `pub(crate)` because a DB CLUSTER parameter group of an open-source engine carries these
 /// per-instance entries too, and the sibling suite for the cluster-level report holds them to
 /// the same rule rather than to a second copy of this list.
-pub(crate) const UNBOUNDED: [&str; 3] = ["basedir", "bind_address", "time_zone"];
+pub(crate) const UNBOUNDED: [&str; 5] = [
+    "application_name",
+    "archive_library",
+    "basedir",
+    "bind_address",
+    "time_zone",
+];
 
 /// One reported `<Parameter>`.
 ///

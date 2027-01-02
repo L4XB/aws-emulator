@@ -14,12 +14,16 @@
 //! The entries are GROUPED BY ENGINE, and the entries of one engine are reported NEWEST
 //! platform version first, the order a release catalogue is read in ([`catalogue`]).
 //!
-//! Each entry is described by what its RELEASE published — the capacity ceiling the platform
-//! version scales a cluster up to and, where the release published a performance improvement
-//! over the release before it, that improvement and the version it is measured against
+//! Each entry is described by what that (ENGINE, platform version) pair published — the
+//! capacity ceiling the platform version scales a cluster of the engine up to and, where the
+//! engine's own catalog publishes a performance improvement for the version over the version
+//! before it, that improvement and the version it is measured against
 //! ([`PlatformVersion::description`]) — because `ServerlessV2PlatformVersionDescription` is
 //! "the description of the serverless platform" and a platform release is published by its
-//! limits, not by a restatement of its own version number.
+//! limits, not by a restatement of its own version number. The improvement is published per
+//! (engine, version) pair rather than per release ([`PublishedImprovement`]): each engine's
+//! serverless form publishes its own measured figure, and a version an engine publishes none
+//! for is described by its ceiling alone.
 //!
 //! The platform is the service-managed infrastructure serverless capacity runs on, which is
 //! why `DBCluster$ServerlessV2PlatformVersion` reports "the version of the Aurora Serverless
@@ -343,9 +347,9 @@ struct PlatformVersion {
     max_capacity: f64,
     /// Whether the platform version is still in use, which is what its `Status` reports.
     in_use: bool,
-    /// The performance improvement, as the whole percent its release published, that the
-    /// release claimed over the release before it, and `None` for a release that published
-    /// none ([`PlatformVersion::description`]).
+    /// The performance improvement, as the whole percent this engine's catalog published for
+    /// this platform version, that the version claimed over the version before it, and `None`
+    /// where the engine published none ([`PublishedImprovement`]).
     improvement_percent: Option<u32>,
 }
 
@@ -370,11 +374,11 @@ impl PlatformVersion {
     }
 
     /// `ServerlessV2PlatformVersionDescription`, documented only as "the description of the
-    /// serverless platform": what the platform RELEASE publishes about itself — the capacity
-    /// ceiling the version scales a cluster up to, and, where the release published a
-    /// performance improvement over the release before it, that improvement together with the
-    /// version it is measured against. A release that moved no published limit and claimed no
-    /// improvement is described by its ceiling alone.
+    /// serverless platform": what the platform version publishes about itself FOR THIS ENGINE —
+    /// the capacity ceiling the version scales a cluster of the engine up to, and, where the
+    /// engine's catalog publishes a performance improvement for the version over the version
+    /// before it, that improvement together with the version it is measured against. A version
+    /// the engine publishes no improvement for is described by its ceiling alone.
     fn description(&self) -> String {
         let ceiling = whole_units(self.max_capacity);
         let unit = self.capacity_unit;
@@ -467,7 +471,45 @@ struct PlatformEngine {
     capacity_unit: &'static str,
     /// Where the capacity window this engine's platform versions publish comes from.
     capacity: PublishedCapacity,
+    /// The performance improvements this ENGINE's catalog publishes for a platform version of
+    /// it, one row per version that published one ([`PublishedImprovement`]); a version this
+    /// table carries no row for published none.
+    improvements: &'static [PublishedImprovement],
 }
+
+/// The performance improvement ONE engine's catalog publishes for ONE platform version of it:
+/// the platform version, and the whole percent that version's publication claims over the
+/// version before it.
+///
+/// The improvement is a fact about the (engine, platform version) PAIR rather than about the
+/// platform release alone: each engine's serverless form publishes its own measured figure,
+/// and a version whose publication claims none for an engine says nothing about performance
+/// in that engine's description ([`PlatformVersion::description`]).
+struct PublishedImprovement {
+    /// The `ServerlessV2PlatformVersion` the figure is published for.
+    version: &'static str,
+    /// The whole percent the publication states, measured against the version before this one.
+    percent: u32,
+}
+
+/// One published improvement row, so the tables below read as tables.
+const fn improvement(version: &'static str, percent: u32) -> PublishedImprovement {
+    PublishedImprovement { version, percent }
+}
+
+/// The performance improvements the AURORA engines' platform versions publish: the third
+/// release and the current one each published one over the release before it.
+const AURORA_IMPROVEMENTS: &[PublishedImprovement] = &[improvement("3", 30), improvement("4", 30)];
+
+/// The performance improvements the DOCUMENT engine's platform versions publish: its current
+/// release publishes one over the release before it, and no earlier release of it published
+/// any — version 3 of that engine's platform is described by its capacity ceiling alone.
+const DOCDB_IMPROVEMENTS: &[PublishedImprovement] = &[improvement("4", 35)];
+
+/// The performance improvements the GRAPH engine's platform versions publish: none — its
+/// catalog describes each platform version by the capacity ceiling it offers and claims no
+/// measured improvement over the version before it.
+const NEPTUNE_IMPROVEMENTS: &[PublishedImprovement] = &[];
 
 /// The cluster engines whose platform versions this report publishes, in the order it
 /// publishes them: the two Aurora engines this operation's `Engine` member names ("Valid
@@ -488,23 +530,38 @@ const PLATFORM_ENGINES: &[PlatformEngine] = &[
         engine: "aurora-postgresql",
         capacity_unit: AURORA_CAPACITY_UNIT,
         capacity: PublishedCapacity::PerRelease,
+        improvements: AURORA_IMPROVEMENTS,
     },
     PlatformEngine {
         engine: "aurora-mysql",
         capacity_unit: AURORA_CAPACITY_UNIT,
         capacity: PublishedCapacity::PerRelease,
+        improvements: AURORA_IMPROVEMENTS,
     },
     PlatformEngine {
         engine: ::service_common::docdb_engine_catalog::ENGINE,
         capacity_unit: DOCDB_CAPACITY_UNIT,
         capacity: PublishedCapacity::PerEngineVersion,
+        improvements: DOCDB_IMPROVEMENTS,
     },
     PlatformEngine {
         engine: crate::state::NEPTUNE_ENGINE,
         capacity_unit: NEPTUNE_CAPACITY_UNIT,
         capacity: PublishedCapacity::PerEngineVersion,
+        improvements: NEPTUNE_IMPROVEMENTS,
     },
 ];
+
+impl PlatformEngine {
+    /// The performance improvement this engine's catalog publishes for the platform version
+    /// `version`, and `None` where it publishes none.
+    fn improvement_for(&self, version: &str) -> Option<u32> {
+        self.improvements
+            .iter()
+            .find(|published| published.version == version)
+            .map(|published| published.percent)
+    }
+}
 
 /// The serverless capacity window `engine` itself publishes: the one its DEFAULT engine
 /// version reports in `ServerlessV2FeaturesSupport`
@@ -564,7 +621,9 @@ fn catalogue() -> Vec<PlatformVersion> {
                     min_capacity,
                     max_capacity,
                     in_use: generation.in_use,
-                    improvement_percent: generation.improvement_percent,
+                    // The improvement is the (engine, platform version) pair's own published
+                    // figure, not the release's: see [`PublishedImprovement`].
+                    improvement_percent: published.improvement_for(generation.version),
                 })
             })
         })
@@ -581,9 +640,6 @@ struct PlatformGeneration {
     max_capacity: f64,
     /// Whether the release is still in use, which is what its `Status` reports.
     in_use: bool,
-    /// The performance improvement the release published over the release before it, as the
-    /// whole percent its publication states, and `None` for a release that published none.
-    improvement_percent: Option<u32>,
 }
 
 /// The capacity FLOOR every platform version of an Aurora engine publishes, in Aurora
@@ -636,35 +692,31 @@ const RAISED_MAX_CAPACITY: f64 = 384.0;
 /// of a later version is no narrower than an earlier one's, and that a retired version is
 /// reported only under `IncludeAll`.
 const PLATFORM_GENERATIONS: [PlatformGeneration; 4] = [
-    // The original Serverless v2 platform: the earlier ceiling. The first release improves
-    // on nothing.
+    // The original Serverless v2 platform: the earlier ceiling.
     PlatformGeneration {
         version: "1",
         max_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_EARLIER_MAX_CAPACITY,
         in_use: true,
-        improvement_percent: None,
     },
     // The ceiling raised to the maximum an Aurora engine version publishes.
     PlatformGeneration {
         version: "2",
         max_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
         in_use: true,
-        improvement_percent: None,
     },
-    // The release that published a performance improvement over the platform before it,
-    // carrying the same ceiling.
+    // A release that moved no published limit, carrying the same ceiling as the one before it.
     PlatformGeneration {
         version: "3",
         max_capacity: crate::ops::describe_db_engine_versions::SERVERLESS_V2_MAX_CAPACITY,
         in_use: true,
-        improvement_percent: Some(30),
     },
-    // The platform version a new DB cluster of either engine runs on: the raised ceiling and
-    // another published performance improvement over the platform before it.
+    // The platform version a new DB cluster of either Aurora engine runs on: the raised
+    // ceiling. Which of these releases published a performance improvement, and how large a
+    // one, is each ENGINE's own published figure ([`PublishedImprovement`]) rather than a
+    // column here.
     PlatformGeneration {
         version: "4",
         max_capacity: RAISED_MAX_CAPACITY,
         in_use: true,
-        improvement_percent: Some(30),
     },
 ];

@@ -1170,14 +1170,49 @@ fn refresh_activity(
     insert_rows(database, facts, "pg_stat_activity", 16, &rows)
 }
 
-/// Insert `rows` into `table` in ONE statement, with every value bound rather than written
-/// into the SQL: a parameter value or a role name a client chose never becomes SQL text.
+/// Insert `rows` into `table` with every value BOUND rather than written into the SQL: a
+/// parameter value or a role name a client chose never becomes SQL text.
 ///
 /// The ONE place a catalog's rows are written, read by both engines' catalog modules
 /// (`super::mysql_server` serves its own schema's): `schema` is the database the table is in
 /// — the session's own for a catalog of the DATABASE, the system schema for a catalog of the
 /// SERVER.
+///
+/// The rows go in BATCHES, because one statement can bind only so many values: a catalog is
+/// as long as the published list behind it — the engine-default parameters of a family run to
+/// hundreds of entries — and a single multi-row `INSERT` binding `columns` values per row
+/// stops being executable once the product passes the engine's bound-variable ceiling
+/// ([`CATALOG_INSERT_VALUES`]), which would refuse the whole catalog rather than report it.
+/// Each batch is still one statement with every value bound, so the rows a client reads are
+/// the same; only how many statements write them changes.
 pub(super) fn insert_catalog_rows(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+    schema: &str,
+    table: &str,
+    columns: usize,
+    rows: &[Vec<Option<String>>],
+) -> Result<(), EngineError> {
+    if rows.is_empty() || columns == 0 {
+        return Ok(());
+    }
+    let per_batch = (CATALOG_INSERT_VALUES / columns).max(1);
+    for batch in rows.chunks(per_batch) {
+        insert_one_statement(database, facts, schema, table, columns, batch)?;
+    }
+    Ok(())
+}
+
+/// How many values one catalog `INSERT` binds at most.
+///
+/// A prepared statement may bind only a bounded number of values, and the bound the engines
+/// this server is built on publish is 999 — so a batch stays clear of it
+/// ([`insert_catalog_rows`] sizes each batch by the row's column count).
+const CATALOG_INSERT_VALUES: usize = 900;
+
+/// Insert `rows` into `table` in ONE statement, every value bound; see
+/// [`insert_catalog_rows`], which sizes the batches this writes.
+fn insert_one_statement(
     database: &InstanceDatabase,
     facts: &SessionFacts,
     schema: &str,

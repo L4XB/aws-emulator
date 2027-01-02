@@ -94,6 +94,14 @@ const EXTENDED_WINDOW_PUBLISHED_OTHERWISE: [(&str, &str); 2] =
 /// instant rather than the midnight that opens it.
 const END_OF_DAY: &str = "23:59:59.999Z";
 
+/// The open-source families AWS publishes no support CALENDAR for, as `(Engine,
+/// MajorEngineVersion)`: the major version is published, and the release calendar of its
+/// engine states neither a standard-support end nor an Extended Support end for it, so the
+/// report carries the family with an EMPTY `SupportedEngineLifecycles` rather than with dates
+/// nothing publishes. The Aurora MySQL release calendar publishes no such dates for the family
+/// of the MySQL 8.4 LTS line.
+const NO_PUBLISHED_CALENDAR: [(&str, &str); 1] = [("aurora-mysql", "8.4")];
+
 /// One reported `<SupportedEngineLifecycle>`.
 #[derive(Debug, Clone)]
 struct Lifecycle {
@@ -401,7 +409,14 @@ async fn an_open_source_family_reports_its_support_lifecycles() {
             .map(|window| window.name.as_str())
             .collect();
         let open_source = OPEN_SOURCE_ENGINES.contains(&family.engine.as_str());
-        let expected_names: Vec<&str> = if !open_source {
+        // A family AWS publishes no support calendar for reports the member EMPTY, whichever
+        // engine it belongs to: the list says "no published window" rather than being left
+        // out, which a caller could not tell from a member the answer merely did not carry.
+        let published_calendar = !NO_PUBLISHED_CALENDAR.contains(&(
+            family.engine.as_str(),
+            family.major_engine_version.as_str(),
+        ));
+        let expected_names: Vec<&str> = if !open_source || !published_calendar {
             Vec::new()
         } else if family.engine == STANDARD_SUPPORT_ONLY_ENGINE {
             vec![STANDARD_SUPPORT]
@@ -446,7 +461,7 @@ async fn an_open_source_family_reports_its_support_lifecycles() {
             );
         }
 
-        if !open_source {
+        if !open_source || !published_calendar {
             continue;
         }
         let standard = family

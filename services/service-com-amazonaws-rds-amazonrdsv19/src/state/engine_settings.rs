@@ -90,6 +90,9 @@ fn carries(engine: &str, namespace: &'static [&'static str], name: &str) -> bool
 /// because the namespace is the ENGINE's: which release of it a family runs decides what the
 /// catalogs publish for the family, not whether the engine has a setting by that name.
 const POSTGRES_SETTINGS: &[&str] = &[
+    // The command that writes the server's own configuration file, which the engine added in
+    // its 17 line; which FAMILIES publish a record for it is the catalogs' answer.
+    "allow_alter_system",
     // The SQL-dialect compatibility switches the Amazon Aurora PostgreSQL build adds to the
     // server; which FAMILIES publish a record for them is the catalogs' answer
     // (`crate::ops::describe_engine_default_parameters::parameter_published_only_by`).

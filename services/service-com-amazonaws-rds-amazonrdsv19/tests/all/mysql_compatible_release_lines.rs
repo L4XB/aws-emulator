@@ -73,6 +73,12 @@ const CREATING: &str = "creating";
 const STANDARD_SUPPORT: &str = "open-source-rds-standard-support";
 const EXTENDED_SUPPORT: &str = "open-source-rds-extended-support";
 
+/// The lines above AWS publishes no support CALENDAR for, as `(Engine, MajorEngineVersion)`:
+/// the major version is published and the engine's release calendar states no support dates
+/// for it, so the report carries the line with an EMPTY `SupportedEngineLifecycles`. The
+/// Aurora MySQL release calendar publishes none for the family of the MySQL 8.4 LTS line.
+const NO_PUBLISHED_CALENDAR: [(&str, &str); 1] = [(CLUSTER_ENGINE, "8.4")];
+
 /// The DB instance class an instance create below asks for.
 const INSTANCE_CLASS: &str = "db.t4g.micro";
 
@@ -284,11 +290,17 @@ async fn each_published_line_is_reported_as_a_major_engine_version_with_its_supp
             .iter()
             .map(|window| text(window, "LifecycleSupportName"))
             .collect();
+        // A line whose support calendar AWS has not published yet carries the member EMPTY
+        // rather than windows nothing publishes ([`NO_PUBLISHED_CALENDAR`]).
+        let expected: Vec<String> = if NO_PUBLISHED_CALENDAR.contains(&(engine, line)) {
+            Vec::new()
+        } else {
+            vec![STANDARD_SUPPORT.to_string(), EXTENDED_SUPPORT.to_string()]
+        };
         assert_eq!(
-            names,
-            vec![STANDARD_SUPPORT.to_string(), EXTENDED_SUPPORT.to_string()],
+            names, expected,
             "case {case:?}: an engine offered Amazon RDS Extended Support reports both \
-             windows for every line it publishes, got {:?}",
+             windows for every line whose support calendar is published, got {:?}",
             reported[0]
         );
     }

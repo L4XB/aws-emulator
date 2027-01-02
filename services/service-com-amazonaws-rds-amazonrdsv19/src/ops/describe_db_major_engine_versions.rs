@@ -21,7 +21,11 @@
 //! states that Amazon RDS for MariaDB "only returns the value
 //! `open-source-rds-standard-support`" where the other four return both values. An entry
 //! for a commercial engine (Db2, Oracle, Microsoft SQL Server, RDS Custom for SQL Server)
-//! therefore reports no lifecycle list at all rather than an empty or an invented one.
+//! therefore reports an EMPTY lifecycle list rather than an invented one — the member is
+//! reported on every row, so "this family has no published support window" is an empty list
+//! and not an absent member, which a caller could not tell from a member the answer merely
+//! did not carry. An open-source family whose own support dates AWS has not published yet
+//! reports the same empty list.
 //!
 //! The engines this one front door serves on behalf of ANOTHER control plane (Amazon
 //! DocumentDB and Amazon Neptune — see
@@ -363,30 +367,30 @@ fn offers_extended_support(engine: &str) -> bool {
     publishes_a_lifecycle(engine) && engine != "mariadb"
 }
 
-/// The support lifecycles of one family, or `None` for a family whose engine publishes
-/// none.
+/// The support lifecycles of one family: the windows the published calendar gives it, and an
+/// EMPTY list for a family the calendar publishes none for.
+///
+/// `DBMajorEngineVersion$SupportedEngineLifecycles` is reported on EVERY row — a caller reads
+/// the member to learn whether a family has a published support window, so "no published
+/// window" is an empty list rather than an absent member, which a caller cannot tell from a
+/// member the answer simply did not carry. Two families get the empty list: one whose engine
+/// publishes no lifecycle at all ([`publishes_a_lifecycle`]), and one whose engine does but
+/// whose own support dates AWS has not published yet.
 ///
 /// The windows are contiguous and in lifecycle order: standard support, from the day the
 /// family was released on this service to the day standard support for it ends, then —
 /// for an engine that is offered it — Amazon RDS Extended Support, from the day AFTER
 /// that until the published end of Extended Support.
-///
-/// An open-source family the calendar carries no row for reports no lifecycle list, and
-/// the rest of the report is still answered: the calendar and the engine-version catalogue
-/// are both in-tree literals, so a gap between them is a defect in this crate rather than
-/// anything a caller did, and what catches it is this crate's own test over the report
-/// (`tests/all/db_major_engine_versions.rs`:
-/// `an_open_source_family_reports_its_support_lifecycles` reads every family this report
-/// answers and refuses an open-source one whose windows are missing) — not a panic on the
-/// request path, which would abort a request that asked for every family because of a row
-/// that has nothing to do with it.
 fn lifecycles(engine: &str, major_engine_version: &str) -> Option<Vec<SupportedEngineLifecycle>> {
     if !publishes_a_lifecycle(engine) {
-        return None;
+        return Some(Vec::new());
     }
-    let calendar = LIFECYCLE_CALENDAR
+    let Some(calendar) = LIFECYCLE_CALENDAR
         .iter()
-        .find(|row| row.engine == engine && row.major_engine_version == major_engine_version)?;
+        .find(|row| row.engine == engine && row.major_engine_version == major_engine_version)
+    else {
+        return Some(Vec::new());
+    };
     let mut found = vec![SupportedEngineLifecycle {
         lifecycle_support_name: STANDARD_SUPPORT.to_string(),
         lifecycle_support_start_date: day_opens(calendar.standard_support_start),
@@ -462,9 +466,10 @@ const NO_EXTENDED_SUPPORT: Option<&'static str> = None;
 /// FIRST instant and the day a window closes on its LAST ([`day_opens`], [`day_closes`]).
 ///
 /// Like the engine-version catalogue this report reads, it is NOT the real service's live
-/// calendar, which moves with every release. What a caller can rely on is that every
-/// open-source family that catalogue publishes has a row here, that standard support opens
-/// no later than it closes, that Extended Support opens the day AFTER the day standard
+/// calendar, which moves with every release. What a caller can rely on is that a row exists
+/// for every open-source family whose support dates the calendars publish (a family they do
+/// not publish dates for is reported with an empty lifecycle list), that standard support
+/// opens no later than it closes, that Extended Support opens the day AFTER the day standard
 /// support closes on and runs at least the three years AWS offers it for, and that a family
 /// whose engine is offered no Extended Support carries the standard window alone.
 ///
@@ -482,17 +487,10 @@ const LIFECYCLE_CALENDAR: &[MajorVersionLifecycle] = &[
         "2028-04-30",
         Some("2029-07-31"),
     ),
-    // The line this engine is compatible with the MySQL 8.4 LTS release in. Standard support
-    // for it runs to the end of that community line, the same day this calendar publishes for
-    // the RDS for MySQL 8.4 family, and Amazon RDS Extended Support picks it up from there for
-    // the three years the offering runs.
-    lifecycle(
-        "aurora-mysql",
-        "8.4",
-        "2025-12-01",
-        "2032-04-30",
-        Some("2035-04-30"),
-    ),
+    // The Aurora MySQL 8.4 family is published as a major engine version, but the Aurora MySQL
+    // release calendar publishes no standard-support or Extended Support dates for it yet, so
+    // it carries NO calendar row: the report answers it with an empty lifecycle list
+    // ([`lifecycles`]) rather than with a window nothing publishes.
     // --- Aurora PostgreSQL ------------------------------------------------
     lifecycle(
         "aurora-postgresql",

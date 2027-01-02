@@ -50,8 +50,10 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 const MYSQL_FAMILIES: [&str; 4] = ["mysql5.7", "mysql8.0", "aurora-mysql8.0", "mariadb10.11"];
 
 /// A family whose engine supplies no value of its own, which is the complement of the rule:
-/// every entry it publishes is the engine's own default.
-const ENGINE_ONLY_FAMILY: &str = "postgres16";
+/// every entry it publishes is the engine's own default. The Oracle vocabulary is such a one —
+/// the MySQL-compatible and PostgreSQL-compatible lists each name an entry taken from the
+/// engine installation the managed service owns, and this one names none.
+const ENGINE_ONLY_FAMILY: &str = "oracle-ee-19";
 
 /// One row of the source table: the case, the parameter, the `Source` it must be reported
 /// under, and the `ParameterValue` it must carry (`None` where the engine publishes none).

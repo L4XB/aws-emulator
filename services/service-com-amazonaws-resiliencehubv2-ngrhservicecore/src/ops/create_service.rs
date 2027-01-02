@@ -186,6 +186,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateServiceErrorModeled::ValidationException(refusal).into());
         }
 
+        // `kmsKeyId` NAMES A KEY the key service owns, and the member's `@length` — all the
+        // model declares of it — can never say whether such a key is held, so the identifier
+        // is RESOLVED against that service before the service is written, for the reason and
+        // in the one place `CreatePolicy` resolves its own
+        // (`crate::state::kms_key_reference`). Asked before the store is locked, so no guard
+        // is held across the hop.
+        if let Some(refusal) =
+            crate::state::kms_key_refusal(ctx, &region, input.kms_key_id.as_deref()).await
+        {
+            return Err(CreateServiceErrorModeled::ValidationException(refusal).into());
+        }
+
         let mut store = state.lock();
 
         // Every `associatedSystems` entry is a REFERENCE — to one of the account's systems,

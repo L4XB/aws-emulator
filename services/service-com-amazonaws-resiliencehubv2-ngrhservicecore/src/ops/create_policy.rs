@@ -175,6 +175,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // `kmsKeyId` NAMES A KEY the key service owns, and the member's `@length` — all the
+        // model declares of it — can never say whether such a key is held, so the identifier
+        // is RESOLVED against that service before the policy is written
+        // (`crate::state::kms_key_reference`): a policy encrypted under a key nothing
+        // resolves is a policy no caller could ever use. Asked on EVERY call and before the
+        // store is locked: the key is a value of THIS request, judged as it stands now, and
+        // no guard is held across the hop. An answer that reports on nothing — no key
+        // service in this process, an answer about that service rather than about the key —
+        // refuses nothing.
+        if let Some(refusal) =
+            crate::state::kms_key_refusal(ctx, &region, input.kms_key_id.as_deref()).await
+        {
+            return Err(CreatePolicyErrorModeled::ValidationException(refusal).into());
+        }
         // The creation parameters of THIS request, which are what a `clientToken` compares
         // a repeat against.
         let requested = crate::state::PolicyCreateRequest::new(

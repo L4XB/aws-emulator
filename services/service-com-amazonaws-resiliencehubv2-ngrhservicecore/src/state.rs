@@ -49,7 +49,13 @@
 //! [`eks_input_sources`] asks the same kind of question BEFORE such a source is written:
 //! whether the service's invoker role is admitted to the Amazon EKS cluster a
 //! `CreateInputSource` names, which Amazon EKS — the component that owns the cluster —
-//! answers.
+//! answers, and [`eks_label_keys`] holds the constraints the KEYS of that source's label
+//! selector carry — the one part of a shape the validating walk in front of a handler reports
+//! nothing about, so the handler applies it.
+//!
+//! [`kms_key_reference`] reaches outside this store the same way for the creates that take a
+//! `kmsKeyId`: whether the key service resolves the identifier a policy, a service or a system
+//! would be encrypted under, asked before any of them is written.
 //!
 //! [`service_tests`] holds the `Test` records a service holds — the tests
 //! `CreateTest` configures from this store's test-template catalog and `GetTest` reads back
@@ -114,7 +120,9 @@ mod custom_test_templates;
 pub mod discovered_resources;
 mod effective_policy;
 mod eks_input_sources;
+mod eks_label_keys;
 mod input_sources;
+mod kms_key_reference;
 mod invoker_role;
 mod not_found;
 mod parameter_keys;
@@ -170,6 +178,8 @@ pub use discovered_resources::{
 pub use eks_input_sources::{
     cluster_access_denied_message, cluster_access_refusal, discovered_cluster_arn,
 };
+pub use eks_label_keys::eks_label_key_rejection;
+pub use kms_key_reference::kms_key_refusal;
 pub use input_sources::{
     mint_input_source_id, InputSourceCollection, InputSourceRecord, INPUT_SOURCE_TYPE_CFN_STACK,
     INPUT_SOURCE_TYPE_DESIGN_FILE, INPUT_SOURCE_TYPE_EKS, INPUT_SOURCE_TYPE_TAGS,

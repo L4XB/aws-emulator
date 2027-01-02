@@ -165,6 +165,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
 
+        // A label selector's `matchLabels` is a MAP, and a map's key is the one part of a
+        // shape the validating walk in front of this handler reports nothing about
+        // (`crate::state::eks_label_keys`): the key shape's own `@length` and `@pattern` are
+        // applied here instead, before the parent is resolved and before anything is written,
+        // so a key outside the API's own label grammar never reaches the store.
+        if let Some(rejection) =
+            crate::state::eks_label_key_rejection(&input.resource_configuration)
+        {
+            return Err(CreateInputSourceErrorModeled::ValidationException(rejection).into());
+        }
+
         let service_arn = input.service_arn;
 
         // An input source is created FOR a service, so the parent must exist before anything

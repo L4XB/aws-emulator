@@ -208,6 +208,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx.parts());
+        // `kmsKeyId` NAMES A KEY the key service owns, so the identifier is resolved against
+        // that service before the imported policy is written, for the reason and in the one
+        // place `CreatePolicy` resolves its own (`crate::state::kms_key_reference`) — before
+        // the store is locked, so no guard is held across the hop.
+        if let Some(refusal) =
+            crate::state::kms_key_refusal(ctx, &region, input.kms_key_id.as_deref()).await
+        {
+            return Err(ImportPolicyErrorModeled::ValidationException(refusal).into());
+        }
         // The policy THIS import asks for, which is what a `clientToken` compares a repeat
         // against: the V1 half and the request's own members together.
         let requested = crate::state::PolicyCreateRequest::new(

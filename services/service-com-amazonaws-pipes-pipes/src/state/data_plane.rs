@@ -58,7 +58,8 @@
 //!   under the members its `PipeTargetEventBridgeEventBusParameters` configure
 //!   ([`event_bus`]); an Amazon Kinesis data stream takes up to five hundred records per
 //!   `PutRecords`, each under the partition key its `PipeTargetKinesisStreamParameters`
-//!   configures ([`kinesis_target`]); a CloudWatch Logs log group takes up to ten thousand
+//!   configures ([`kinesis_target`]); Firehose takes one rendered record per event in
+//!   `PutRecordBatch` ([`firehose_target`]); a CloudWatch Logs log group takes up to ten thousand
 //!   log events per `PutLogEvents`, each as one event of the stream its
 //!   `PipeTargetCloudWatchLogsParameters` configure ([`log_group_target`]); and an Amazon SNS
 //!   topic's `Publish` takes one `Message`
@@ -185,6 +186,7 @@ mod dead_letter;
 mod enrichment;
 mod event_bus;
 mod execution_log;
+mod firehose_target;
 mod input_template;
 mod kinesis_source;
 mod kinesis_target;
@@ -298,6 +300,7 @@ const SQS_EVENT_SOURCE: &str = "aws:sqs";
 const SQS_NAMESPACE: &str = "sqs";
 const DYNAMODB_NAMESPACE: &str = "dynamodb";
 const KINESIS_NAMESPACE: &str = "kinesis";
+const FIREHOSE_NAMESPACE: &str = "firehose";
 const SNS_NAMESPACE: &str = "sns";
 const EVENTS_NAMESPACE: &str = "events";
 const LAMBDA_NAMESPACE: &str = "lambda";
@@ -1521,6 +1524,20 @@ async fn deliver_records(
         });
     }
 
+    // Firehose returns results by position in the *filtered* request. Only an
+    // unenriched batch has a guaranteed one-to-one mapping to source records.
+    // Keep an empty map for enrichment so ambiguous partial failures retry safely.
+    let firehose_ids: Option<Vec<String>> = match &decided.target {
+        Target::Firehose(_) if decided.enrichment.is_none() => Some(
+            batch
+                .iter()
+                .map(|record| record.identifier.clone())
+                .collect(),
+        ),
+        Target::Firehose(_) => Some(Vec::new()),
+        _ => None,
+    };
+
     // What the TARGET stage delivers: the enrichment's answer when the pipe has one,
     // the polled batch itself when it has none ([`enrichment`]). A record the enrichment
     // could not handle is WITHHELD from the target and retained at its source, while the
@@ -1570,27 +1587,27 @@ async fn deliver_records(
         log.stage_started(Stage::Target, &events);
         log.invocation_started(Stage::Target, &events);
     }
-    let report =
-        match deliver_batch(
-            callback,
-            clients,
-            record,
-            &decided.target,
-            &decided.target_arn,
-            &payloads,
-            &identifiers,
-        )
-        .await {
-            Ok(report) => report,
-            Err(failure) => {
-                // As for the enrichment above: a delivery the target service refused is
-                // reported as that service's refusal, naming which service failed the pipe.
-                if let Some(refusal) = &failure.refusal {
-                    log.invocation_failed(Stage::Target, &events, refusal);
-                }
-                return Err(FailedAttempt::from_call(Stage::Target, failure));
+    let report = match deliver_batch(
+        callback,
+        clients,
+        record,
+        &decided.target,
+        &decided.target_arn,
+        &payloads,
+        firehose_ids.as_deref().unwrap_or(&identifiers),
+    )
+    .await
+    {
+        Ok(report) => report,
+        Err(failure) => {
+            // As for the enrichment above: a delivery the target service refused is
+            // reported as that service's refusal, naming which service failed the pipe.
+            if let Some(refusal) = &failure.refusal {
+                log.invocation_failed(Stage::Target, &events, refusal);
             }
-        };
+            return Err(FailedAttempt::from_call(Stage::Target, failure));
+        }
+    };
     // A report that cannot be read as a report of the records of THIS batch — an identifier
     // the batch does not hold among them, or every record of it — leaves nothing of it
     // processed, so the records stay on the source in full and a later pass hands them over
@@ -3506,7 +3523,8 @@ fn enrichment_events(returned: &[u8], arn: &str) -> Result<Vec<Value>, CallFailu
 /// a function invoked synchronously answers what it returned, which is read as the report of
 /// the records it did not process ([`::service_common::batch_item_failures`]), and a state
 /// machine run synchronously answers its output the same way. Every other
-/// delivery says nothing about the records, so its batch counts as wholly processed — an
+/// delivery except Firehose says nothing about the records. Firehose identifies failed
+/// records by position. For the other targets the batch counts as wholly processed — an
 /// Amazon SQS `SendMessage` answers nothing about the event it took, and an asynchronous
 /// invocation has only been accepted at the point it answers.
 ///
@@ -3662,6 +3680,9 @@ async fn deliver_batch(
             // invocation type's: an asynchronous start has only accepted the input, a
             // synchronous run answers the workflow's own output.
             state_machine::start(callback, clients, machine, payloads, records).await
+        }
+        Target::Firehose(stream) => {
+            firehose_target::put(callback, clients, stream, target_arn, payloads, records).await
         }
         Target::Stream(stream) => {
             // `PutRecords` answers one result per RECORD it was handed — the record it put,
@@ -4045,6 +4066,8 @@ enum Target {
     /// call, each under the partition key its `KinesisStreamParameters` configure
     /// ([`kinesis_target`]).
     Stream(kinesis_target::Stream),
+    /// Firehose receives one record per rendered event via PutRecordBatch.
+    Firehose(firehose_target::Stream),
     /// A CloudWatch Logs log group: the events are PUT into it as log events, up to ten
     /// thousand per call, in the stream its `CloudWatchLogsParameters` configure
     /// ([`log_group_target`]).
@@ -4080,6 +4103,7 @@ impl Target {
             Self::Function { .. } => INVOKE_FUNCTION_ACTION,
             Self::StateMachine(machine) => machine.delivery_action(),
             Self::Stream(_) => kinesis_target::PUT_RECORDS_ACTION,
+            Self::Firehose(_) => firehose_target::ACTION,
             Self::LogGroup(_) => log_group_target::PUT_LOG_EVENTS_ACTION,
             Self::BatchJob(_) => batch_target::SUBMIT_JOB_ACTION,
         }
@@ -4419,6 +4443,9 @@ fn resolve_target(
                 parameters.and_then(|p| p.step_function_state_machine_parameters.as_ref()),
             )))
         }
+        (FIREHOSE_NAMESPACE, "deliverystream") => {
+            firehose_target::resolve(&parsed).map(Target::Firehose)
+        }
         (KINESIS_NAMESPACE, KINESIS_STREAM_RESOURCE) => Ok(Target::Stream(
             kinesis_target::resolve(
                 arn,
@@ -4443,7 +4470,7 @@ fn resolve_target(
         )),
         (vendor, _) => Err(format!(
             "its Target names a {vendor} resource, and only an Amazon SQS queue, an Amazon SNS \
-             topic, an EventBridge event bus, a Kinesis data stream, a CloudWatch Logs log \
+             topic, an EventBridge event bus, a Kinesis data stream, a Firehose delivery stream, a CloudWatch Logs log \
              group, an AWS Batch job queue, a Lambda function or a Step Functions state machine \
              target is delivered to by this emulator"
         )),
@@ -4694,6 +4721,7 @@ struct Clients {
     sfn: Option<(String, ::aws_sdk_sfn::Client)>,
     dynamodbstreams: Option<(String, ::aws_sdk_dynamodbstreams::Client)>,
     kinesis: Option<(String, ::aws_sdk_kinesis::Client)>,
+    firehose: Option<(String, ::aws_sdk_firehose::Client)>,
     logs: Option<(String, ::aws_sdk_cloudwatchlogs::Client)>,
 }
 
@@ -4841,6 +4869,7 @@ impl Clients {
     // (`streams.dynamodb.<region>.amazonaws.com`) and signs as `dynamodb`.
     callback_client!(dynamodbstreams, aws_sdk_dynamodbstreams, "streams.dynamodb");
     callback_client!(kinesis, aws_sdk_kinesis, "kinesis");
+    callback_client!(firehose, aws_sdk_firehose, "firehose");
     // CloudWatch Logs publishes its endpoint and signs under `logs`.
     callback_client!(logs, aws_sdk_cloudwatchlogs, "logs");
 }

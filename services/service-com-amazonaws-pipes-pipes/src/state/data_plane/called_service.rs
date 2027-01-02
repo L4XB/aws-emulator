@@ -76,6 +76,12 @@ pub(super) const KINESIS: Called = Called {
     sdk: "Kinesis",
 };
 
+/// Amazon Data Firehose, used by PutRecordBatch.
+pub(super) const FIREHOSE: Called = Called {
+    namespace: super::FIREHOSE_NAMESPACE,
+    sdk: "Firehose",
+};
+
 /// CloudWatch Logs: `awsService.sdkId` `CloudWatch Logs`, `arnNamespace` `logs`.
 pub(super) const LOGS: Called = Called {
     namespace: super::LOGS_NAMESPACE,
@@ -239,7 +245,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Called, Refusal, BATCH, EVENTS, KINESIS, LAMBDA, LOGS, SNS, SQS, STATES};
+    use super::{Called, Refusal, BATCH, EVENTS, FIREHOSE, KINESIS, LAMBDA, LOGS, SNS, SQS, STATES};
 
     /// A refusal of `status` answered by `called`.
     fn refusal(called: Called, status: u16) -> Refusal {
@@ -268,6 +274,7 @@ mod tests {
             ("amazon sns", SNS, "sns", "Sns", "Sns"),
             ("eventbridge", EVENTS, "events", "Events", "EventBridge"),
             ("kinesis", KINESIS, "kinesis", "Kinesis", "Kinesis"),
+            ("firehose", FIREHOSE, "firehose", "Firehose", "Firehose"),
             ("cloudwatch logs", LOGS, "logs", "Logs", "CloudWatchLogs"),
             ("aws batch", BATCH, "batch", "Batch", "Batch"),
         ];

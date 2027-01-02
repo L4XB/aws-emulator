@@ -22731,6 +22731,7 @@ dependencies = [
  "aws-sdk-cloudwatchlogs",
  "aws-sdk-dynamodbstreams",
  "aws-sdk-eventbridge",
+ "aws-sdk-firehose",
  "aws-sdk-kinesis",
  "aws-sdk-kms",
  "aws-sdk-lambda",
